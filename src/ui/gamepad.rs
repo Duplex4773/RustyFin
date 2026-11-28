@@ -114,7 +114,7 @@ pub(super) fn listen(w: &Window, cx: &mut Context<Library>) {
                                             s.start_preview(w, cx);
                                         }
                                     } else if name == "preview" && s.popup_menu.is_none() {
-                                        s.focused_continue_actions(w, cx);
+                                        s.focused_home_actions(w, cx);
                                     }
                                 });
                             }

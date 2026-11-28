@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::HashSet;
 
 const GLASS_INSET: f32 = 14.;
 
@@ -94,44 +93,6 @@ pub(in crate::ui) fn marquee_art(item: &Item, w: &Window) -> Option<crate::jelly
         1440
     };
     Some(art)
-}
-
-pub(in crate::ui) fn featured_titles(shelves: &[Shelf]) -> Vec<Item> {
-    let rows: Vec<_> = [
-        ShelfKind::RecentMovies,
-        ShelfKind::RecentTv,
-        ShelfKind::Continue,
-    ]
-    .into_iter()
-    .filter_map(|kind| shelves.iter().find(|s| s.kind == kind))
-    .collect();
-    let mut seen = HashSet::new();
-    let mut featured = Vec::new();
-    let continuing = shelves.iter().find(|s| s.kind == ShelfKind::Continue);
-    for index in 0..rows.iter().map(|row| row.items.len()).max().unwrap_or(0) {
-        for row in &rows {
-            if let Some(item) = row.items.get(index)
-                && seen.insert((&item.origin, item.series_id.as_ref().unwrap_or(&item.id)))
-            {
-                // The shelf opens the show, while its marquee can resume the viewer's episode.
-                let mut feature = item;
-                if item.kind == "Series"
-                    && let Some(episode) = continuing.and_then(|row| {
-                        row.items.iter().find(|ep| {
-                            ep.origin == item.origin && ep.series_id.as_ref() == Some(&item.id)
-                        })
-                    })
-                {
-                    feature = episode;
-                }
-                featured.push(feature.clone());
-                if featured.len() == 6 {
-                    return featured;
-                }
-            }
-        }
-    }
-    featured
 }
 
 fn hero_metadata(item: &Item) -> String {
@@ -476,6 +437,14 @@ impl Library {
                     .font_weight(FontWeight::SEMIBOLD)
                     .truncate(),
             )
+            .when_some(item.featured_reason.as_ref(), |d, reason| {
+                d.child(
+                    label(reason.caption(), 13., TEXT)
+                        .mt_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                )
+            })
             .when(!summary.is_empty() && !compact, |d| {
                 d.child(
                     label(summary, 15., BODY)
@@ -500,7 +469,23 @@ impl Library {
                                     s.open_item(details.clone(), w, cx)
                                 })),
                         )
-                    }),
+                    })
+                    .child(
+                        self.popup_trigger(
+                            "featured-actions".into(),
+                            artwork_control(glyph_button("Featured title actions", "\u{e712}")),
+                            featured_menu(
+                                item.clone(),
+                                self.prefs
+                                    .home
+                                    .featured
+                                    .more_like
+                                    .iter()
+                                    .any(|t| t.matches_feature(item)),
+                            ),
+                            cx,
+                        ),
+                    ),
             );
         div()
             .relative()
@@ -833,10 +818,8 @@ impl Library {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(title(removed.name.clone(), 14.).line_height(px(18.)))
-                        .child(
-                            label("Removed from Continue Watching", 12., BODY).line_height(px(16.)),
-                        ),
+                        .child(title(removed.title().name.clone(), 14.).line_height(px(18.)))
+                        .child(label(removed.caption(), 12., BODY).line_height(px(16.))),
                 )
                 .child(
                     pill("undo-continue-removal", "Undo", None, PillStyle::Primary)
@@ -849,12 +832,12 @@ impl Library {
                             {
                                 cx.stop_propagation();
                                 w.prevent_default();
-                                s.undo_continue(w, cx);
+                                s.undo_home(w, cx);
                             }
                         }))
                         .on_click(cx.listener(|s, event, w, cx| {
                             if matches!(event, ClickEvent::Mouse(_)) {
-                                s.undo_continue(w, cx);
+                                s.undo_home(w, cx);
                             }
                         })),
                 )
@@ -869,8 +852,9 @@ impl Library {
                         })),
                 )
                 .children(accessibility::status(&format!(
-                    "Removed {} from Continue Watching",
-                    removed.name
+                    "{}. {}",
+                    removed.title().name,
+                    removed.caption()
                 )));
             body = body.child(
                 div()
@@ -943,6 +927,32 @@ impl Library {
                         }))
                     })),
             ),
+        )
+    }
+}
+
+fn featured_menu(
+    item: Item,
+    saved: bool,
+) -> impl Fn(gpui_component::menu::PopupMenu, WeakEntity<Library>) -> gpui_component::menu::PopupMenu
++ Clone {
+    move |mut menu, owner| {
+        if !saved {
+            let view = owner.clone();
+            let item = item.clone();
+            menu = menu.item(accessibility::menu_item("More like this").on_click(
+                move |_, w, cx| {
+                    cx.stop_propagation();
+                    let _ = view.update(cx, |s, cx| s.feature_feedback(&item, false, w, cx));
+                },
+            ));
+        }
+        let item = item.clone();
+        menu.item(
+            accessibility::menu_item("Hide from Featured").on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                let _ = owner.update(cx, |s, cx| s.feature_feedback(&item, true, w, cx));
+            }),
         )
     }
 }
@@ -1046,11 +1056,25 @@ pub(super) fn continue_menu(
 }
 
 impl Library {
-    pub(in crate::ui) fn focused_continue_actions(
+    pub(in crate::ui) fn focused_home_actions(
         &mut self,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(self.state.screen, Screen::Discover)
+            && self.state.shelf.is_none()
+            && let Some(item) = self.featured.get(self.hero).cloned()
+        {
+            let saved = self
+                .prefs
+                .home
+                .featured
+                .more_like
+                .iter()
+                .any(|t| t.matches_feature(&item));
+            self.show_popup("featured-actions".into(), featured_menu(item, saved), w, cx);
+            return true;
+        }
         let Some((row, shelf)) = self
             .state
             .shelf

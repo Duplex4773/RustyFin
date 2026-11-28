@@ -10,7 +10,7 @@ mod detail;
 use detail::detail_tool;
 mod discover;
 mod home_settings;
-pub(super) use discover::{featured_titles, marquee_art};
+pub(super) use discover::marquee_art;
 mod controller_search;
 mod editor;
 mod explore;

@@ -235,6 +235,49 @@ impl Default for Preferences {
 pub struct HomePreferences {
     pub layout: HomeLayout,
     pub dismissed: Vec<DismissedTitle>,
+    pub featured: FeaturedPreferences,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeaturedMode {
+    ForYou,
+    RecentlyAdded,
+    #[default]
+    CurrentMix,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeaturedMedia {
+    #[default]
+    All,
+    Movies,
+    Shows,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeaturedPreferences {
+    pub mode: FeaturedMode,
+    pub media: FeaturedMedia,
+    pub include_continue: bool,
+    pub prefer_disc: bool,
+    pub genres: Vec<String>,
+    pub hidden: Vec<DismissedTitle>,
+    pub more_like: Vec<DismissedTitle>,
+}
+
+impl Default for FeaturedPreferences {
+    fn default() -> Self {
+        Self {
+            mode: FeaturedMode::CurrentMix,
+            media: FeaturedMedia::All,
+            include_continue: true,
+            prefer_disc: false,
+            genres: Vec::new(),
+            hidden: Vec::new(),
+            more_like: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -310,6 +353,8 @@ impl HomeLayout {
 pub struct DismissedTitle {
     pub name: String,
     pub copies: Vec<ResumeKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

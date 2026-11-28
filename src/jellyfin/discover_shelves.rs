@@ -49,7 +49,7 @@ fn unwatched(item: &Item) -> bool {
 }
 
 impl Server {
-    fn shelf_query(&self, kinds: &str) -> Result<RequestBuilder> {
+    pub(super) fn shelf_query(&self, kinds: &str) -> Result<RequestBuilder> {
         Ok(self.get(&["Items"]).query(&[
             ("userId", self.user_id()?),
             ("includeItemTypes", kinds),
@@ -117,13 +117,7 @@ impl Server {
                 |mut item| {
                     let include = match kind {
                         ShelfKind::HdrShowcase => {
-                            item.showcase_source = item
-                                .media_sources
-                                .iter()
-                                .flatten()
-                                .filter(|s| s.uhd_disc())
-                                .max_by_key(|s| (s.bitrate, s.size))
-                                .map(|s| s.id.clone());
+                            item.showcase_source = item.disc_edition().map(|s| s.id.clone());
                             item.showcase_source.is_some()
                         }
                         ShelfKind::Under90 => {
@@ -175,20 +169,7 @@ impl Server {
                 .collect::<Vec<_>>()
         };
         if kind == "Movie" {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "PascalCase")]
-            struct Group {
-                recommendation_type: String,
-                baseline_item_name: Option<String>,
-                items: Vec<Item>,
-            }
-            let groups: Vec<Group> = read(self.get(&["Movies", "Recommendations"]).query(&[
-                ("userId", self.user_id()?),
-                ("fields", MOVIE_FIELDS),
-                ("categoryLimit", "5"),
-                ("itemLimit", "24"),
-            ]))?;
-            for group in groups {
+            for group in self.movie_suggestions(MOVIE_FIELDS, 5, 24)? {
                 if group.recommendation_type == "SimilarToRecentlyPlayed"
                     && let Some(reason) = group.baseline_item_name.filter(|s| !s.is_empty())
                 {
@@ -253,6 +234,13 @@ impl Server {
 }
 
 impl Item {
+    pub(crate) fn disc_edition(&self) -> Option<&Source> {
+        self.media_sources
+            .iter()
+            .flatten()
+            .filter(|source| source.uhd_disc())
+            .max_by_key(|source| (source.bitrate, source.size))
+    }
     pub(crate) fn apply_showcase_choice(&self, choice: &mut MediaChoice) {
         if self.showcase_source.is_some() && choice.source != self.showcase_source {
             *choice = MediaChoice {

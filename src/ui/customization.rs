@@ -162,7 +162,7 @@ impl Library {
                         prefs.anime_sync = s.prefs.anime_sync;
                         s.rotate = prefs.rotate;
                         s.prefs = prefs;
-                        s.home_dirty = true;
+                        s.reset_home_cache();
                         s.save_preferences(cx);
                     }
                     Ok(None) => {}

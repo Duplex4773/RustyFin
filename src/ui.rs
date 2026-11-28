@@ -8,6 +8,7 @@ mod downloads;
 mod editor;
 mod episodes;
 mod explore;
+mod featured;
 mod formats;
 mod gamepad;
 mod glass;
@@ -241,7 +242,7 @@ pub struct Library {
     flag_retry: Option<FlagRetry>,
     home: home::Home,
     home_dirty: bool,
-    home_undo: Option<preferences::DismissedTitle>,
+    home_undo: Option<home::HomeNotice>,
     home_undo_focus: FocusHandle,
     search_target_job: Option<Task<()>>,
     series_target_job: Option<Task<()>>,
@@ -439,8 +440,10 @@ impl Library {
                     .update_in(cx, |s, w, cx| {
                         s.download_tick(w, cx);
                         s.refresh_live_shelf(w, cx);
+                        s.refresh_featured_if_due(w, cx);
                         s.update_presence();
                         if s.rotate
+                            && s.popup_menu.is_none()
                             && !s.keyboard
                             && matches!(s.state.screen, Screen::Discover)
                             && s.state.scroll.offset().y > px(-40.)
@@ -600,11 +603,19 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let server = Server::restore(account.clone())?;
+        let new_profile = !self.accounts.iter().any(|a| a.key() == account.key())
+            && server
+                .profile_path()
+                .is_ok_and(|p| matches!(p.join("preferences.json").try_exists(), Ok(false)));
         let saved = credentials::save(&account);
         self.password_sign_in = None;
         self.server = Some(server);
         self.focus.focus(window);
         self.load_preferences();
+        if new_profile {
+            self.prefs.home.featured.mode = preferences::FeaturedMode::ForYou;
+            self.save_preferences(cx);
+        }
         self.load(window, cx);
         if let Err(e) = saved {
             self.message =
@@ -647,11 +658,8 @@ impl Library {
         self.load_preferences();
         self.flag_job = None;
         self.flag_retry = None;
-        self.home.clear();
-        self.home_dirty = false;
+        self.reset_home_cache();
         self.history.clear();
-        self.shelves.clear();
-        self.featured.clear();
         self.libraries.clear();
         self.library_list_job = None;
         self.artwork.clear(window, cx);
@@ -1287,15 +1295,12 @@ impl Library {
             Ok(server) => {
                 self.stop();
                 self.flag_job = None;
-                self.home.clear();
-                self.shelves.clear();
-                self.featured.clear();
+                self.reset_home_cache();
                 self.services = services::Services::new(w, cx);
                 self.anime = anime::Anime::new(w, cx);
                 self.server = Some(server);
                 self.libraries.clear();
                 self.library_list_job = None;
-                self.home_dirty = true;
                 self.artwork.clear(w, cx);
                 self.explore = Explore::new(w, cx);
                 self.load_preferences();
@@ -2109,7 +2114,7 @@ impl Library {
             let count = self.state.page.as_ref().map_or(0, |p| p.items.len());
             let selected = self.state.selection;
             if (key == "menu" || key == "apps" || (key == "f10" && event.keystroke.modifiers.shift))
-                && self.focused_continue_actions(window, cx)
+                && self.focused_home_actions(window, cx)
             {
                 cx.stop_propagation();
                 return;

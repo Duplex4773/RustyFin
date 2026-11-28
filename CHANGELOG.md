@@ -2,6 +2,25 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 2026-11-28 - Featured profile and server changes
+
+- Switching profiles, changing which servers Discover includes, or importing settings clears the previous banner and its Undo notice before Home reloads.
+- Recently added movies now carry their provider IDs into Featured, so RustyFin can recognise matching copies across servers when applying banner feedback.
+
+## 2026-11-28 - Featured recommendations across servers
+
+- If another server is still loading after two seconds, Discover can show a first pick from a server that is ready. That title keeps its place when the rest of the lineup arrives.
+- Featured uses series records and shared provider IDs to recognise the same show across servers. Hiding an episode from Featured also hides matching copies of its show.
+- For You uses the latest **More like this** choice from each server and rotates through older choices daily, using up to four per server for each refresh.
+
+## 2026-11-28 - Personalised Featured on Discover
+
+- **Settings → Customise Home → Featured on Discover** offers **For You**, **Recently Added** and **Current Mix**. Existing profiles keep Current Mix. New profiles start with For You. Each profile can choose movies, shows or both and include or exclude Continue Watching.
+- **Recently Added** orders films and shows together by when content reached the library. **Current Mix** alternates recent films, recent shows and eligible Continue Watching picks.
+- For You prioritises a favourite show's next episode and explains its picks using watch history, favourites, preferred genres and explicit feedback. At equal relevance it favours landscape artwork and logos, with an optional preference for qualified 4K HDR Blu-ray editions.
+- Open the banner’s **⋯** menu with the mouse, Shift+F10 or controller X to choose **More like this** or **Hide from Featured**. Both support **Undo**. Customise Home also lets you restore hidden titles and remove saved suggestions. Featured feedback preserves Jellyfin favourites and playback progress.
+- Featured keeps the current slide during refreshes, checks for library and episode updates while Discover is open and rotates equally ranked suggestions daily.
+
 ## 2026-11-28 - Optional Discover shelves
 
 - **Customise Home** lets each profile enable and reorder **Because You Watched**, **4K HDR Showcase**, **Continue a Collection**, **Under 90 Minutes**, **Top Rated Unwatched**, and **Live Now**. All six start off, load independently when enabled, and appear when they have matches.

@@ -23,10 +23,11 @@ pub enum HomeFeed {
     RecentTv,
     RecentMovies,
     Discovery(ShelfKind),
+    Featured,
 }
 
 impl HomeFeed {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Resume,
         Self::NextUp,
         Self::RecentTv,
@@ -37,6 +38,7 @@ impl HomeFeed {
         Self::Discovery(ShelfKind::Under90),
         Self::Discovery(ShelfKind::TopUnwatched),
         Self::Discovery(ShelfKind::LiveNow),
+        Self::Featured,
     ];
 
     pub fn index(self) -> usize {
@@ -53,6 +55,7 @@ impl HomeFeed {
             Self::RecentTv => ShelfKind::RecentTv.title(),
             Self::RecentMovies => ShelfKind::RecentMovies.title(),
             Self::Discovery(kind) => kind.title(),
+            Self::Featured => "Featured on Discover",
         }
     }
 }

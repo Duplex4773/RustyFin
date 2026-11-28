@@ -275,7 +275,7 @@ impl Library {
             )
             .on_click(cx.listener(|s, _, _, cx| {
                 s.prefs.all_servers = !s.prefs.all_servers;
-                s.home_dirty = true;
+                s.reset_home_cache();
                 s.save_preferences(cx);
             })),
         ]);

@@ -362,7 +362,7 @@ impl Server {
             ("limit", "24"),
             (
                 "fields",
-                "MediaSources,MediaStreams,DateLastMediaAdded,ProviderIds",
+                "MediaSources,MediaStreams,DateLastMediaAdded,ProviderIds,Genres,Overview",
             ),
         ]))?;
         let origin = self.identity().map(|account| account.key());
@@ -520,6 +520,7 @@ impl Server {
         feed: super::federation::HomeFeed,
         cancelled: &std::sync::atomic::AtomicBool,
         sport_only: bool,
+        featured: &crate::preferences::FeaturedPreferences,
     ) -> Result<Vec<Item>> {
         use super::federation::HomeFeed;
         let user = self.user_id()?;
@@ -549,12 +550,13 @@ impl Server {
                     ("groupItems", "false"),
                     (
                         "fields",
-                        "DateCreated,Genres,People,Overview,MediaSources,MediaStreams",
+                        "DateCreated,Genres,People,Overview,MediaSources,MediaStreams,ProviderIds",
                     ),
                     ("limit", "24"),
                 ]));
             }
             HomeFeed::Discovery(kind) => return self.discovery_items(kind, cancelled, sport_only),
+            HomeFeed::Featured => return self.featured_candidates(featured, cancelled),
         };
         Ok(read::<Page>(request)?.items)
     }

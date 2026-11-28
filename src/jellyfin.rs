@@ -10,6 +10,7 @@ mod catalog;
 mod discover_shelves;
 pub mod discovery;
 pub mod edit;
+pub(crate) mod featured;
 pub mod federation;
 pub mod formats;
 pub mod live;
@@ -61,6 +62,8 @@ pub struct Item {
     pub copies: Vec<Item>,
     #[serde(skip)]
     pub shelf_context: Option<String>,
+    #[serde(skip)]
+    pub featured_reason: Option<featured::Reason>,
     #[serde(skip)]
     pub showcase_source: Option<String>,
     pub id: String,
