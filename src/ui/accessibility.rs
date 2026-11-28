@@ -69,6 +69,7 @@ struct Entry {
 enum Target {
     None,
     Button,
+    WindowControl(WindowControlArea),
     Poster(Poster),
     Input(Entity<InputState>),
     Seek(f64),
@@ -191,6 +192,27 @@ impl Accessibility {
                                         s.step_player_focus(true, w, cx);
                                     });
                                     bridge.borrow_mut().playback_focus = w.focused(cx);
+                                }
+                                Action::Click if let Target::WindowControl(area) = entry.target => {
+                                    use windows::Win32::{
+                                        Foundation::{LPARAM, WPARAM},
+                                        UI::WindowsAndMessaging::*,
+                                    };
+                                    let command = match area {
+                                        WindowControlArea::Min => SC_MINIMIZE,
+                                        WindowControlArea::Max if w.is_maximized() => SC_RESTORE,
+                                        WindowControlArea::Max => SC_MAXIMIZE,
+                                        WindowControlArea::Close => SC_CLOSE,
+                                        WindowControlArea::Drag => return,
+                                    };
+                                    let _ = unsafe {
+                                        PostMessageW(
+                                            Some(hwnd),
+                                            WM_SYSCOMMAND,
+                                            WPARAM(command as usize),
+                                            LPARAM(0),
+                                        )
+                                    };
                                 }
                                 Action::Click
                                     if matches!(
@@ -400,6 +422,21 @@ pub(super) fn switch(control: Stateful<Div>, name: SharedString, on: bool) -> St
     control_button(control, name, None, Target::Button, false, Some(on))
 }
 
+pub(super) fn window_button(
+    control: Stateful<Div>,
+    name: &'static str,
+    area: WindowControlArea,
+) -> Stateful<Div> {
+    control_button(
+        control,
+        name.into(),
+        None,
+        Target::WindowControl(area),
+        false,
+        None,
+    )
+}
+
 fn control_button(
     control: Stateful<Div>,
     name: SharedString,
@@ -482,6 +519,11 @@ pub(super) fn readable_text(view: Div, id: &'static str, text: &str, announce: b
 }
 
 fn title_name(item: &crate::jellyfin::Item) -> SharedString {
+    if let Some(program) = &item.current_program
+        && item.kind == "TvChannel"
+    {
+        return format!("{} on {}", program.name, item.name).into();
+    }
     let caption = item.caption();
     if caption.is_empty() {
         item.name.clone().into()

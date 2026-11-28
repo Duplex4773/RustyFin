@@ -7,6 +7,7 @@ use serde_json::json;
 use url::Url;
 
 mod catalog;
+mod discover_shelves;
 pub mod discovery;
 pub mod edit;
 pub mod federation;
@@ -58,6 +59,10 @@ pub struct Item {
     pub origin: Option<String>,
     #[serde(skip)]
     pub copies: Vec<Item>,
+    #[serde(skip)]
+    pub shelf_context: Option<String>,
+    #[serde(skip)]
+    pub showcase_source: Option<String>,
     pub id: String,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,6 +94,8 @@ pub struct Item {
     pub timer_id: Option<String>,
     pub series_timer_id: Option<String>,
     pub is_series: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_sports: Option<bool>,
     pub channel_number: Option<String>,
     pub local_trailer_count: Option<u32>,
     pub special_feature_count: Option<u32>,
@@ -122,6 +129,8 @@ pub struct Item {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct UserData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub played_percentage: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unplayed_item_count: Option<u32>,
     pub playback_position_ticks: Option<u64>,
@@ -203,6 +212,8 @@ pub struct Source {
     pub id: String,
     pub name: Option<String>,
     pub path: Option<String>,
+    pub video_type: Option<String>,
+    pub iso_type: Option<String>,
     pub size: Option<u64>,
     pub bitrate: Option<u64>,
     pub run_time_ticks: Option<u64>,
@@ -646,6 +657,12 @@ impl Server {
         } else {
             (source.clone(), None)
         };
+        if item.showcase_source.as_deref() == Some(&source.id) {
+            ensure!(
+                source.uhd_disc(),
+                "This edition no longer reports a qualifying UHD Blu-ray source. Refresh Discover or choose another edition in Details."
+            );
+        }
         ensure!(
             source.supports_direct_play,
             "Jellyfin does not allow Direct Play for this source."

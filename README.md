@@ -26,6 +26,8 @@ Enter the server URL, including any reverse-proxy base path. Choose **Use userna
 
 ## Playback
 
+Choose **Standard**, **High** or **Ultra High** under **Settings → Video playback → mpv scaling quality**. The panel lists the exact filter overrides and the current Windows display depth. A new preset takes effect with the next video. Selecting a shader or RTX Video Super Resolution suspends the overrides, and choosing **Off** restores them immediately. The player’s **Performance overlay** shows the preset status and the dither depth used during playback.
+
 During mpv video playback, open **Playback Settings → Shaders** to switch presets or turn them **Off**. Changes apply to the current video and the selected preset follows your profile. **Add shader file…** accepts a local mpv `.glsl` or `.hook` file and keeps a reference to that path. Upscalers run when the displayed video exceeds the source size by the amount specified by each shader. The first use of a preset can take time while the GPU driver compiles it. Native Dolby Vision playback uses the Windows renderer.
 
 Start with **FSRCNNX 8** for live action. Try **FSRCNNX 16** on clean footage if your GPU can sustain the frame rate, or **RAVU Lite AR** to limit ringing around edges. **ArtCNN C4F16 DS** denoises and sharpens as it upscales, which can help compressed sources and can soften intentional film grain. For animation, try **ArtCNN C4F16**, **C4F32** or **Anime4K ×2**. [Bundled shader sources and licenses](assets/shaders/README.md)

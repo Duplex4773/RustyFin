@@ -22,15 +22,29 @@ pub enum HomeFeed {
     NextUp,
     RecentTv,
     RecentMovies,
+    Discovery(ShelfKind),
 }
 
 impl HomeFeed {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 10] = [
         Self::Resume,
         Self::NextUp,
         Self::RecentTv,
         Self::RecentMovies,
+        Self::Discovery(ShelfKind::BecauseYouWatched),
+        Self::Discovery(ShelfKind::HdrShowcase),
+        Self::Discovery(ShelfKind::ContinueCollection),
+        Self::Discovery(ShelfKind::Under90),
+        Self::Discovery(ShelfKind::TopUnwatched),
+        Self::Discovery(ShelfKind::LiveNow),
     ];
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|&feed| feed == self)
+            .expect("registered home feed")
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -38,19 +52,21 @@ impl HomeFeed {
             Self::NextUp => "Next Up",
             Self::RecentTv => ShelfKind::RecentTv.title(),
             Self::RecentMovies => ShelfKind::RecentMovies.title(),
+            Self::Discovery(kind) => kind.title(),
         }
     }
 }
 
 pub fn home_shelves<'a>(
-    sources: impl Iterator<Item = [&'a [Item]; 4]>,
+    sources: impl Iterator<Item = [&'a [Item]; HomeFeed::ALL.len()]>,
     federated: bool,
     include_watching: impl Fn(&Item) -> bool,
 ) -> Vec<Shelf> {
     let mut watching = Vec::new();
     let mut shows = Vec::new();
     let mut films = Vec::new();
-    for [resume, next, tv, movies] in sources {
+    let sources: Vec<_> = sources.collect();
+    for &[resume, next, tv, movies, ..] in &sources {
         // Remove hidden episodes before choosing one card per series, so a
         // different eligible episode can still appear.
         watching.extend(catalog::continue_watching(
@@ -98,6 +114,29 @@ pub fn home_shelves<'a>(
             }
         }
         row.items.truncate(24);
+    }
+    // A full feed from one account must leave room for the other accounts' results.
+    for feed in HomeFeed::ALL {
+        let HomeFeed::Discovery(kind) = feed else {
+            continue;
+        };
+        let rows: Vec<_> = sources.iter().map(|feeds| feeds[feed.index()]).collect();
+        let mut items = Vec::new();
+        for index in 0..rows.iter().map(|r| r.len()).max().unwrap_or(0) {
+            items.extend(rows.iter().filter_map(|r| r.get(index)).cloned());
+        }
+        if kind == ShelfKind::TopUnwatched {
+            items.sort_by(|a, b| {
+                b.community_rating
+                    .partial_cmp(&a.community_rating)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        }
+        if federated && kind != ShelfKind::LiveNow {
+            items = copies(items);
+        }
+        items.truncate(24);
+        shelves.push(Shelf { kind, items });
     }
     shelves.retain(|row| !row.items.is_empty());
     shelves

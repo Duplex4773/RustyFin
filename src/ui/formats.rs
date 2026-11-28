@@ -32,9 +32,10 @@ pub(super) struct CardFormats {
 }
 
 fn needs_summary(item: &Item) -> bool {
-    item.format_group()
-        || !item.copies.is_empty()
-        || item.media_sources.as_ref().is_some_and(|v| v.len() > 1)
+    item.showcase_source.is_none()
+        && (item.format_group()
+            || !item.copies.is_empty()
+            || item.media_sources.as_ref().is_some_and(|v| v.len() > 1))
 }
 
 impl CardFormats {
@@ -53,7 +54,7 @@ impl CardFormats {
         if needs_summary(item) {
             self.entries.get(&Key::for_item(item))?.clone()
         } else {
-            Some(item.file_formats(None))
+            Some(item.file_formats(item.showcase_source.as_deref()))
         }
     }
 }

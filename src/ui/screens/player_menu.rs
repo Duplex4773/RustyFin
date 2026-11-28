@@ -13,7 +13,11 @@ const SHADER_READOUT: f32 = 62.;
 
 pub(super) fn shader_status_details(status: ShaderStatus) -> (&'static str, String, u32) {
     match status {
-        ShaderStatus::Off => ("Off", "Standard mpv scaling".into(), TEXT),
+        ShaderStatus::Off => (
+            "Off",
+            "Using the scaling preset from Playback settings.".into(),
+            TEXT,
+        ),
         ShaderStatus::Checking => (
             "Checking",
             "Waiting for mpv to render the selected shader.".into(),

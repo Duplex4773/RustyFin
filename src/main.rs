@@ -60,6 +60,7 @@ fn main() -> anyhow::Result<()> {
                     window_min_size: Some(size(px(650.), px(460.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("RustyFin".into()),
+                        appears_transparent: true,
                         ..Default::default()
                     }),
                     ..Default::default()

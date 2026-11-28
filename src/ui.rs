@@ -16,6 +16,7 @@ mod home;
 mod scrolling;
 mod services;
 pub(crate) mod theme;
+pub(crate) mod titlebar;
 mod trickplay;
 use downloads::Downloads;
 use explore::Explore;
@@ -437,6 +438,7 @@ impl Library {
                 if view
                     .update_in(cx, |s, w, cx| {
                         s.download_tick(w, cx);
+                        s.refresh_live_shelf(w, cx);
                         s.update_presence();
                         if s.rotate
                             && !s.keyboard
@@ -882,7 +884,9 @@ impl Library {
         let offset = self.state.offset;
         match self.state.screen.clone() {
             Screen::Discover => self.load_home(window, cx),
-            Screen::Settings(SettingsPage::Display) => self.read_display(window, cx),
+            Screen::Settings(SettingsPage::Display | SettingsPage::Playback) => {
+                self.read_display(window, cx)
+            }
             Screen::Settings(_) => cx.notify(),
             Screen::Explore => self.load_explore(window, cx),
             Screen::ExploreTitle(entry) => self.load_explore_title(*entry, window, cx),
@@ -932,11 +936,13 @@ impl Library {
                     window,
                     cx,
                     move || {
-                        let full = server.item(&item.id)?;
-                        let choice = preferences::load(&preferences::item_path(
+                        let mut full = server.item(&item.id)?;
+                        full.showcase_source = item.showcase_source;
+                        let mut choice = preferences::load(&preferences::item_path(
                             &server.profile_path()?,
                             &item.id,
                         ))?;
+                        full.apply_showcase_choice(&mut choice);
                         Ok((full, choice))
                     },
                     |s, (item, choice), _, _| {

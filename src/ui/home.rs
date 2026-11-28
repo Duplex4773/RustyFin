@@ -1,6 +1,10 @@
 use super::*;
 use crate::jellyfin::federation::{HomeFeed, home_shelves};
 use crate::preferences::{DismissedTitle, HomePreferences, ResumeKey};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum RemovalScope {
@@ -94,18 +98,26 @@ struct Feed {
     status: FeedStatus,
     pending: Option<u64>,
     items: Vec<Item>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 struct Source {
     origin: String,
     host: String,
-    feeds: [Feed; 4],
+    feeds: [Feed; HomeFeed::ALL.len()],
 }
 
 #[derive(Default)]
 pub(super) struct Home {
     sources: Vec<Source>,
     next_request: u64,
+    live_refresh: Option<Instant>,
 }
 
 impl Home {
@@ -113,6 +125,7 @@ impl Home {
         // Keep the request sequence across account changes so late responses cannot
         // write into a new session, even when the same account signs in again.
         self.sources.clear();
+        self.live_refresh = None;
     }
 
     fn sync(&mut self, servers: &[Server]) {
@@ -136,13 +149,16 @@ impl Home {
     }
 
     fn feed_mut(&mut self, origin: &str, feed: HomeFeed) -> Option<&mut Feed> {
-        Some(&mut self.sources.iter_mut().find(|s| s.origin == origin)?.feeds[feed as usize])
+        Some(&mut self.sources.iter_mut().find(|s| s.origin == origin)?.feeds[feed.index()])
     }
 
     fn begin(&mut self, origin: &str, feed: HomeFeed) -> Option<u64> {
         self.next_request += 1;
         let request = self.next_request;
-        self.feed_mut(origin, feed)?.pending = Some(request);
+        let slot = self.feed_mut(origin, feed)?;
+        slot.cancelled.store(true, Ordering::Relaxed);
+        slot.cancelled = Arc::default();
+        slot.pending = Some(request);
         Some(request)
     }
 
@@ -182,6 +198,15 @@ impl Home {
             |item| !prefs.dismissed.iter().any(|title| title.contains(item)),
         );
         let order = prefs.layout.shelf_order();
+        if let Some(live) = shelves.iter_mut().find(|s| s.kind == ShelfKind::LiveNow) {
+            let now = chrono::Utc::now();
+            live.items.retain(|item| {
+                item.live_minutes_left(now).is_some()
+                    && (!prefs.layout.live_sport_only
+                        || item.current_program.as_ref().and_then(|p| p.is_sports) == Some(true))
+            });
+            shelves.retain(|s| !s.items.is_empty());
+        }
         shelves.sort_by_key(|shelf| order.iter().position(|&kind| kind == shelf.kind));
         shelves
     }
@@ -208,13 +233,7 @@ impl Home {
         match (ready, failed) {
             (true, false) => "Connected",
             (true, true) => "Limited",
-            _ if source
-                .feeds
-                .iter()
-                .all(|f| matches!(f.status, FeedStatus::Failed(_))) =>
-            {
-                "Unavailable"
-            }
+            _ if self.source_unavailable(source) => "Unavailable",
             _ => "Connecting",
         }
     }
@@ -225,19 +244,24 @@ impl Home {
             .find(|s| Some(s.origin.as_str()) == origin)
             .is_some_and(|s| {
                 [HomeFeed::Resume, HomeFeed::NextUp].iter().all(|feed| {
-                    let slot = &s.feeds[*feed as usize];
+                    let slot = &s.feeds[feed.index()];
                     slot.pending.is_none() && matches!(slot.status, FeedStatus::Ready)
                 })
             })
     }
 
     pub(super) fn unavailable(&self) -> bool {
-        !self.sources.is_empty()
-            && self
-                .sources
-                .iter()
-                .flat_map(|s| &s.feeds)
-                .all(|f| matches!(f.status, FeedStatus::Failed(_)))
+        !self.sources.is_empty() && self.sources.iter().all(|s| self.source_unavailable(s))
+    }
+
+    fn source_unavailable(&self, source: &Source) -> bool {
+        HomeFeed::ALL.into_iter().all(|feed| {
+            let slot = &source.feeds[feed.index()];
+            matches!(slot.status, FeedStatus::Failed(_))
+                || matches!(feed, HomeFeed::Discovery(_))
+                    && matches!(slot.status, FeedStatus::Idle)
+                    && slot.pending.is_none()
+        })
     }
 
     pub(super) fn failures(&self) -> impl Iterator<Item = (&str, &str, Vec<(HomeFeed, &str)>)> {
@@ -245,7 +269,7 @@ impl Home {
             let failures: Vec<_> = HomeFeed::ALL
                 .into_iter()
                 .filter_map(|feed| {
-                    let slot = &source.feeds[feed as usize];
+                    let slot = &source.feeds[feed.index()];
                     if slot.pending.is_none()
                         && let FeedStatus::Failed(error) = &slot.status
                     {
@@ -305,8 +329,58 @@ impl Library {
     }
 
     pub(super) fn save_home(&mut self, cx: &mut Context<Self>) {
+        for feed in HomeFeed::ALL {
+            if let HomeFeed::Discovery(kind) = feed
+                && !self.prefs.home.layout.visible(kind)
+            {
+                for source in &mut self.home.sources {
+                    let slot = &mut source.feeds[feed.index()];
+                    if slot.pending.is_some() || !matches!(slot.status, FeedStatus::Idle) {
+                        *slot = Feed::default();
+                    }
+                }
+            }
+        }
         self.publish_home();
         self.save_preferences(cx);
+    }
+
+    pub(super) fn toggle_home_shelf(
+        &mut self,
+        kind: ShelfKind,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.home.layout.toggle(kind);
+        if kind.optional() && self.prefs.home.layout.visible(kind) {
+            let feed = HomeFeed::Discovery(kind);
+            for server in self.browse_servers() {
+                self.load_home_feed(&server, feed, w, cx);
+            }
+        }
+        self.save_home(cx);
+    }
+
+    pub(super) fn refresh_live_shelf(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.prefs.home.layout.visible(ShelfKind::LiveNow)
+            && matches!(self.state.screen, Screen::Discover)
+            && self.player.is_none()
+            && self
+                .home
+                .live_refresh
+                .is_some_and(|last| last.elapsed() >= Duration::from_secs(60))
+        {
+            let feed = HomeFeed::Discovery(ShelfKind::LiveNow);
+            for server in self.browse_servers() {
+                if server.identity().is_some_and(|a| {
+                    self.home
+                        .feed_mut(&a.key(), feed)
+                        .is_some_and(|slot| slot.pending.is_none())
+                }) {
+                    self.load_home_feed(&server, feed, w, cx);
+                }
+            }
+        }
     }
 
     pub(super) fn dismiss_continue(
@@ -380,16 +454,26 @@ impl Library {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
+        if let HomeFeed::Discovery(kind) = feed
+            && !self.prefs.home.layout.visible(kind)
+        {
+            return;
+        }
         let Some(origin) = server.identity().map(|a| a.key()) else {
             return;
         };
         let Some(request) = self.home.begin(&origin, feed) else {
             return;
         };
+        if feed == HomeFeed::Discovery(ShelfKind::LiveNow) {
+            self.home.live_refresh = Some(Instant::now());
+        }
+        let cancelled = self.home.feed_mut(&origin, feed).unwrap().cancelled.clone();
         let server = server.clone();
+        let sport_only = self.prefs.home.layout.live_sport_only;
         let worker = cx
             .background_executor()
-            .spawn(async move { server.home_items(feed) });
+            .spawn(async move { server.home_items(feed, &cancelled, sport_only) });
         cx.spawn_in(w, async move |view, cx| {
             let result = worker.await;
             let _ = view.update(cx, |s, cx| {
@@ -406,7 +490,7 @@ impl Library {
     fn publish_home(&mut self) {
         let mut shelves = self.home.shelves(&self.prefs.home);
         let featured = screens::featured_titles(&shelves);
-        shelves.retain(|shelf| !self.prefs.home.layout.hidden.contains(&shelf.kind));
+        shelves.retain(|shelf| self.prefs.home.layout.visible(shelf.kind));
         let old_hero = self.featured.get(self.hero);
         self.hero = old_hero
             .and_then(|old| {
@@ -542,7 +626,7 @@ mod tests {
         );
         assert!(home.shelves(&prefs).is_empty());
         assert_eq!(
-            home.sources[0].feeds[HomeFeed::Resume as usize].items[0].position(),
+            home.sources[0].feeds[HomeFeed::Resume.index()].items[0].position(),
             200
         );
         assert_eq!(
@@ -646,17 +730,43 @@ mod tests {
             .push("library".to_owned());
         let loaded: Preferences =
             serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
-        assert_eq!(
-            loaded.home.layout.shelf_order(),
-            [
-                ShelfKind::Continue,
-                ShelfKind::RecentMovies,
-                ShelfKind::RecentTv
-            ]
-        );
+        let mut expected = ShelfKind::ALL;
+        expected.swap(1, 2);
+        assert_eq!(loaded.home.layout.shelf_order(), expected);
         assert_eq!(loaded.home.layout.hidden, [ShelfKind::RecentTv]);
         assert!(loaded.home.layout.pin_favourites);
         assert_eq!(loaded.home.layout.pinned_libraries, ["library"]);
+    }
+
+    #[test]
+    fn optional_shelves_stay_off_until_enabled_even_after_moving_an_older_layout() {
+        let mut prefs: Preferences = serde_json::from_value(serde_json::json!({"home":{"layout":{
+            "shelves":["RecentTv","Continue","RecentMovies"],"hidden":["RecentMovies"]
+        }}}))
+        .unwrap();
+        let layout = &mut prefs.home.layout;
+        for kind in ShelfKind::ALL.into_iter().filter(|k| k.optional()) {
+            assert!(!layout.visible(kind));
+            layout.move_shelf(kind, -1);
+            assert!(!layout.visible(kind));
+            layout.toggle(kind);
+        }
+        layout.toggle(ShelfKind::LiveNow);
+        let loaded: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+        assert_eq!(
+            loaded.home.layout.shelf_order(),
+            prefs.home.layout.shelf_order()
+        );
+        assert!(!loaded.home.layout.visible(ShelfKind::LiveNow));
+        assert!(!loaded.home.layout.visible(ShelfKind::RecentMovies));
+        assert!(loaded.home.layout.visible(ShelfKind::HdrShowcase));
+        assert!(
+            !Preferences::default()
+                .home
+                .layout
+                .visible(ShelfKind::HdrShowcase)
+        );
     }
 
     #[test]

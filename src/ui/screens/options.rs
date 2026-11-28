@@ -320,6 +320,57 @@ impl Library {
                 ),
         )
     }
+    fn scaling_settings(&self, cx: &mut Context<Self>) -> Div {
+        use crate::preferences::ScalingQuality;
+        let selected = self.prefs.mpv.scaling;
+        let presets = choices().children(ScalingQuality::ALL.into_iter().enumerate().map(
+            |(i, preset)| {
+                let active = preset == selected;
+                let name = if active {
+                    format!("{}, selected", preset.label())
+                } else {
+                    preset.label().into()
+                };
+                self.settings_button(
+                    named_pill(("scaling-quality", i), preset.label(), None, active, name),
+                    cx,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.prefs.mpv.scaling = preset;
+                    s.save_preferences(cx);
+                }))
+            },
+        ));
+        let overrides = choices().children(selected.overrides().iter().map(|(key, value)| {
+            label(format!("{key}={value}"), 13., BODY)
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(rgba(0xffffff0d))
+        }));
+        let display = self
+            .hdr
+            .as_ref()
+            .filter(|h| h.bits_per_channel > 0)
+            .map(|h| {
+                format!(
+                    "{} · {}-bit output reported by Windows",
+                    h.name, h.bits_per_channel
+                )
+            })
+            .unwrap_or_else(|| "Display bit depth unavailable".into());
+        super::settings::group().p_4().gap_2()
+            .child(presets)
+            .child(label(selected.description(), 14., BODY))
+            .when(!selected.overrides().is_empty(), |d| d.child(overrides))
+            .child(title("Dither depth · Automatic", 14.).mt_1())
+            .child(choices().child(label(display, 13., MUTED)).child(
+                self.settings_choice(cx, "refresh-scaling-display", "Refresh display", false)
+                    .on_click(cx.listener(|s, _, w, cx| s.read_display(w, cx)))
+            ))
+            .child(label("Applies to the next mpv video. A selected shader takes priority until you switch it off. View the active dither depth in the Performance overlay.", 13., MUTED))
+    }
+
     pub(super) fn playback_settings(&self, cx: &mut Context<Self>) -> Div {
         use super::settings::{group, rows, toggle};
         use crate::preferences::Preferences;
@@ -471,6 +522,10 @@ impl Library {
         use super::settings::{section_card, section_stack};
         section_stack()
             .child(section_card("Playback", playback))
+            .child(section_card(
+                "mpv scaling quality",
+                self.scaling_settings(cx),
+            ))
             .child(section_card("Video output", video_output))
             .child(section_card(
                 "Subtitles",

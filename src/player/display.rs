@@ -224,6 +224,7 @@ impl AdvancedColorInfo {
 
 pub struct HdrSettings {
     pub name: String,
+    pub bits_per_channel: u32,
     pub enabled: bool,
     pub supported: bool,
     pub description: String,
@@ -235,6 +236,7 @@ impl HdrSettings {
         let info = advanced_color(&target)?;
         Ok(Self {
             name: target.TryGetMonitor()?.DisplayName()?.to_string(),
+            bits_per_channel: info.bits_per_channel,
             enabled: info.flags & (1 << 5) != 0,
             supported: info.hdr_supported(),
             description: color_settings(&info),

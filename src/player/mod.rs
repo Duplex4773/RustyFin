@@ -22,7 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::{
-    Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
+    Win32::{
+        Foundation::{HWND, RECT},
+        UI::WindowsAndMessaging::*,
+    },
     core::w,
 };
 
@@ -153,7 +156,7 @@ pub struct Player {
     report: Sender<(&'static str, f64, bool)>,
     reported_start: bool,
     last_report: Instant,
-    size: (i32, i32),
+    surface_rect: RECT,
     opened: Instant,
     last_pointer: gpui::Point<gpui::Pixels>,
     controls: ControlsVisibility,
@@ -175,13 +178,16 @@ pub(crate) fn parent(window: &Window) -> Result<HWND> {
     }
 }
 
-fn dimensions(window: &Window) -> (i32, i32) {
+fn surface_rect(window: &Window) -> RECT {
     let bounds = window.viewport_size();
     let scale = window.scale_factor();
-    (
-        (f32::from(bounds.width) * scale).round().max(1.0) as i32,
-        (f32::from(bounds.height) * scale).round().max(1.0) as i32,
-    )
+    let top = (f32::from(crate::ui::titlebar::height(window)) * scale).round() as i32;
+    RECT {
+        left: 0,
+        top,
+        right: (f32::from(bounds.width) * scale).round().max(1.) as i32,
+        bottom: ((f32::from(bounds.height) * scale).round() as i32).max(top + 1),
+    }
 }
 
 impl Player {
@@ -192,7 +198,7 @@ impl Player {
         item: &crate::jellyfin::Item,
         prefs: &crate::preferences::Preferences,
     ) -> Result<Self> {
-        let size = dimensions(window);
+        let surface_rect = surface_rect(window);
         let surface = Surface(unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE,
@@ -206,10 +212,10 @@ impl Player {
                     } else {
                         WS_VISIBLE
                     },
-                0,
-                0,
-                size.0,
-                size.1,
+                surface_rect.left,
+                surface_rect.top,
+                surface_rect.right,
+                surface_rect.bottom - surface_rect.top,
                 Some(parent(window)?),
                 None,
                 None,
@@ -280,7 +286,7 @@ impl Player {
             local_file: !online,
             performance,
             report,
-            size,
+            surface_rect,
             reported_start: false,
             status: Status {
                 position: request.resume,
@@ -325,7 +331,9 @@ impl Player {
             return false;
         }
         self.last_pointer = pointer;
-        if !gpui::Bounds::new(Default::default(), window.viewport_size()).contains(&pointer) {
+        if pointer.y < crate::ui::titlebar::height(window)
+            || !gpui::Bounds::new(Default::default(), window.viewport_size()).contains(&pointer)
+        {
             return false;
         }
         let repaint =
@@ -353,16 +361,16 @@ impl Player {
             refresh.update(self.surface.0, window.is_fullscreen());
         }
         self.pointer_moved(window.mouse_position(), window);
-        let size = dimensions(window);
-        if self.size != size {
+        let rect = surface_rect(window);
+        if self.surface_rect != rect {
             unsafe {
                 SetWindowPos(
                     self.surface.0,
                     None,
-                    0,
-                    0,
-                    size.0,
-                    size.1,
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom - rect.top,
                     SWP_NOACTIVATE | SWP_NOZORDER,
                 )?;
             }
@@ -371,7 +379,7 @@ impl Player {
             {
                 p.resize()?;
             }
-            self.size = size;
+            self.surface_rect = rect;
         }
         let s = match &mut self.engine {
             Engine::Mpv(p) => {
@@ -471,6 +479,12 @@ impl Player {
     }
     pub fn mpv(&self) -> bool {
         matches!(self.engine, Engine::Mpv(_))
+    }
+    pub fn scaling_quality(&self) -> Option<crate::preferences::ScalingQuality> {
+        match &self.engine {
+            Engine::Mpv(p) if !self.audio_only => Some(p.scaling),
+            _ => None,
+        }
     }
     pub fn shader(&self) -> Option<&Shader> {
         match &self.engine {

@@ -12,10 +12,11 @@ use libloading::Library;
 use windows::Win32::Foundation::HWND;
 
 use super::Status;
-use crate::preferences::{Channels, MpvSettings, Shader, SubtitleStyle};
+use crate::preferences::{Channels, MpvSettings, ScalingQuality, Shader, SubtitleStyle};
 
 mod metrics;
 mod rtx;
+mod scaling;
 pub use metrics::Metric;
 use metrics::Metrics;
 use rtx::RtxVsr;
@@ -232,6 +233,8 @@ pub struct Mpv {
     pcm_output: bool,
     pcm_filters: Option<(bool, bool)>,
     pub shader: Shader,
+    pub scaling: ScalingQuality,
+    scaling_options: Vec<scaling::ScalingOption>,
     pub shader_error: Option<String>,
     pub shader_status: ShaderStatus,
     shader_pass_names: Vec<String>,
@@ -300,6 +303,8 @@ impl Mpv {
                 ))
                 .filter(|(normalize, center)| *normalize || *center),
                 shader: Shader::Off,
+                scaling: settings.scaling,
+                scaling_options: Vec::new(),
                 shader_error: None,
                 shader_status: ShaderStatus::Off,
                 shader_pass_names: Vec::new(),
@@ -376,6 +381,7 @@ impl Mpv {
                 // PQ's reference black is zero even when DXGI reports a higher floor.
                 for (key, value) in [
                     (c"gpu-api", c"auto"),
+                    (c"dither-depth", c"auto"),
                     (c"gpu-shader-cache", c"yes"),
                     (
                         c"target-colorspace-hint",
@@ -447,6 +453,7 @@ impl Mpv {
             }
             check(initialize(handle.as_ptr())).context("Starting mpv")?;
             if !request.audio_only {
+                player.read_scaling_defaults()?;
                 check(request_log(handle.as_ptr(), c"v".as_ptr()))?;
                 if settings.shader == Shader::RtxVsr {
                     // The GPU is only known after mpv initializes the renderer.
@@ -454,11 +461,14 @@ impl Mpv {
                     player.shader_status = ShaderStatus::Checking;
                 } else if settings.shader != Shader::Off
                     && settings.shader.disabled_reason().is_none()
-                    && let Err(error) = player.set_shader(settings.shader.clone())
                 {
-                    player.shader = settings.shader.clone();
-                    player.shader_status = ShaderStatus::Failed;
-                    player.shader_error = Some(format!("{error:#}"));
+                    if let Err(error) = player.install_shader(settings.shader.clone()) {
+                        player.shader = settings.shader.clone();
+                        player.shader_status = ShaderStatus::Failed;
+                        player.shader_error = Some(format!("{error:#}"));
+                    }
+                } else {
+                    player.set_scaling_active(true)?;
                 }
             }
             player.run(&["loadfile", request.url.as_str()])?;
@@ -472,6 +482,35 @@ impl Mpv {
         }
         if shader == Shader::RtxVsr {
             self.rtx_support().map_err(anyhow::Error::msg)?;
+        }
+        if self.scaling_options.is_empty()
+            || (shader == Shader::Off) == (self.shader == Shader::Off)
+        {
+            return self.install_shader(shader);
+        }
+        // Remove the old scaler before enabling its replacement, including on
+        // the frames mpv may present between these synchronous commands.
+        if shader == Shader::Off {
+            let previous = self.shader.clone();
+            self.install_shader(shader)?;
+            if let Err(error) = self.set_scaling_active(true) {
+                self.install_shader(previous)
+                    .with_context(|| format!("Restoring shader after {error:#}"))?;
+                return Err(error);
+            }
+        } else {
+            self.set_scaling_active(false)?;
+            if let Err(error) = self.install_shader(shader) {
+                self.set_scaling_active(true)
+                    .with_context(|| format!("Restoring scaling after {error:#}"))?;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn install_shader(&mut self, shader: Shader) -> Result<()> {
+        if shader == Shader::RtxVsr {
             check(unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) })?;
         }
         let path = match &shader {

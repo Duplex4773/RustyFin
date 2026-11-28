@@ -180,16 +180,22 @@ mod tests {
     use super::Preferences;
     #[test]
     fn older_settings_fill_defaults_and_ambiguous_shortcuts_are_rejected() {
-        let mut settings: Preferences = serde_json::from_str(r#"{"rotate":false}"#).unwrap();
+        use crate::preferences::ScalingQuality;
+        let mut settings: Preferences =
+            serde_json::from_str(r#"{"rotate":false,"mpv":{"normalize":true}}"#).unwrap();
+        assert_eq!(settings.mpv.scaling, ScalingQuality::Standard);
+        assert!(settings.mpv.normalize);
         assert!(!settings.rotate && settings.autoplay && settings.passthrough);
         assert!(settings.mel_to_81 && settings.windows_dolby);
         assert_eq!(settings.poster_size, crate::preferences::PosterSize::Medium);
         settings.poster_size = crate::preferences::PosterSize::Large;
         settings.mel_to_81 = false;
+        settings.mpv.scaling = ScalingQuality::UltraHigh;
         settings.windows_dolby = false;
         let saved: Preferences =
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
         assert!(!saved.mel_to_81 && !saved.windows_dolby);
+        assert_eq!(saved.mpv.scaling, ScalingQuality::UltraHigh);
         assert_eq!(saved.poster_size, crate::preferences::PosterSize::Large);
         assert!(settings.validate().is_ok());
         settings.shortcuts.insert("pause".into(), "left".into());

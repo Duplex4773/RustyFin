@@ -15,6 +15,51 @@ pub enum Channels {
     Stereo,
     Surround,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScalingQuality {
+    #[default]
+    Standard,
+    High,
+    UltraHigh,
+}
+
+impl ScalingQuality {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::High, Self::UltraHigh];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::High => "High",
+            Self::UltraHigh => "Ultra High",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Standard => "Use mpv’s default scaling filters.",
+            Self::High => "Sharper upscaling with anti-ringing to limit halos around edges.",
+            Self::UltraHigh => {
+                "A wider, sharper upscale filter with dedicated chroma and downscaling filters. Uses more GPU time when scaling."
+            }
+        }
+    }
+
+    /// Only override spatial filters. Output depth is negotiated separately for every preset.
+    pub fn overrides(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Standard => &[],
+            Self::High => &[("scale", "ewa_lanczossharp"), ("scale-antiring", "0.6")],
+            Self::UltraHigh => &[
+                ("scale", "ewa_lanczos4sharpest"),
+                ("scale-antiring", "0.8"),
+                ("cscale", "ewa_lanczos"),
+                ("cscale-antiring", "0.6"),
+                ("dscale", "spline36"),
+            ],
+        }
+    }
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Shader {
     #[default]
@@ -77,7 +122,7 @@ impl Shader {
 
     pub fn description(&self) -> &'static str {
         match self {
-            Self::Off => "Standard mpv scaling",
+            Self::Off => "Use the scaling preset from Playback settings",
             Self::Sharpen | Self::Soften => "All output sizes",
             Self::Fsrcnnx8 => "Live action · Balanced",
             Self::Fsrcnnx16 => "Live action · Higher GPU cost",
@@ -131,6 +176,7 @@ pub enum SubtitleStyle {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MpvSettings {
+    pub scaling: ScalingQuality,
     pub channels: Channels,
     pub normalize: bool,
     pub center: bool,
@@ -196,6 +242,8 @@ pub struct HomePreferences {
 pub struct HomeLayout {
     pub shelves: Vec<ShelfKind>,
     pub hidden: Vec<ShelfKind>,
+    pub enabled_discovery: Vec<ShelfKind>,
+    pub live_sport_only: bool,
     pub pin_favourites: bool,
     pub pinned_libraries: Vec<String>,
 }
@@ -205,6 +253,8 @@ impl Default for HomeLayout {
         Self {
             shelves: ShelfKind::ALL.to_vec(),
             hidden: Vec::new(),
+            enabled_discovery: Vec::new(),
+            live_sport_only: false,
             pin_favourites: false,
             pinned_libraries: Vec::new(),
         }
@@ -212,6 +262,27 @@ impl Default for HomeLayout {
 }
 
 impl HomeLayout {
+    pub fn visible(&self, kind: ShelfKind) -> bool {
+        if kind.optional() {
+            self.enabled_discovery.contains(&kind)
+        } else {
+            !self.hidden.contains(&kind)
+        }
+    }
+
+    pub fn toggle(&mut self, kind: ShelfKind) {
+        let list = if kind.optional() {
+            &mut self.enabled_discovery
+        } else {
+            &mut self.hidden
+        };
+        if list.contains(&kind) {
+            list.retain(|&k| k != kind);
+        } else {
+            list.push(kind);
+        }
+    }
+
     pub fn shelf_order(&self) -> Vec<ShelfKind> {
         let mut shelves = Vec::with_capacity(ShelfKind::ALL.len());
         for kind in self.shelves.iter().copied().chain(ShelfKind::ALL) {

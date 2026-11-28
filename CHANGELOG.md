@@ -2,6 +2,26 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 2026-11-28 - Optional Discover shelves
+
+- **Customise Home** lets each profile enable and reorder **Because You Watched**, **4K HDR Showcase**, **Continue a Collection**, **Under 90 Minutes**, **Top Rated Unwatched**, and **Live Now**. All six start off, load independently when enabled, and appear when they have matches.
+- **Because You Watched** uses a recently watched film or show to suggest unwatched titles. **Continue a Collection** offers the next unwatched film in release order. **Under 90 Minutes** filters unwatched films by runtime, and **Top Rated Unwatched** ranks them by Jellyfin community rating across connected servers.
+- **4K HDR Showcase** checks each edition for directly playable 3840-wide HEVC HDR video and Blu-ray disc or remux provenance. WEB releases, identified re-encodes and ambiguous sources are excluded. The quality strip, Details page and Play action use the qualifying edition even when Jellyfin defaults to a WEB copy.
+- **Live Now** shows the current programme, channel, and minutes remaining, and tunes the channel directly. Its **Sport only** switch uses the guide’s sports flag.
+
+## 2026-11-28 - Custom Windows title bar
+
+- The navigation bar now includes a draggable area and Windows minimize, maximize/restore and close buttons. Hover over maximize to access Windows 11 Snap Layouts on supported configurations.
+- Sign-in and windowed playback use a compact Waterline title bar. Fullscreen video uses the entire display.
+- Window controls expose named actions to Windows accessibility tools. In narrower windows, extra library tabs move into **More** to leave room to drag the window.
+
+## 2026-11-28 - mpv scaling presets and dither depth
+
+- **Settings → Video playback** adds **High** and **Ultra High** scaling alongside the default **Standard**. The panel lists the selected preset’s mpv overrides and the output bit depth Windows reports for the current display.
+- **High** uses `ewa_lanczossharp` with anti-ringing. **Ultra High** uses `ewa_lanczos4sharpest` for upscaling, `ewa_lanczos` for chroma and `spline36` for downscaling. Changing the preset takes effect on the next mpv video.
+- Dither depth adapts to the video output. The player’s **Performance** overlay shows the active mpv preset and the bit depth reported by its render passes.
+- A selected GLSL shader or RTX Video Super Resolution takes priority over scaling overrides. Switching shaders **Off** restores the chosen preset during playback.
+
 ## 2026-11-28 - Continue Watching removal notice
 
 - The removal notice uses Discover’s dark glass and white **Undo** button. Long episode titles wrap above the confirmation, leaving **Undo** and dismiss available in narrow windows. Screen readers receive the full removal message.

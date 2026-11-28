@@ -824,7 +824,7 @@ impl Library {
     ) -> Div {
         let view = w.viewport_size();
         let width = f32::from(view.width);
-        let height = f32::from(view.height);
+        let height = f32::from(view.height - titlebar::height(w));
         let show_bar = chrome_opacity > 0.;
         let duration = p.status.duration;
         let time = p.status.position;
@@ -843,7 +843,7 @@ impl Library {
                         if phase == DispatchPhase::Capture
                             && event.button == MouseButton::Left
                             && event.position.x >= px(0.)
-                            && event.position.y >= px(0.)
+                            && event.position.y >= titlebar::height(w)
                             && event.position.x < size.width
                             && event.position.y < size.height
                         {

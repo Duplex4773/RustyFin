@@ -251,6 +251,22 @@ impl Library {
             .child(title("Performance", 15.).px_2().pt_1())
             .child(media_row)
             .child(performance_row)
+            .when_some(p.scaling_quality(), |d, preset| {
+                let depth = value(Metric::DitherDepth).unwrap_or_else(|| "Not reported".into());
+                let scaling = if shader.is_some() && !preset.overrides().is_empty() {
+                    format!("{} (suspended for shader)", preset.label())
+                } else {
+                    preset.label().to_owned()
+                };
+                d.child(
+                    label(
+                        format!("Scaling  {scaling}     ·     Dither depth  {depth}"),
+                        13.,
+                        BODY,
+                    )
+                    .px_2(),
+                )
+            })
             .when_some(shader, |d, (shader, status)| {
                 let (state, detail, color) =
                     super::super::player_menu::shader_status_details(status);

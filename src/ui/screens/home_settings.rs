@@ -18,7 +18,7 @@ impl Library {
         let order = layout.shelf_order();
         let mut shelves = group();
         for (index, kind) in order.iter().copied().enumerate() {
-            let visible = !layout.hidden.contains(&kind);
+            let visible = layout.visible(kind);
             let mut controls = div().flex_none().flex().items_center().gap_1().pr_2();
             for (direction, name, available) in [
                 (-1, "Move up", index > 0),
@@ -76,7 +76,9 @@ impl Library {
                             kind.title(),
                             "\u{e8fd}",
                             kind.title(),
-                            if visible {
+                            if kind == ShelfKind::HdrShowcase {
+                                "4K HDR Blu-ray discs and remuxes"
+                            } else if visible {
                                 "Shown on Home"
                             } else {
                                 "Hidden on Home"
@@ -86,18 +88,38 @@ impl Library {
                         .flex_1()
                         .min_w_0()
                         .w_auto()
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            let hidden = &mut s.prefs.home.layout.hidden;
-                            if hidden.contains(&kind) {
-                                hidden.retain(|&value| value != kind);
-                            } else {
-                                hidden.push(kind);
-                            }
-                            s.save_home(cx);
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.toggle_home_shelf(kind, w, cx);
                         })),
                     )
                     .child(controls),
             );
+            if kind == ShelfKind::LiveNow && visible {
+                shelves = shelves.child(
+                    self.settings_row(
+                        cx,
+                        "home-live-sport",
+                        "\u{e787}",
+                        "Sport only",
+                        "Limit Live Now to programmes marked as sport in the guide",
+                        toggle(layout.live_sport_only),
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.prefs.home.layout.live_sport_only = !s.prefs.home.layout.live_sport_only;
+                        for server in s.browse_servers() {
+                            s.load_home_feed(
+                                &server,
+                                crate::jellyfin::federation::HomeFeed::Discovery(
+                                    ShelfKind::LiveNow,
+                                ),
+                                w,
+                                cx,
+                            );
+                        }
+                        s.save_home(cx);
+                    })),
+                );
+            }
         }
 
         let mut pins = group().child(

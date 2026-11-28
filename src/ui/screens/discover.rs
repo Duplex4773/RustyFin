@@ -211,7 +211,7 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if kind == ShelfKind::Continue {
+        if matches!(kind, ShelfKind::Continue | ShelfKind::LiveNow) {
             self.play_item(item, w, cx);
         } else {
             self.open_item(item, w, cx);
@@ -633,7 +633,7 @@ impl Library {
                     .flex_wrap()
                     .gap_2()
                     .child(label(format!("Couldn’t update {host}"), 14., MUTED));
-                if failures.len() == crate::jellyfin::federation::HomeFeed::ALL.len() {
+                if self.home.server_status(origin) == "Unavailable" {
                     let origin = origin.to_string();
                     notice = notice.child(
                         pill(
@@ -654,7 +654,7 @@ impl Library {
                     for (feed, reason) in failures {
                         let origin = origin.to_string();
                         let button = pill(
-                            SharedString::from(format!("retry-home-{origin}-{}", feed as usize)),
+                            SharedString::from(format!("retry-home-{origin}-{}", feed.index())),
                             format!("Retry {}", feed.title()),
                             Some(REFRESH),
                             false,
@@ -678,7 +678,7 @@ impl Library {
         let available = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;
         for (row, shelf) in self.shelves.iter().enumerate() {
             let frosted = shelf.kind == ShelfKind::Continue;
-            let target = if frosted {
+            let target = if frosted || shelf.kind == ShelfKind::LiveNow {
                 CONTINUE_WIDTH
             } else {
                 HOME_POSTER_WIDTH
@@ -750,7 +750,19 @@ impl Library {
                 .items_center()
                 .justify_between()
                 .mb(px(8.))
-                .child(section_heading(shelf.kind.title(), 24.).line_height(px(28.)));
+                .child(
+                    section_heading(
+                        if shelf.kind == ShelfKind::LiveNow
+                            && self.prefs.home.layout.live_sport_only
+                        {
+                            "Live Sport".to_owned()
+                        } else {
+                            shelf.heading()
+                        },
+                        24.,
+                    )
+                    .line_height(px(28.)),
+                );
             if shelf.items.len() > columns as usize {
                 let mut arrows = div().flex().gap_2();
                 for (i, (name, code, dir)) in

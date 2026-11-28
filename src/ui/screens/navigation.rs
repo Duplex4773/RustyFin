@@ -205,6 +205,9 @@ impl Library {
         };
         let mut remaining =
             width - 2. * (inset + margin + 1.) - 112. - 76. - 4. * 36. - 36. - status_width;
+        if !w.is_fullscreen() {
+            remaining -= titlebar::BUTTONS_WIDTH + titlebar::MIN_DRAG_WIDTH + 4.;
+        }
         for (i, link) in tabs.into_iter().enumerate() {
             // Keep the library names legible on small windows. The two fixed shortcuts have distinct icons.
             let show_name = width >= 900. || i >= 2;
@@ -286,7 +289,13 @@ impl Library {
                 },
                 cx,
             ))
-            .child(div().flex_1())
+            .map(|d| {
+                if w.is_fullscreen() {
+                    d.child(div().flex_1())
+                } else {
+                    d.child(titlebar::drag_area())
+                }
+            })
             .when_some(connection, |d, (state, text)| {
                 let dot = if state == "Connected" { 0xa7d5c7 } else { META };
                 d.child(
@@ -346,19 +355,21 @@ impl Library {
             );
         }
         // Programmatic keyboard/Back scrolls can settle in prepaint, after render read the handle.
-        let bar = bar.child(
-            canvas(
-                move |_, w, _| {
-                    let actual = progress(scroll.offset().y);
-                    if (actual - docked).abs() > 0.001 {
-                        w.request_animation_frame();
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size(px(1.)),
-        );
+        let bar = bar
+            .when(!w.is_fullscreen(), |d| d.child(titlebar::buttons(w)))
+            .child(
+                canvas(
+                    move |_, w, _| {
+                        let actual = progress(scroll.offset().y);
+                        if (actual - docked).abs() > 0.001 {
+                            w.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size(px(1.)),
+            );
         let height = NAV_HEIGHT + 48.;
         div()
             .absolute()
@@ -372,5 +383,8 @@ impl Library {
                 linear_color_stop(rgba(BG << 8), 1.),
             ))
             .child(bar)
+            .when(!w.is_maximized() && !w.is_fullscreen(), |d| {
+                d.child(titlebar::top_resize_edge())
+            })
     }
 }

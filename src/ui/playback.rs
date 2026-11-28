@@ -209,7 +209,12 @@ impl Server {
     ) -> Result<Prepared> {
         let mut choice = match selected {
             Some(c) => c,
-            None => preferences::load(&preferences::item_path(&self.profile_path()?, &item.id))?,
+            None => {
+                let mut saved =
+                    preferences::load(&preferences::item_path(&self.profile_path()?, &item.id))?;
+                item.apply_showcase_choice(&mut saved);
+                saved
+            }
         };
         let mut request = self.playback(&item, &choice)?;
         crate::player::prepare_route(&mut request, sdr, &prefs);
@@ -407,10 +412,13 @@ impl Library {
         self.reset_episode_transition();
         let prefs = self.prefs.clone();
         let sdr = crate::player::sdr_output(w);
+        let choice = (item.showcase_source.is_some() && self.state.choice.source.is_some()
+            && matches!(&self.state.screen, Screen::Detail(i, _) if i.id == item.id && i.origin == item.origin))
+            .then(|| self.state.choice.clone());
         self.work(
             w,
             cx,
-            move || server.prepare(item, position, prefs, None, sdr),
+            move || server.prepare(item, position, prefs, choice, sdr),
             Self::play_prepared,
         );
     }

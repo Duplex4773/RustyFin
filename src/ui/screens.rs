@@ -88,7 +88,7 @@ impl ViewState {
     }
 }
 
-fn icon(code: &'static str, size: f32) -> Div {
+pub(super) fn icon(code: &'static str, size: f32) -> Div {
     div()
         .flex_none()
         .font_family("Segoe MDL2 Assets")
@@ -487,12 +487,13 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Div {
         let continued = matches!(layout, CardLayout::Shelf(ShelfKind::Continue));
+        let live = matches!(layout, CardLayout::Shelf(ShelfKind::LiveNow));
         let key = match layout {
             CardLayout::Shelf(kind) => kind.art(item),
             CardLayout::Recommendation { poster } => item.art(poster),
         };
         let height = (width
-            * if continued {
+            * if continued || live {
                 9. / 16.
             } else if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
                 1.
@@ -588,6 +589,10 @@ impl Library {
         }
         let primary = if continued {
             item.series_name.as_ref().unwrap_or(&item.name)
+        } else if live {
+            item.current_program
+                .as_ref()
+                .map_or(&item.name, |p| &p.name)
         } else {
             &item.name
         };
@@ -611,12 +616,30 @@ impl Library {
                 parts.push("Next episode".into());
             }
             parts.join(" · ")
+        } else if live {
+            item.live_minutes_left(chrono::Utc::now()).map_or_else(
+                || item.name.clone(),
+                |m| format!("{} · {m}m left", item.name),
+            )
+        } else if matches!(layout, CardLayout::Shelf(ShelfKind::ContinueCollection)) {
+            item.shelf_context.clone().unwrap_or_default()
+        } else if matches!(layout, CardLayout::Shelf(ShelfKind::BecauseYouWatched)) {
+            item.shelf_context
+                .as_deref()
+                .map(|s| format!("More like {s}"))
+                .unwrap_or_default()
+        } else if matches!(layout, CardLayout::Shelf(ShelfKind::Under90)) {
+            item.caption()
+        } else if matches!(layout, CardLayout::Shelf(ShelfKind::HdrShowcase)) {
+            "UHD Blu-ray".to_owned()
         } else {
             let years = poster_years(item);
-            if matches!(layout, CardLayout::Recommendation { .. })
-                && let Some(score) = item
-                    .community_rating
-                    .filter(|r| r.is_finite() && (0.0..=10.0).contains(r) && *r > 0.)
+            if matches!(
+                layout,
+                CardLayout::Recommendation { .. } | CardLayout::Shelf(ShelfKind::TopUnwatched)
+            ) && let Some(score) = item
+                .community_rating
+                .filter(|r| r.is_finite() && (0.0..=10.0).contains(r) && *r > 0.)
             {
                 [years, format!("{score:.1} ★")]
                     .into_iter()
@@ -1473,7 +1496,16 @@ impl Render for Library {
                         cx.notify();
                     }
                 }));
-            return self.playback_screen(root, p, w, opacity, cx);
+            let video = div().size_full().relative().flex().flex_col();
+            return root
+                .when(!w.is_fullscreen(), |d| d.child(titlebar::strip(w)))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.playback_screen(video, p, w, opacity, cx)),
+                );
         }
         let root = root.bg(rgb(AMBIENT_BASE));
         if std::mem::take(&mut self.state.search.restore_after_playback) {
@@ -1555,6 +1587,9 @@ impl Render for Library {
                 && self.featured.get(self.hero).is_some();
         root.when(!discover || self.featured.get(self.hero).is_none(), |d| {
             d.child(self.artwork.glass.ambient())
+        })
+        .when(self.server.is_none() && !w.is_fullscreen(), |d| {
+            d.child(titlebar::strip(w))
         })
         .child(
             div()

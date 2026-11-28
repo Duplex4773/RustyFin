@@ -146,16 +146,42 @@ pub enum ShelfKind {
     Continue,
     RecentTv,
     RecentMovies,
+    BecauseYouWatched,
+    HdrShowcase,
+    ContinueCollection,
+    Under90,
+    TopUnwatched,
+    LiveNow,
 }
 
 impl ShelfKind {
-    pub const ALL: [Self; 3] = [Self::Continue, Self::RecentTv, Self::RecentMovies];
+    pub const ALL: [Self; 9] = [
+        Self::Continue,
+        Self::RecentTv,
+        Self::RecentMovies,
+        Self::BecauseYouWatched,
+        Self::HdrShowcase,
+        Self::ContinueCollection,
+        Self::Under90,
+        Self::TopUnwatched,
+        Self::LiveNow,
+    ];
+
+    pub fn optional(self) -> bool {
+        !matches!(self, Self::Continue | Self::RecentTv | Self::RecentMovies)
+    }
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Continue => "Continue Watching",
             Self::RecentTv => "Recently Added TV",
             Self::RecentMovies => "Recently Added Movies",
+            Self::BecauseYouWatched => "Because You Watched",
+            Self::HdrShowcase => "4K HDR Showcase",
+            Self::ContinueCollection => "Continue a Collection",
+            Self::Under90 => "Under 90 Minutes",
+            Self::TopUnwatched => "Top Rated Unwatched",
+            Self::LiveNow => "Live Now",
         }
     }
 
@@ -166,7 +192,16 @@ impl ShelfKind {
                 max_width: 720,
                 ..item.landscape()?
             }),
-            Self::RecentTv | Self::RecentMovies => item.art(ArtKind::Poster),
+            Self::LiveNow => item
+                .current_program
+                .as_deref()
+                .and_then(Item::landscape)
+                .map(|mut art| {
+                    art.origin.clone_from(&item.origin);
+                    art
+                })
+                .or_else(|| item.landscape()),
+            _ => item.art(ArtKind::Poster),
         }
     }
 }
@@ -174,6 +209,22 @@ impl ShelfKind {
 pub struct Shelf {
     pub kind: ShelfKind,
     pub items: Vec<Item>,
+}
+
+impl Shelf {
+    pub fn heading(&self) -> String {
+        if self.kind == ShelfKind::BecauseYouWatched
+            && let Some(reason) = self.items.first().and_then(|i| i.shelf_context.as_deref())
+            && self
+                .items
+                .iter()
+                .all(|i| i.shelf_context.as_deref() == Some(reason))
+        {
+            format!("Because You Watched {reason}")
+        } else {
+            self.kind.title().to_owned()
+        }
+    }
 }
 
 // Jellyfin can return an in-progress episode in both Resume and NextUp.
@@ -464,7 +515,12 @@ impl Server {
         Ok(request)
     }
 
-    pub fn home_items(&self, feed: super::federation::HomeFeed) -> Result<Vec<Item>> {
+    pub fn home_items(
+        &self,
+        feed: super::federation::HomeFeed,
+        cancelled: &std::sync::atomic::AtomicBool,
+        sport_only: bool,
+    ) -> Result<Vec<Item>> {
         use super::federation::HomeFeed;
         let user = self.user_id()?;
         let query = [("userId", user), ("fields", FIELDS), ("limit", "12")];
@@ -498,6 +554,7 @@ impl Server {
                     ("limit", "24"),
                 ]));
             }
+            HomeFeed::Discovery(kind) => return self.discovery_items(kind, cancelled, sport_only),
         };
         Ok(read::<Page>(request)?.items)
     }
