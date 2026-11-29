@@ -1101,34 +1101,22 @@ impl Library {
                     .downloads
                     .records
                     .iter()
-                    .filter(|d| {
-                        d.item.kind == "Episode"
-                            && d.item.series_id.is_some()
-                            && d.item.series_id == item.series_id
-                            && d.item.id != item.id
-                    })
+                    .filter(|d| d.item.series_id == item.series_id)
                     .cloned()
                     .collect::<Vec<_>>();
                 (profile.clone(), candidates)
             });
         let worker = cx.background_executor().spawn(async move {
             if let Some((profile, candidates)) = offline {
-                let sort = |episode: &Item| episode.parent_index_number.zip(episode.index_number);
-                let Some(at) = sort(&item) else {
-                    return Ok((None, None));
-                };
-                let mut previous = None;
-                let mut next = None;
-                for download in candidates.into_iter().filter(|d| d.ready(&profile)) {
-                    if let Some(key) = sort(&download.item) {
-                        if key < at && previous.as_ref().is_none_or(|(then, _)| key > *then) {
-                            previous = Some((key, download.item));
-                        } else if key > at && next.as_ref().is_none_or(|(then, _)| key < *then) {
-                            next = Some((key, download.item));
-                        }
-                    }
-                }
-                Ok((previous.map(|(_, i)| i), next.map(|(_, i)| i)))
+                let (previous, next) = rustyfin_core::downloads::offline_episode_neighbors(
+                    &candidates,
+                    &item,
+                    &profile,
+                );
+                Ok((
+                    previous.map(|d| d.item.clone()),
+                    next.map(|d| d.item.clone()),
+                ))
             } else {
                 server.episode_neighbors(&item)
             }

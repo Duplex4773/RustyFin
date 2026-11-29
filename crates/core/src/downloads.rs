@@ -177,3 +177,86 @@ pub fn offline_group(
     downloads.retain(|d| seen.insert(d.item.id.clone()));
     downloads.into()
 }
+
+/// Find the nearest numbered episodes in a single account's download profile.
+/// The order of the records breaks ties between editions of the same episode.
+pub fn offline_episode_neighbors<'a>(
+    records: &'a [Download],
+    playing: &Item,
+    profile: &Path,
+) -> (Option<&'a Download>, Option<&'a Download>) {
+    let Some(series) = playing
+        .series_id
+        .as_deref()
+        .filter(|_| playing.kind == "Episode")
+    else {
+        return (None, None);
+    };
+    let order = |item: &Item| item.parent_index_number.zip(item.index_number);
+    let Some(at) = order(playing) else {
+        return (None, None);
+    };
+    let mut previous = None;
+    let mut next = None;
+    for download in records.iter().filter(|d| {
+        d.item.kind == "Episode"
+            && d.item.series_id.as_deref() == Some(series)
+            && d.item.id != playing.id
+            && d.ready(profile)
+    }) {
+        if let Some(key) = order(&download.item) {
+            if key < at && previous.as_ref().is_none_or(|(then, _)| key > *then) {
+                previous = Some((key, download));
+            } else if key > at && next.as_ref().is_none_or(|(then, _)| key < *then) {
+                next = Some((key, download));
+            }
+        }
+    }
+    (previous.map(|(_, d)| d), next.map(|(_, d)| d))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn offline_neighbors_use_ready_numbered_episodes_and_keep_the_first_edition() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let make = |id: &str,
+                    source: &str,
+                    season: u32,
+                    number: Option<u32>,
+                    ready: bool|
+         -> Result<Download> {
+            let download: Download = from_value(json!({
+                "item": {"Id": id, "Name": id, "Type": "Episode", "SeriesId": "series",
+                    "ParentIndexNumber": season, "IndexNumber": number},
+                "source": {"Id": source}, "format": "mkv", "queued": 0
+            }))?;
+            if ready {
+                let dir = download.dir(root.path());
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(dir.join("original"), [])?;
+            }
+            Ok(download)
+        };
+        let special = make("special", "spec", 0, Some(1), true)?;
+        let current = make("one", "first", 1, Some(1), true)?;
+        let pending = make("two", "pending", 1, Some(2), false)?;
+        let next = make("three", "preferred", 1, Some(3), true)?;
+        let duplicate = make("three", "duplicate", 1, Some(3), true)?;
+        let missing = make("unknown", "unknown", 1, None, true)?;
+        let playing = current.item.clone();
+        let records = [duplicate, pending, special, current, next, missing];
+        let (previous, next) = offline_episode_neighbors(&records, &playing, root.path());
+        assert_eq!(previous.unwrap().item.id, "special");
+        assert_eq!(next.unwrap().source.id, "duplicate");
+        assert!(
+            offline_episode_neighbors(&records, &records[5].item, root.path())
+                .1
+                .is_none()
+        );
+        Ok(())
+    }
+}
