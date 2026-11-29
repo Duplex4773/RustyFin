@@ -10,6 +10,32 @@ pub enum PlaybackSelection {
     Explicit(MediaChoice),
 }
 
+/// The host decides which playback paths it can use for the selected edition.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackPolicy {
+    #[default]
+    DirectPlayOnly,
+    /// Keep the original when Jellyfin allows it. Try one SDR transcode if Jellyfin denies it.
+    PreferOriginal,
+    /// Use an SDR transcode when the host has determined the original cannot be rendered.
+    RequireServerSdr,
+}
+
+/// One negotiated playback session. Only report the session that actually plays.
+pub enum PlaybackRequest {
+    Original(OriginalPlayback),
+    ServerSdr(SdrPlayback),
+}
+
+impl PlaybackRequest {
+    pub(super) fn into_original(self) -> Result<OriginalPlayback> {
+        match self {
+            Self::Original(original) => Ok(original),
+            Self::ServerSdr(_) => bail!("The requested playback policy requires Direct Play."),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackWarning {
     SavedSubtitleUnavailable,
@@ -25,14 +51,16 @@ impl PlaybackWarning {
     }
 }
 
-pub struct PreparedMedia {
+pub struct PreparedMedia<T = OriginalPlayback> {
     pub choice: MediaChoice,
     pub item: Item,
-    pub request: OriginalPlayback,
+    pub request: T,
     pub segments: Vec<Segment>,
     pub lyrics: Vec<Lyric>,
     pub warning: Option<PlaybackWarning>,
 }
+
+pub type PreparedPlayback = PreparedMedia<PlaybackRequest>;
 
 impl Server {
     /// Load the profile's saved edition and tracks unless explicitly overridden.
@@ -58,6 +86,33 @@ impl Server {
         position: Option<f64>,
         selected: PlaybackSelection,
     ) -> Result<PreparedMedia> {
+        let PreparedMedia {
+            choice,
+            item,
+            request,
+            segments,
+            lyrics,
+            warning,
+        } = self.prepare_playback(item, position, selected, PlaybackPolicy::DirectPlayOnly)?;
+        Ok(PreparedMedia {
+            choice,
+            item,
+            request: request.into_original()?,
+            segments,
+            lyrics,
+            warning,
+        })
+    }
+
+    /// Prepare exactly one Direct Play or SDR session. Normal decoder fallback remains
+    /// a host concern. Never infer a transcode requirement from a failed hardware decoder alone.
+    pub fn prepare_playback(
+        &self,
+        item: Item,
+        position: Option<f64>,
+        selected: PlaybackSelection,
+        policy: PlaybackPolicy,
+    ) -> Result<PreparedPlayback> {
         if let Some(seconds) = position {
             ensure!(
                 seconds.is_finite() && seconds >= 0.,
@@ -76,21 +131,21 @@ impl Server {
                 saved
             }
         };
-        let (mut request, warning) =
-            self.playback_with_selection(&item, &choice, recover_saved_subtitle)?;
+        let (request, warning) =
+            self.playback_with_selection(&item, &choice, recover_saved_subtitle, position, policy)?;
+        let (subtitle, needs_trickplay) = match &request {
+            PlaybackRequest::Original(request) => (
+                request.subtitle_index,
+                !request.audio_only && request.seekable,
+            ),
+            PlaybackRequest::ServerSdr(request) => (request.subtitle_index, true),
+        };
         if warning.is_some() {
-            choice.subtitle = if request.subtitle_index.is_some() {
-                None
-            } else {
-                Some(-1)
-            };
-        }
-        if let Some(seconds) = position {
-            request.resume = seconds;
+            choice.subtitle = if subtitle.is_some() { None } else { Some(-1) };
         }
         let item = if item.media_sources.is_some()
             && item.chapters.is_some()
-            && (request.audio_only || !request.seekable || item.trickplay.is_some())
+            && (!needs_trickplay || item.trickplay.is_some())
         {
             item
         } else {

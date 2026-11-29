@@ -31,7 +31,13 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 4. Call `prepare_original(item, position, selected)` on the owner. Passing `None` for the last two arguments uses saved playback position and track/edition preferences. The result includes refreshed item details and chapters when available, optional segments and lyrics, the selected source, tracks and the original-file URL. Keep the request alive through playback for live tuner leases. Hand credential-bearing stream and subtitle URLs only to the playback transport.
 5. Use the returned `PlaybackReporter` for online sessions. Positions are seconds. The reporter retains the original account, edition and session across UI profile switches. For offline playback, use `Download::progress` with Jellyfin ticks and reconcile with the owning server's `sync_downloads`.
 
-Hosts can explicitly call `OriginalPlayback::request_server_sdr` when their renderer cannot reshape Dolby Vision. It preserves the selected edition and account, negotiates H.264 HLS with video copy disabled, and returns a credential-bearing URL and a new reporter for that transcode session. Keep using the original request for source metadata and resume position.
+### Opting into server SDR
+
+Call `Server::prepare_playback` with the owning server, `Item`, optional position in seconds, `PlaybackSelection`, and a `PlaybackPolicy`. `PreferOriginal` keeps Direct Play when available and negotiates one H.264 HLS transcode when Jellyfin denies Direct Play for the resolved edition. Use `RequireServerSdr` when the host has determined that it cannot render the original. A hardware decoder failure alone still leaves the host free to try another decoder or software decoding.
+
+Match `prepared.request` on `PlaybackRequest::Original` or `PlaybackRequest::ServerSdr`. The latter carries the original source metadata and resume position, the negotiated stream URL and the new session's `PlaybackReporter`. Open HLS at `resume`, in seconds. The audio and subtitle indices describe the Jellyfin source. HLS already contains the requested audio and any burned-in bitmap subtitle. Pass `external_subtitle` to the renderer when present. Send the URLs only to the playback transport.
+
+If the host identifies an unrecoverable codec or display incompatibility after preparing an original, `OriginalPlayback::request_server_sdr()` negotiates the same fallback using that request's owner and edition. Set `resume` to the current position first if playback progressed. Create `SessionReports` for the stream that opens and observe it only once it is ready. If the original already started, finish its reporting session before starting reports for the transcode. The [two-account fixture](tests/client_handoff.rs) exercises both preparation paths.
 
 ## Shared policies
 

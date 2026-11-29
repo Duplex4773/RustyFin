@@ -1,12 +1,15 @@
 //! Two Jellyfin accounts behind different reverse-proxy prefixes deliberately reuse every media ID.
 use anyhow::Result;
 use rustyfin_core::jellyfin::{
-    Account, CatalogQuery, ClientConfig, CredentialStore, MediaChoice, PlaybackEvent, Server,
+    Account, CatalogQuery, ClientConfig, CredentialStore, MediaChoice, PlaybackEvent,
+    PlaybackPolicy, PlaybackRequest, PlaybackSelection, Server,
 };
 use rustyfin_core::preferences::{self, Preferences, StorageRoots};
+use rustyfin_core::session::SessionReports;
 use rustyfin_jellyfin_fixture::Fixture;
 use serde_json::json;
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 #[derive(Default)]
 struct Vault(RefCell<Option<Vec<u8>>>);
 impl CredentialStore for Vault {
@@ -34,24 +37,8 @@ impl CredentialStore for Vault {
 fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()> {
     let fixture = Fixture::start()?;
     let temp = tempfile::tempdir()?;
-    let config = ClientConfig {
-        device_name: "Linux".into(),
-        installation_id: "sdr-fixture".into(),
-        app_version: "2.1".into(),
-        storage: StorageRoots {
-            data: temp.path().join("profiles"),
-            cache: temp.path().join("cache"),
-        },
-    };
-    let login = |prefix| {
-        let server = Server::new(&fixture.url(prefix), config.clone())?;
-        Server::restore(
-            server.authenticate_by_name(prefix, "fixture-password")?,
-            config.clone(),
-        )
-    };
-    let east = login("east")?;
-    let west = login("west")?;
+    let east = fixture_login(&fixture, temp.path(), "east")?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
     let item = west.item("episode-1")?;
     let choice = MediaChoice {
         source: Some("ep-cut-1".into()),
@@ -79,6 +66,7 @@ fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()>
             .starts_with("/west/Videos/episode-1/ep-cut-1/Subtitles/0/")
     );
     assert_eq!(sdr.session, "west-sdr-session");
+    assert_eq!(sdr.resume, 42.);
     sdr.reporter.report(PlaybackEvent::Started, 42., false)?;
     sdr.reporter.report(PlaybackEvent::Stopped, 47., false)?;
     let reports = fixture.reports();
@@ -89,6 +77,178 @@ fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()>
         assert_eq!(payload["MediaSourceId"], "ep-cut-1");
         assert_eq!(payload["PlayMethod"], "Transcode");
     }
+    Ok(())
+}
+
+fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Result<Server> {
+    let config = ClientConfig {
+        device_name: "Linux".into(),
+        installation_id: "sdr-fixture".into(),
+        app_version: "2.1".into(),
+        storage: StorageRoots {
+            data: root.join("profiles"),
+            cache: root.join("cache"),
+        },
+    };
+    let server = Server::new(&fixture.url(prefix), config.clone())?;
+    Server::restore(
+        server.authenticate_by_name(prefix, "fixture-password")?,
+        config,
+    )
+}
+
+#[test]
+fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let east = fixture_login(&fixture, temp.path(), "east")?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
+    let item = west.item("fallback-film")?;
+    let choice = MediaChoice {
+        source: Some("unsupported-cut".into()),
+        audio: Some(3),
+        subtitle: None,
+    };
+    let wrong_account = east.prepare_playback(
+        item.clone(),
+        None,
+        PlaybackSelection::Explicit(choice.clone()),
+        PlaybackPolicy::RequireServerSdr,
+    );
+    assert!(wrong_account.is_err());
+    assert!(
+        !fixture
+            .calls()
+            .iter()
+            .any(|call| call.route.ends_with("/PlaybackInfo"))
+    );
+    let direct_only = west
+        .playback(&item, &choice)
+        .err()
+        .expect("The original-only API should reject this edition");
+    assert!(
+        direct_only
+            .to_string()
+            .contains("Jellyfin does not allow Direct Play")
+    );
+
+    let recent_calls = || {
+        fixture
+            .calls()
+            .into_iter()
+            .filter_map(|call| {
+                call.enable_transcoding
+                    .map(|flag| (call.account, call.selected_source, flag))
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = recent_calls().len();
+    let prepared = west.prepare_playback(
+        item.clone(),
+        None,
+        PlaybackSelection::Explicit(choice.clone()),
+        PlaybackPolicy::PreferOriginal,
+    )?;
+    let PlaybackRequest::ServerSdr(sdr) = prepared.request else {
+        panic!("Expected an SDR stream")
+    };
+    assert_eq!(
+        &recent_calls()[before..],
+        &[
+            ("west".into(), Some("unsupported-cut".into()), false),
+            ("west".into(), Some("unsupported-cut".into()), true),
+        ]
+    );
+    assert_eq!(sdr.resume, 42.);
+    assert_eq!(sdr.source.id, "unsupported-cut");
+    assert_eq!(sdr.audio_index, Some(3));
+    assert_eq!(sdr.url.path(), "/west/Videos/fallback-film/master.m3u8");
+    assert!(
+        sdr.url
+            .query_pairs()
+            .any(|(key, value)| key == "api_key" && value == "secret-west")
+    );
+    assert!(fixture.reports().is_empty());
+
+    let mut reports = SessionReports::new(Some(sdr.reporter));
+    let now = Instant::now();
+    assert!(reports.observe(false, sdr.resume, false, now).is_none());
+    reports
+        .observe(true, sdr.resume, false, now)
+        .unwrap()
+        .deliver()?;
+    assert!(
+        reports
+            .observe(true, 43., false, now + Duration::from_secs(1))
+            .is_none()
+    );
+    reports.finish(45., false).unwrap().deliver()?;
+    assert!(reports.finish(45., false).is_none());
+    let recorded = fixture.reports();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].1, "Sessions/Playing");
+    assert_eq!(recorded[1].1, "Sessions/Playing/Stopped");
+    for ((prefix, _, body), position) in recorded.iter().zip([420_000_000, 450_000_000]) {
+        assert_eq!(prefix, "west");
+        assert_eq!(body["ItemId"], "fallback-film");
+        assert_eq!(body["PlaySessionId"], sdr.session);
+        assert_eq!(body["MediaSourceId"], "unsupported-cut");
+        assert_eq!(body["PositionTicks"], position);
+        assert_eq!(body["PlayMethod"], "Transcode");
+    }
+
+    let before = recent_calls().len();
+    let prepared = west.prepare_playback(
+        item.clone(),
+        None,
+        PlaybackSelection::Explicit(MediaChoice::default()),
+        PlaybackPolicy::PreferOriginal,
+    )?;
+    let PlaybackRequest::Original(original) = prepared.request else {
+        panic!("Expected the direct-play edition")
+    };
+    assert_eq!(original.source.id, "cut");
+    assert_eq!(&recent_calls()[before..], &[("west".into(), None, false)]);
+
+    let explicit = west.prepare_playback(
+        item,
+        Some(17.5),
+        PlaybackSelection::Explicit(MediaChoice {
+            source: Some("cut".into()),
+            ..Default::default()
+        }),
+        PlaybackPolicy::RequireServerSdr,
+    )?;
+    let PlaybackRequest::ServerSdr(explicit) = explicit.request else {
+        panic!("Expected the host's SDR choice")
+    };
+    assert_eq!(explicit.source.id, "cut");
+    assert_eq!(explicit.resume, 17.5);
+
+    let before = recent_calls().len();
+    let east_item = east.item("fallback-film")?;
+    let error = east
+        .prepare_playback(
+            east_item,
+            None,
+            PlaybackSelection::Explicit(choice),
+            PlaybackPolicy::PreferOriginal,
+        )
+        .err()
+        .expect("The owning server refused the transcode");
+    let message = format!("{error:#}");
+    assert!(message.contains("Jellyfin did not offer SDR transcoding for this edition"));
+    assert!(
+        !message.contains("http") && !message.contains("api_key") && !message.contains("secret-")
+    );
+    assert_eq!(
+        &recent_calls()[before..],
+        &[
+            ("east".into(), Some("unsupported-cut".into()), false),
+            ("east".into(), Some("unsupported-cut".into()), true),
+        ]
+    );
+    assert_eq!(fixture.reports().len(), 2);
     Ok(())
 }
 
