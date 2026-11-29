@@ -15,6 +15,7 @@ pub mod featured;
 pub mod federation;
 pub mod file_info;
 pub mod formats;
+pub mod identity;
 pub mod lineup;
 pub mod live;
 mod media;

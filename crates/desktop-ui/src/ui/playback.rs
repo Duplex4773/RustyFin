@@ -469,7 +469,18 @@ impl Library {
         let Some(item) = self.controls.episodes.items().get(index).cloned() else {
             return;
         };
-        if self.playing.as_ref().is_some_and(|i| i.id == item.id) {
+        let account = self
+            .server
+            .as_ref()
+            .and_then(Server::identity)
+            .map(|a| a.key());
+        if let Some(target) = item.reference(account.as_deref())
+            && self
+                .playing
+                .as_ref()
+                .and_then(|i| i.reference(account.as_deref()))
+                == Some(target)
+        {
             self.back_player_menu(w, cx);
             return;
         }
@@ -481,12 +492,24 @@ impl Library {
             return;
         }
         if self.downloads.playing.is_some() {
-            let ready = self.downloads.profile.as_ref().and_then(|profile| {
-                self.downloads
-                    .records
-                    .iter()
-                    .find(|d| d.item.id == item.id && d.ready(profile))
-            });
+            let account = self
+                .server
+                .as_ref()
+                .and_then(Server::identity)
+                .map(|a| a.key());
+            let ready = self
+                .downloads
+                .profile
+                .as_ref()
+                .zip(account.as_deref())
+                .and_then(|(profile, account)| {
+                    let target = item.reference(Some(account))?;
+                    self.downloads.records.iter().find(|d| {
+                        d.reference(account)
+                            .is_some_and(|edition| edition.item == target)
+                            && d.ready(profile)
+                    })
+                });
             if let Some(download) = ready.cloned() {
                 self.play_download(download, w, cx);
             } else {
@@ -1070,9 +1093,18 @@ impl Library {
         self.controls.episode_hover = None;
         let queued = self.controls.queue.is_some()
             || self.downloads.playing.is_some() && !self.downloads.queue.is_empty();
+        let account = self
+            .server
+            .as_ref()
+            .and_then(Server::identity)
+            .map(|a| a.key());
         if direction == EpisodeDirection::Next
             && queued
-            && self.next_title().is_some_and(|next| next.id == item.id)
+            && let Some(target) = item.reference(account.as_deref())
+            && self
+                .next_title()
+                .and_then(|next| next.reference(account.as_deref()))
+                == Some(target)
         {
             self.advance(w, cx);
         } else {
