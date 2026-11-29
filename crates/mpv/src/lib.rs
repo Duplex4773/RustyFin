@@ -242,10 +242,10 @@ impl RenderPasses<'_> {
 fn shader_pass_names(path: &Path) -> Result<Vec<String>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(32 * 1024 * 1024 + 1)
+        .take(rustyfin_core::shader_file::MAX_SHADER_BYTES + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
-        bytes.len() <= 32 * 1024 * 1024,
+        bytes.len() as u64 <= rustyfin_core::shader_file::MAX_SHADER_BYTES,
         "The shader file exceeds 32 MB."
     );
     Ok(bytes

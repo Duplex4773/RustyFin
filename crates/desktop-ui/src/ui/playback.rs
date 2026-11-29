@@ -324,7 +324,7 @@ impl Library {
                 };
                 cx.background_executor()
                     .spawn(async move {
-                        validate_shader_file(&path)?;
+                        rustyfin_core::shader_file::validate_import(&path)?;
                         Ok(Some(Shader::Custom(path)))
                     })
                     .await
@@ -1316,32 +1316,6 @@ impl Library {
         self.controls = Controls::default();
         self.begin(item, position, w, cx);
     }
-}
-
-fn validate_shader_file(path: &std::path::Path) -> Result<()> {
-    use std::io::Read;
-    const MAX_SIZE: u64 = 32 * 1024 * 1024;
-    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    anyhow::ensure!(
-        path.is_absolute()
-            && (extension.eq_ignore_ascii_case("glsl") || extension.eq_ignore_ascii_case("hook")),
-        "Choose an mpv .glsl or .hook file."
-    );
-    let mut text = String::new();
-    std::fs::File::open(path)?
-        .take(MAX_SIZE + 1)
-        .read_to_string(&mut text)?;
-    anyhow::ensure!(
-        text.len() as u64 <= MAX_SIZE,
-        "The shader file exceeds 32 MB."
-    );
-    anyhow::ensure!(
-        text.trim_start_matches('\u{feff}')
-            .lines()
-            .any(|line| line.starts_with("//!HOOK ")),
-        "The file does not contain an mpv shader hook."
-    );
-    Ok(())
 }
 
 #[cfg(test)]

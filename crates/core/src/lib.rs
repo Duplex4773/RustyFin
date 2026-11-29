@@ -5,5 +5,6 @@ pub mod jellyfin;
 pub mod preferences;
 pub mod services;
 pub mod session;
+pub mod shader_file;
 pub mod text_cues;
 pub mod timeline;

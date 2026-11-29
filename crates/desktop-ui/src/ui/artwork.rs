@@ -252,12 +252,8 @@ impl Library {
         let p = self.player.as_ref()?;
         let frac = self.seek_preview_fraction(p, w)?;
         let at = frac as f64 * p.status.duration;
-        let chapters = self.playing.as_ref()?.chapters.as_ref()?;
-        let index = rustyfin_core::timeline::chapter_at_ticks(
-            chapters,
-            rustyfin_core::timeline::ticks_from_seconds(at),
-        )?;
-        Some((index, &chapters[index], at))
+        let preview = self.playing.as_ref()?.chapter_preview(at)?;
+        Some((preview.index, preview.chapter, at))
     }
     pub(super) fn load_artwork(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.server.is_none() {

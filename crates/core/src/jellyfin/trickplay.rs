@@ -71,7 +71,37 @@ impl Info {
     }
 }
 
+pub struct ChapterPreview<'a> {
+    pub index: usize,
+    pub chapter: &'a super::Chapter,
+}
+
+pub struct SeekPreview<'a> {
+    pub tile: Option<Frame>,
+    /// Chapter metadata and art can be shown while the requested tile loads.
+    pub chapter: Option<ChapterPreview<'a>>,
+}
+
 impl Item {
+    pub fn chapter_preview(&self, seconds: f64) -> Option<ChapterPreview<'_>> {
+        let chapters = self.chapters.as_deref()?;
+        let index = crate::timeline::chapter_at_ticks(
+            chapters,
+            crate::timeline::ticks_from_seconds(seconds),
+        )?;
+        Some(ChapterPreview {
+            index,
+            chapter: &chapters[index],
+        })
+    }
+
+    pub fn seek_preview(&self, source: &str, seconds: f64, target_width: u32) -> SeekPreview<'_> {
+        SeekPreview {
+            tile: self.trickplay_frame(source, seconds, target_width),
+            chapter: self.chapter_preview(seconds),
+        }
+    }
+
     pub fn trickplay_frame(&self, source: &str, seconds: f64, target_width: u32) -> Option<Frame> {
         let manifest = self.trickplay.as_ref()?;
         let versions = manifest

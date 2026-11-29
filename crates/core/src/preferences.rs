@@ -557,6 +557,29 @@ struct Backup<T> {
 }
 
 impl Preferences {
+    pub fn validate_portable(&self) -> Result<()> {
+        anyhow::ensure!(
+            (16..=72).contains(&self.subtitle_size),
+            "Subtitle size must be between 16 and 72."
+        );
+        Ok(())
+    }
+
+    /// Prepare a version 1 backup using the existing portable fields.
+    pub fn portable_copy(&self) -> Self {
+        Self {
+            discord_app: None,
+            anime_sync: false,
+            ..self.clone()
+        }
+    }
+
+    /// Retain local service settings when applying a portable backup.
+    pub fn restore_device_settings(&mut self, current: &Self) {
+        self.discord_app.clone_from(&current.discord_app);
+        self.anime_sync = current.anime_sync;
+    }
+
     pub fn export(&self, path: &Path) -> Result<()> {
         save(
             path,
