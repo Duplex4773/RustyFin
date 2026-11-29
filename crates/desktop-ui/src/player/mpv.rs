@@ -52,6 +52,7 @@ impl Mpv {
             vec![
                 ("vo".into(), "libmpv".into()),
                 ("dither-depth".into(), "8".into()),
+                ("audio-fallback-to-null".into(), "yes".into()),
             ]
         };
         let output = OutputOptions {
