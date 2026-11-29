@@ -30,6 +30,28 @@ fn login(fixture: &Fixture, root: &Path, account: &str) -> Result<Server> {
 }
 
 #[test]
+fn artwork_cache_reuses_desktop_entries_and_separates_accounts() -> Result<()> {
+    use rustyfin_core::{artwork_cache::ArtworkCache, jellyfin::ArtKind};
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let east = login(&fixture, root.path(), "east")?;
+    let west = login(&fixture, root.path(), "west")?;
+    let east_art = east.item("film")?.art(ArtKind::Poster).unwrap();
+    let west_art = west.item("film")?.art(ArtKind::Poster).unwrap();
+    let cache = ArtworkCache::new(root.path(), 1024 * 1024);
+    let key = east_art.cache_key(&east.identity().unwrap().key()).unwrap();
+    let legacy = root.path().join(&key[..1]).join(format!("{key}.art"));
+    std::fs::create_dir_all(legacy.parent().unwrap())?;
+    let image = east.artwork(&east_art)?;
+    std::fs::write(legacy, &image)?;
+    let calls = fixture.calls().len();
+    assert_eq!(cache.entry(&east, &east_art).unwrap().read(), Some(image));
+    assert!(cache.entry(&west, &west_art).unwrap().read().is_none());
+    assert_eq!(fixture.calls().len(), calls);
+    Ok(())
+}
+
+#[test]
 fn stale_subtitle_preferences_recover_but_explicit_selections_stay_strict() -> Result<()> {
     use rustyfin_core::{
         jellyfin::{MediaChoice, PlaybackSelection, PlaybackWarning},
