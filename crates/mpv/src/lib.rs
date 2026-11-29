@@ -26,6 +26,7 @@ use rustyfin_core::preferences::{Channels, MpvSettings, ScalingQuality, Shader, 
 mod commands;
 pub mod diagnostics;
 mod metrics;
+mod observed;
 mod rtx;
 mod scaling;
 use diagnostics::RenderPasses;
@@ -34,6 +35,7 @@ pub mod render;
 pub use commands::NumericProperty;
 pub use metrics::Metric;
 use metrics::Metrics;
+use observed::{NativeTrack, ObservedPlayback};
 use rtx::RtxVsr;
 
 type Handle = *mut c_void;
@@ -41,7 +43,10 @@ type SetOption = unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c
 type GetProperty = unsafe extern "C" fn(Handle, *const c_char, c_int, *mut c_void) -> c_int;
 type GetPropertyAsync = unsafe extern "C" fn(Handle, u64, *const c_char, c_int) -> c_int;
 type Command = unsafe extern "C" fn(Handle, *const *const c_char) -> c_int;
+type CommandAsync = unsafe extern "C" fn(Handle, u64, *const *const c_char) -> c_int;
 type SetProperty = unsafe extern "C" fn(Handle, *const c_char, c_int, *mut c_void) -> c_int;
+type SetPropertyAsync =
+    unsafe extern "C" fn(Handle, u64, *const c_char, c_int, *mut c_void) -> c_int;
 type RequestLog = unsafe extern "C" fn(Handle, *const c_char) -> c_int;
 
 // Layouts and identifiers come from libmpv's public client API v2 (mpv/client.h).
@@ -53,14 +58,16 @@ struct Event {
     data: *mut c_void,
 }
 impl Event {
-    fn property_string(&self) -> Option<&CStr> {
+    fn property(&self, format: c_int) -> Option<&EventProperty> {
         if self.error < 0 || self.data.is_null() {
             return None;
         }
         let property = unsafe { &*self.data.cast::<EventProperty>() };
-        if property.format != FORMAT_STRING || property.data.is_null() {
-            return None;
-        }
+        (property.format == format && !property.data.is_null()).then_some(property)
+    }
+
+    fn property_string(&self) -> Option<&CStr> {
+        let property = self.property(FORMAT_STRING)?;
         // mpv owns the string until the next mpv_wait_event call.
         let string = unsafe { *property.data.cast::<*const c_char>() };
         (!string.is_null()).then(|| unsafe { CStr::from_ptr(string) })
@@ -76,6 +83,7 @@ struct EndFile {
 union NodeValue {
     string: *const c_char,
     list: *mut NodeList,
+    flag: c_int,
     integer: i64,
     double: f64,
 }
@@ -95,17 +103,52 @@ struct NodeList {
 
 impl Node {
     // Node pointers and keys remain owned by libmpv until the root node is freed.
-    unsafe fn field(&self, key: &[u8]) -> Option<&Node> {
+    fn field(&self, key: &[u8]) -> Option<&Node> {
         if self.format != FORMAT_NODE_MAP {
             return None;
         }
         unsafe {
             let map = self.value.list.as_ref()?;
+            if map.keys.is_null() || map.values.is_null() {
+                return None;
+            }
             (0..map.count).find_map(|i| {
                 let i = i as usize;
-                (CStr::from_ptr(*map.keys.add(i)).to_bytes() == key).then(|| &*map.values.add(i))
+                let name = *map.keys.add(i);
+                (!name.is_null() && CStr::from_ptr(name).to_bytes() == key)
+                    .then(|| &*map.values.add(i))
             })
         }
+    }
+
+    fn array(&self) -> Option<&[Node]> {
+        if self.format != FORMAT_NODE_ARRAY {
+            return None;
+        }
+        let list = unsafe { self.value.list.as_ref()? };
+        if list.count == 0 {
+            return Some(&[]);
+        }
+        if list.count < 0 || list.values.is_null() {
+            return None;
+        }
+        Some(unsafe { std::slice::from_raw_parts(list.values, list.count as usize) })
+    }
+
+    fn string(&self) -> Option<&CStr> {
+        if self.format != FORMAT_STRING {
+            return None;
+        }
+        let value = unsafe { self.value.string };
+        (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) })
+    }
+
+    fn flag(&self) -> Option<bool> {
+        (self.format == FORMAT_FLAG).then(|| unsafe { self.value.flag != 0 })
+    }
+
+    fn integer(&self) -> Option<i64> {
+        (self.format == FORMAT_INT64).then(|| unsafe { self.value.integer })
     }
 
     fn number(&self) -> Option<f64> {
@@ -136,6 +179,7 @@ struct EventProperty {
 }
 
 const FORMAT_STRING: c_int = 1;
+const FORMAT_FLAG: c_int = 3;
 const FORMAT_INT64: c_int = 4;
 const FORMAT_DOUBLE: c_int = 5;
 const FORMAT_NODE: c_int = 6;
@@ -143,7 +187,11 @@ const FORMAT_NODE_ARRAY: c_int = 7;
 const FORMAT_NODE_MAP: c_int = 8;
 const SHADER_PROBE_REPLY: u64 = 1;
 const FEL_PROBE_REPLY: u64 = 2;
+const LOAD_REPLY: u64 = 3;
+const CONTROL_REPLY: u64 = 4;
+const EXTERNAL_SUBTITLE_REPLY: u64 = 5;
 const EVENT_PLAYBACK_RESTART: c_int = 21;
+const EVENT_PROPERTY_CHANGE: c_int = 22;
 
 #[derive(Default)]
 struct FelProbe {
@@ -188,14 +236,18 @@ pub struct Mpv {
     handle: NonNull<c_void>,
     destroy: unsafe extern "C" fn(Handle),
     command: Command,
+    command_async: CommandAsync,
     property: GetProperty,
     property_async: GetPropertyAsync,
     set_property: SetProperty,
+    set_property_async: SetPropertyAsync,
+    shader_write_id: u64,
     request_log: RequestLog,
     free: unsafe extern "C" fn(*mut c_void),
     free_node: unsafe extern "C" fn(*mut Node),
     event: unsafe extern "C" fn(Handle, f64) -> *const Event,
     loaded: bool,
+    observed: Option<ObservedPlayback>,
     video_presented: bool,
     passthrough_enabled: bool,
     pcm_output: bool,
@@ -259,27 +311,33 @@ impl Mpv {
             let set = *lib.get::<SetOption>(b"mpv_set_option_string\0")?;
             let destroy = *lib.get(b"mpv_terminate_destroy\0")?;
             let command = *lib.get(b"mpv_command\0")?;
+            let command_async = *lib.get(b"mpv_command_async\0")?;
             let free = *lib.get(b"mpv_free\0")?;
             let property = *lib.get(b"mpv_get_property\0")?;
             let property_async = *lib.get(b"mpv_get_property_async\0")?;
             let set_property = *lib.get(b"mpv_set_property\0")?;
+            let set_property_async = *lib.get(b"mpv_set_property_async\0")?;
             let request_log = *lib.get::<RequestLog>(b"mpv_request_log_messages\0")?;
             let event = *lib.get(b"mpv_wait_event\0")?;
             let create = *lib.get::<unsafe extern "C" fn() -> Handle>(b"mpv_create\0")?;
             let free_node = *lib.get(b"mpv_free_node_contents\0")?;
             let handle = NonNull::new(create()).context("Creating an mpv player")?;
-            let player = Self {
+            let mut player = Self {
                 handle,
                 destroy,
                 command,
+                command_async,
                 property,
                 property_async,
                 set_property,
+                set_property_async,
+                shader_write_id: 0,
                 request_log,
                 free,
                 free_node,
                 event,
                 loaded: false,
+                observed: None,
                 video_presented: false,
                 passthrough_enabled: output.allow_passthrough,
                 pcm_output: false,
@@ -378,6 +436,38 @@ impl Mpv {
             }
             // Embedded native windows can publish their caption through accessibility APIs.
             // Never let the fallback filename (an authenticated URL) become that caption.
+            let embedded = output
+                .renderer_options
+                .iter()
+                .rev()
+                .find(|(key, _)| key == "vo")
+                .is_some_and(|(_, value)| value == "libmpv");
+            if embedded
+                && request.seekable
+                && request
+                    .source
+                    .container
+                    .as_deref()
+                    .is_some_and(|container| {
+                        container.eq_ignore_ascii_case("mkv")
+                            || container.eq_ignore_ascii_case("matroska")
+                    })
+                && request
+                    .source
+                    .media_streams
+                    .iter()
+                    .flatten()
+                    .any(|track| track.kind == "Subtitle" && !track.is_external)
+            {
+                // A cue can start well before a paused seek. Keep preroll bounded
+                // and let the host continue drawing while the demuxer catches up.
+                for (name, value) in [
+                    (c"demuxer-mkv-subtitle-preroll", c"yes"),
+                    (c"demuxer-mkv-subtitle-preroll-secs", c"30"),
+                ] {
+                    check(set(handle.as_ptr(), name.as_ptr(), value.as_ptr()))?;
+                }
+            }
             for (key, value) in output.renderer_options.into_iter().chain([
                 ("force-media-title".into(), "RustyFin Player".into()),
                 ("title".into(), "RustyFin Player".into()),
@@ -405,6 +495,13 @@ impl Mpv {
                 }
             }
             check(initialize(handle.as_ptr())).context("Starting mpv")?;
+            if embedded {
+                player.observed = Some(ObservedPlayback::register(
+                    handle.as_ptr(),
+                    &player._library,
+                    output.start_paused,
+                )?);
+            }
             Ok(player)
         }
     }
@@ -442,7 +539,7 @@ impl Mpv {
                 self.set_scaling_active(true)?;
             }
         }
-        self.run(&["loadfile", self.source.url.as_str()])?;
+        self.run_with_reply(LOAD_REPLY, &["loadfile", self.source.url.as_str()])?;
         Ok(())
     }
 
@@ -519,15 +616,26 @@ impl Mpv {
         }
         // Set a real list so semicolons and other legal Windows filename characters
         // are passed unchanged. An empty array clears the shaders in one operation.
-        check(unsafe {
-            (self.set_property)(
-                self.handle.as_ptr(),
-                c"glsl-shaders".as_ptr(),
-                FORMAT_NODE,
-                (&raw mut node).cast(),
-            )
-        })
-        .context("Could not change the mpv shader.")?;
+        let code = unsafe {
+            if self.observed.is_some() {
+                self.shader_write_id += 1;
+                (self.set_property_async)(
+                    self.handle.as_ptr(),
+                    self.shader_write_id,
+                    c"glsl-shaders".as_ptr(),
+                    FORMAT_NODE,
+                    (&raw mut node).cast(),
+                )
+            } else {
+                (self.set_property)(
+                    self.handle.as_ptr(),
+                    c"glsl-shaders".as_ptr(),
+                    FORMAT_NODE,
+                    (&raw mut node).cast(),
+                )
+            }
+        };
+        check(code).context("Could not change the mpv shader.")?;
         self.shader = shader;
         self.shader_error = None;
         self.shader_status = if self.shader != Shader::Off {
@@ -627,16 +735,29 @@ impl Mpv {
         self.run(&["set", "audio-device", name])
     }
     fn run(&self, args: &[&str]) -> Result<()> {
+        self.run_with_reply(CONTROL_REPLY, args)
+    }
+
+    fn run_with_reply(&self, reply: u64, args: &[&str]) -> Result<()> {
         let args = args
             .iter()
             .map(|v| CString::new(*v))
             .collect::<Result<Vec<_>, _>>()?;
         let mut pointers: Vec<_> = args.iter().map(|s| s.as_ptr()).collect();
         pointers.push(ptr::null());
-        check(unsafe { (self.command)(self.handle.as_ptr(), pointers.as_ptr()) })
+        check(unsafe {
+            if self.observed.is_some() {
+                (self.command_async)(self.handle.as_ptr(), reply, pointers.as_ptr())
+            } else {
+                (self.command)(self.handle.as_ptr(), pointers.as_ptr())
+            }
+        })
     }
 
-    fn number(&self, name: &std::ffi::CStr) -> f64 {
+    fn number(&self, name: &CStr) -> f64 {
+        if let Some(observed) = &self.observed {
+            return observed.number(name).unwrap_or_default();
+        }
         let mut result = 0.0f64;
         unsafe {
             (self.property)(
@@ -703,6 +824,27 @@ impl Mpv {
                         }
                     }
                     3 => self.performance_reply(e),
+                    4 if self.observed.is_some()
+                        && e.reply == self.shader_write_id
+                        && e.error < 0 =>
+                    {
+                        self.shader_status = ShaderStatus::Failed;
+                        self.shader_error = Some("Could not change the mpv shader.".into());
+                    }
+                    5 if e.error < 0 => match e.reply {
+                        LOAD_REPLY => bail!("mpv could not open this file (error {}).", e.error),
+                        EXTERNAL_SUBTITLE_REPLY => {
+                            self.track_warning =
+                                Some("The selected external subtitle could not be loaded.".into())
+                        }
+                        CONTROL_REPLY => {
+                            self.track_warning = Some(format!(
+                                "mpv could not apply a playback command (error {}).",
+                                e.error
+                            ))
+                        }
+                        _ => {}
+                    },
                     7 if !e.data.is_null() => {
                         let end = &*e.data.cast::<EndFile>();
                         if end.reason == 4 {
@@ -717,6 +859,11 @@ impl Mpv {
                         if let Some(fel) = self.fel.as_mut() {
                             fel.checking_since = Some(Instant::now());
                             fel.last_request = None;
+                        }
+                    }
+                    EVENT_PROPERTY_CHANGE => {
+                        if let Some(observed) = &mut self.observed {
+                            observed.property_changed(e);
                         }
                     }
                     _ => {}
@@ -747,8 +894,19 @@ impl Mpv {
                 };
             }
         }
+        let needs_embedded_tracks =
+            self.selection
+                .as_ref()
+                .is_some_and(|(audio, sub, external)| {
+                    audio.is_some() || (external.is_none() && sub.is_some())
+                });
         if self.loaded
             && !ended
+            && (!needs_embedded_tracks
+                || self
+                    .observed
+                    .as_ref()
+                    .is_none_or(|state| state.tracks.is_some() || self.video_presented))
             && let Some((audio, sub, external)) = self.selection.take()
         {
             if let Some(index) = audio
@@ -757,7 +915,13 @@ impl Mpv {
                 self.track_warning = Some(error.to_string());
             }
             if let Some(url) = external {
-                if self.run(&["sub-add", url.as_str(), "select"]).is_err() {
+                if self
+                    .run_with_reply(
+                        EXTERNAL_SUBTITLE_REPLY,
+                        &["sub-add", url.as_str(), "select"],
+                    )
+                    .is_err()
+                {
                     self.track_warning =
                         Some("The selected external subtitle could not be loaded.".into());
                 }
@@ -767,25 +931,18 @@ impl Mpv {
         }
         if self.loaded && !ended {
             self.update_audio_output()?;
-            self.update_rtx();
+            if self.observed.is_none() {
+                self.update_rtx();
+            }
         }
-        let mut paused = 0i32;
-        unsafe {
-            (self.property)(
-                self.handle.as_ptr(),
-                c"pause".as_ptr(),
-                3,
-                (&raw mut paused).cast(),
-            )
-        };
         let status = Status {
-            ready: self.loaded && self.route_notice_ready(),
+            ready: self.loaded && self.selection.is_none() && self.route_notice_ready(),
             video_presented: self.video_presented,
             position: self.number(c"time-pos"),
             duration: self.number(c"duration"),
             buffered_end: self.number(c"demuxer-cache-time"),
-            buffered_ranges: self.buffered_ranges().into(),
-            paused: paused != 0,
+            buffered_ranges: self.buffered_ranges(),
+            paused: self.paused(),
             ended,
         };
         if inspect_shader && status.ready && !status.ended {
@@ -816,9 +973,18 @@ impl Mpv {
             self.passthrough_enabled = false;
         }
         if self.pcm_output
-            && let Some((normalize, center)) = self.pcm_filters.take()
+            && let Some((normalize, center)) = self.pcm_filters
         {
-            if center && self.number(c"audio-params/channel-count") > 2. {
+            let channels = if center {
+                self.number(c"audio-params/channel-count")
+            } else {
+                0.
+            };
+            if center && self.observed.is_some() && channels <= 0. {
+                return Ok(());
+            }
+            self.pcm_filters = None;
+            if center && channels > 2. {
                 self.run(&["af","add","lavfi=[pan=stereo|FL<FL+1.4*FC+0.707*BL+0.707*SL|FR<FR+1.4*FC+0.707*BR+0.707*SR]"])?;
             }
             if normalize {
@@ -828,12 +994,30 @@ impl Mpv {
         Ok(())
     }
 
-    fn buffered_ranges(&self) -> Vec<BufferedRange> {
+    fn paused(&self) -> bool {
+        if let Some(observed) = &self.observed {
+            return observed.paused;
+        }
+        let mut paused = 0i32;
+        unsafe {
+            (self.property)(
+                self.handle.as_ptr(),
+                c"pause".as_ptr(),
+                FORMAT_FLAG,
+                (&raw mut paused).cast(),
+            );
+        }
+        paused != 0
+    }
+
+    fn buffered_ranges(&self) -> std::sync::Arc<[BufferedRange]> {
+        if let Some(observed) = &self.observed {
+            return observed.ranges.clone();
+        }
         let mut node = Node {
             format: 0,
             value: NodeValue { integer: 0 },
         };
-        // seekable-ranges is a field of the returned map, not an mpv subproperty.
         unsafe {
             if (self.property)(
                 self.handle.as_ptr(),
@@ -842,31 +1026,22 @@ impl Mpv {
                 (&raw mut node).cast(),
             ) < 0
             {
-                return Vec::new();
+                return Default::default();
             }
-            let mut ranges = Vec::new();
-            if let Some(array) = node.field(b"seekable-ranges")
-                && array.format == FORMAT_NODE_ARRAY
-                && let Some(list) = array.value.list.as_ref()
-            {
-                for i in 0..list.count {
-                    let entry = &*list.values.add(i as usize);
-                    if let Some((start, end)) = entry
-                        .field(b"start")
-                        .and_then(Node::number)
-                        .zip(entry.field(b"end").and_then(Node::number))
-                        && let Some(range) = buffered_range(start, end)
-                    {
-                        ranges.push(range);
-                    }
-                }
-            }
+            let ranges = node_buffered_ranges(&node).into();
             (self.free_node)(&mut node);
             ranges
         }
     }
 
-    fn string_property(&self, name: &std::ffi::CStr) -> Option<String> {
+    fn string_property(&self, name: &CStr) -> Option<String> {
+        if let Some(observed) = &self.observed {
+            return observed.string(name).map(str::to_owned);
+        }
+        self.query_string_property(name)
+    }
+
+    fn query_string_property(&self, name: &CStr) -> Option<String> {
         let mut out: *mut c_char = ptr::null_mut();
         unsafe {
             let result = (self.property)(
@@ -909,6 +1084,37 @@ impl Mpv {
             .collect::<Option<Vec<_>>>()
             .context("The server did not identify every embedded track.")?;
         server_indices.sort_unstable();
+        let mut native = match &self.observed {
+            Some(state) => {
+                let tracks = state
+                    .tracks
+                    .as_ref()
+                    .context("mpv has not reported embedded tracks yet.")?;
+                if kind == "audio" {
+                    tracks.audio.clone()
+                } else {
+                    tracks.subtitles.clone()
+                }
+            }
+            None => self.query_embedded_tracks(kind)?,
+        };
+        // A demuxer without ff-index exposes its tracks in native order.
+        if native.iter().all(|track| track.ff_index.is_some()) {
+            native.sort_by_key(|track| track.ff_index);
+        }
+        ensure!(
+            native.len() == server_indices.len()
+                && !server_indices.windows(2).any(|w| w[0] == w[1]),
+            "Could not match the server’s {kind} tracks to this file."
+        );
+        let position = server_indices
+            .binary_search(&index)
+            .ok()
+            .with_context(|| format!("The selected {kind} track is unavailable."))?;
+        self.run(&["set", option, &native[position].id])
+    }
+
+    fn query_embedded_tracks(&self, kind: &str) -> Result<Vec<NativeTrack>> {
         let mut native = Vec::new();
         for n in 0..self.number(c"track-list/count") as usize {
             let property =
@@ -920,22 +1126,9 @@ impl Mpv {
             }
             let id = property("id").context("mpv did not identify an embedded track.")?;
             let ff_index = property("ff-index").and_then(|s| s.parse::<u32>().ok());
-            native.push((ff_index, id));
+            native.push(NativeTrack { ff_index, id });
         }
-        // A demuxer without ff-index exposes its tracks in native order.
-        if native.iter().all(|(ff, _)| ff.is_some()) {
-            native.sort_by_key(|(ff, _)| *ff);
-        }
-        ensure!(
-            native.len() == server_indices.len()
-                && !server_indices.windows(2).any(|w| w[0] == w[1]),
-            "Could not match the server’s {kind} tracks to this file."
-        );
-        let position = server_indices
-            .binary_search(&index)
-            .ok()
-            .with_context(|| format!("The selected {kind} track is unavailable."))?;
-        self.run(&["set", option, &native[position].1])
+        Ok(native)
     }
 
     pub fn set_number(&self, name: &str, value: f64) -> Result<()> {
@@ -968,6 +1161,20 @@ impl Mpv {
     pub fn seek_to(&self, seconds: f64) -> Result<()> {
         self.run(&["seek", &seconds.to_string(), "absolute+exact"])
     }
+}
+
+fn node_buffered_ranges(node: &Node) -> Vec<BufferedRange> {
+    node.field(b"seekable-ranges")
+        .and_then(Node::array)
+        .into_iter()
+        .flatten()
+        .filter_map(|range| {
+            buffered_range(
+                range.field(b"start")?.number()?,
+                range.field(b"end")?.number()?,
+            )
+        })
+        .collect()
 }
 
 fn stale_bitstream_input(format: Option<&str>, decoder: Option<&str>) -> bool {

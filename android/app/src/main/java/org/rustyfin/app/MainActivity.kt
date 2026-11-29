@@ -539,18 +539,36 @@ private fun VideoScreen(model: PhoneModel, title: Title) {
                             color = Color.White, style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                if (model.nativePlayback) {
+                if (model.playbackTracks.audio.size > 1) {
                     var menuOpen by remember { mutableStateOf(false) }
                     Box {
                         TextButton(onClick = { menuOpen = true }, enabled = status?.playing == true) {
-                            Text("Captions: ${model.subtitleLabel}")
+                            Text("Audio: ${status?.audioLabel ?: "Default"}")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            for (track in model.playbackTracks.audio) {
+                                DropdownMenuItem(text = { Text(track.name) }, onClick = {
+                                    menuOpen = false
+                                    model.chooseAudio(track)
+                                })
+                            }
+                        }
+                    }
+                }
+                if (model.playbackTracks.subtitles.isNotEmpty() || model.nativePlayback ||
+                    (status != null && status.subtitleLabel != "Off")
+                ) {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { menuOpen = true }, enabled = status?.playing == true) {
+                            Text("Captions: ${status?.subtitleLabel ?: "Initial track"}")
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             DropdownMenuItem(text = { Text("Off") }, onClick = {
                                 menuOpen = false
                                 model.chooseEmbeddedSubtitle(null)
                             })
-                            for (track in model.embeddedSubtitles) {
+                            for (track in model.playbackTracks.subtitles) {
                                 DropdownMenuItem(text = { Text(track.name) }, onClick = {
                                     menuOpen = false
                                     model.chooseEmbeddedSubtitle(track)

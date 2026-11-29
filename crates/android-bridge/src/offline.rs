@@ -208,7 +208,7 @@ impl Client {
         if refresh {
             action(
                 (|| {
-                    let rules: Vec<SyncRule> = preferences::load(&profile.join("sync-rules.json"))?;
+                    let rules = downloads::load_rules(&profile)?;
                     downloads::refresh_rules(&server, &rules, &AtomicBool::new(false))?;
                     Ok(())
                 })(),
@@ -262,6 +262,8 @@ fn prepare_local(
                 segments: vec![],
                 next,
                 offline: Some(LocalMedia { download, profile }),
+                preference: None,
+                warning: None,
             }))
         })(),
         "Could not open the downloaded file.",
@@ -279,7 +281,7 @@ pub(crate) fn checkpoint(
     coordinator.checkpoint(
         &local.download,
         &local.profile,
-        (position * 10_000_000.0) as u64,
+        rustyfin_core::timeline::ticks_from_seconds(position),
         ended,
         force,
         Instant::now(),

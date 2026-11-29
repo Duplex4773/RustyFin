@@ -925,10 +925,11 @@ impl Server {
     }
 
     pub fn seasons(&self, series: &str) -> Result<Vec<Item>> {
-        let page: Page = read(
+        let mut page: Page = read(
             self.get(&["Shows", series, "Seasons"])
                 .query(&[("userId", self.user_id()?)]),
         )?;
+        self.identify_items(&mut page.items);
         Ok(page.items)
     }
 

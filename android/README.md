@@ -17,7 +17,7 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 The build defaults to arm64-v8a and x86_64. For a single device architecture, use `-Abi arm64-v8a` or `-Abi x86_64`. The script verifies the upstream mpv-android release archive, extracts its native player libraries, cross-compiles the bridge, generates the UniFFI Kotlin sources, and assembles the debug APK. Build outputs and generated sources are under `android/app/build`.
 
-The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `adc964c97cdffd9f490f69cb711919004d50afff`. [Published shared revision](https://github.com/Duplex4773/RustyFin/commit/adc964c97cdffd9f490f69cb711919004d50afff) · [Cross-platform workflow](../CONTRIBUTING.md)
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `19e9d32d70c644a17a3e30daf346c05fa4c3a759`. [Published shared revision](https://github.com/Duplex4773/RustyFin/commit/19e9d32d70c644a17a3e30daf346c05fa4c3a759) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 
@@ -40,7 +40,7 @@ Use `--adb`, `--serial`, or `--ffmpeg` when those tools or the target need expli
 
 ## Exercise shared playback and downloads
 
-Install the debug APK on a test device. From a checkout of the pinned shared revision, run `cargo run --locked -p rustyfin-jellyfin-fixture -- 48097`. Run the Android probe from the Android worktree and pass the pinned fixture's episode asset. The probe sets up `adb reverse tcp:48096 tcp:48096`, asserts account-scoped report order, checks decoded frames after Surface recreation, and verifies a resumed download and offline reconciliation.
+Install the debug APK on a test device. From a checkout of the pinned shared revision, run `cargo run --locked -p rustyfin-jellyfin-fixture -- 48097`. Run the Android probe from the Android worktree and pass the pinned fixture's episode asset. The probe sets up `adb reverse tcp:48096 tcp:48096`, switches audio and embedded captions during playback, and checks paused position and decoded frames across Surface recreation. It also checks account-scoped report order, Back navigation, byte-range download resume and offline reconciliation.
 
 ```powershell
 python -B android/verification/shared_playback.py --adb adb --serial emulator-5554 --media '<pinned-checkout>/crates/jellyfin-fixture/assets/episode.mkv' --images android/app/build/verification/shared-playback

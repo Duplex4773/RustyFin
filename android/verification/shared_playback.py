@@ -7,6 +7,7 @@ file has been seeded. Use an emulator with accounts dedicated to this fixture.
 
 import argparse
 from base64 import b64encode
+from contextlib import contextmanager
 from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,6 +94,7 @@ def labels(phone):
 def open_episode(phone):
     phone.click("Shows")
     phone.click("Fixture series")
+    phone.click("Season 1")
     phone.click("Fixture episode 1")
 
 
@@ -127,6 +129,77 @@ def reports_since(fixture, start):
     return [(route, body["ItemId"]) for _, route, body in events if route != PROGRESS]
 
 
+@contextmanager
+def recreate_surface(phone):
+    layers = phone.video_layers()
+    assert layers, "No original SurfaceView layers"
+    original_mode = phone.shell("cmd", "uimode", "night").split()[-1]
+    try:
+        phone.shell("cmd", "uimode", "night", "no" if original_mode == "yes" else "yes")
+        wait_for(lambda: bool(phone.video_layers() - layers), "SurfaceView was not recreated")
+        yield
+    finally:
+        phone.shell("cmd", "uimode", "night", original_mode)
+
+
+def track_switches(phone, fixture, images):
+    def bright_caption_pixels(image):
+        w, h = image.size
+        picture = image.crop((w // 5, h // 2, 4 * w // 5, 5 * h // 6))
+        return sum(min(rgb) > 205 for rgb in picture.getdata())
+
+    start = len(fixture.reports())
+    open_episode(phone)
+    phone.click("Play from beginning")
+    phone.click("Pause")
+    phone.wait("Play")
+    seek(phone, 30)
+    wait_for(lambda: 27 <= phone.position() <= 33, "Seek did not reach the embedded cue")
+    phone.click("Audio:", contains=True)
+    phone.click("English AAC")
+    phone.click("Audio: English AAC")
+    phone.click("Spanish AAC")
+    phone.wait("Audio: Spanish AAC")
+    phone.click("Captions:", contains=True)
+    phone.click("Off")
+    phone.wait("Captions: Off")
+    assert_decoded(phone, images / "captions-off.png")
+    baseline = bright_caption_pixels(phone.screen())
+    phone.click("Captions: Off")
+    phone.click("Embedded (SRT)")
+    phone.wait("Captions: Embedded (SRT)")
+    wait_for(lambda: bright_caption_pixels(phone.screen()) > baseline + 100,
+             "The embedded cue did not render")
+    assert_decoded(phone, images / "embedded-caption.png")
+
+    before = phone.position()
+    with recreate_surface(phone):
+        phone.wait("Play")
+        phone.wait("Audio: Spanish AAC")
+        phone.wait("Captions: Embedded (SRT)")
+        assert_decoded(phone, images / "tracks-recreated.png")
+        wait_for(lambda: bright_caption_pixels(phone.screen()) > baseline + 100,
+                 "The embedded cue was missing after Surface recreation")
+        assert abs(phone.position() - before) <= 1, "Paused position changed on Surface recreation"
+    phone.wait("Play")
+    phone.click("Captions: Embedded (SRT)")
+    phone.click("Off")
+    phone.wait("Captions: Off")
+    wait_for(lambda: bright_caption_pixels(phone.screen()) <= baseline + 50,
+             "The embedded cue remained visible after turning captions off")
+    phone.shell("input", "keyevent", "4")
+    phone.wait("Library · west")
+    phone.wait("Active account · east")
+    phone.wait("Fixture series")
+    expected = [(START, "episode-1"), (STOP, "episode-1")]
+    wait_for(lambda: reports_since(fixture, start) == expected,
+             "Track switches, Surface recreation and Back must keep one west session")
+    events = fixture.reports()[start:]
+    assert len({body["PlaySessionId"] for _, _, body in events}) == 1
+    assert abs(events[-1][2]["PositionTicks"] / 10_000_000 - before) <= 1
+    print("Switched audio and embedded SRT, recreated the paused Surface, and returned with Back", flush=True)
+
+
 def credits(phone, fixture, images, *, recreate=False, sleep=False):
     start = len(fixture.reports())
     open_episode(phone)
@@ -144,18 +217,11 @@ def credits(phone, fixture, images, *, recreate=False, sleep=False):
         phone.click("Watch credits")
         wait_for(lambda: "Watch credits" not in labels(phone), "Credits offer did not close")
     if recreate:
-        layers = phone.video_layers()
-        assert layers, "No original SurfaceView layers"
-        original_mode = phone.shell("cmd", "uimode", "night").split()[-1]
-        try:
-            phone.shell("cmd", "uimode", "night", "no" if original_mode == "yes" else "yes")
-            wait_for(lambda: bool(phone.video_layers() - layers), "SurfaceView was not recreated")
+        with recreate_surface(phone):
             phone.wait("Play")
             assert "Watch credits" not in labels(phone)
             assert phone.position() >= 100
             assert_decoded(phone, images / "recreated.png")
-        finally:
-            phone.shell("cmd", "uimode", "night", original_mode)
         phone.wait("Play")
     seek(phone, 117)
     phone.click("Play")
@@ -272,6 +338,7 @@ def main():
             phone.wait("Library · west")
             print("East active and west independently browsable after process restart", flush=True)
             if not args.downloads_only:
+                track_switches(phone, fixture, args.images)
                 credits(phone, fixture, args.images)
                 credits(phone, fixture, args.images, recreate=True)
                 credits(phone, fixture, args.images, sleep=True)

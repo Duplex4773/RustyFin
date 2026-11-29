@@ -1,8 +1,8 @@
 use super::{
-    BridgeError, Prepared, Title, action, failure,
+    BridgeError, Prepared, Title, Track, action, failure,
     offline::{self, LocalMedia},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use jni::{
     JNIEnv,
     objects::{GlobalRef, JObject},
@@ -11,28 +11,29 @@ use jni::{
 use libloading::{Library, Symbol};
 use rustyfin_core::{
     downloads::Coordinator,
-    jellyfin::{OriginalPlayback, Segment},
-    preferences::MpvSettings,
-    session::{EndAction, PendingReport, SessionReports, SessionRules},
+    jellyfin::{MediaChoice, OriginalPlayback, Segment},
+    preferences::{self, MpvSettings},
+    session::{
+        EndAction, PendingReport, ReportQueue, ResumeState, SessionReports, SessionRules,
+        seek_position,
+    },
 };
-use rustyfin_mpv::{Mpv, OutputOptions};
+use rustyfin_mpv::{Mpv, NumericProperty, OutputOptions};
 use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char, c_int, c_void},
+    path::PathBuf,
     ptr,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
-        mpsc,
     },
-    thread::{self, JoinHandle},
     time::Instant,
 };
 
 type Handle = *mut c_void;
 
 const MPV_FORMAT_STRING: c_int = 1;
-const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
 static SURFACES: OnceLock<Mutex<HashMap<u64, GlobalRef>>> = OnceLock::new();
@@ -122,6 +123,17 @@ impl Renderer {
         .map(|(key, value)| (key.into(), value.into()))
         .to_vec();
         options.push(("wid".into(), wid(surface)));
+        if request.resume > 0.0
+            && request.format.eq_ignore_ascii_case("mkv")
+            && request.subtitle_index.is_some()
+            && request.external_subtitle.is_none()
+        {
+            // A new renderer can seek past the start of a cue while it is still visible.
+            options.extend([
+                ("demuxer-mkv-subtitle-preroll".into(), "yes".into()),
+                ("demuxer-mkv-subtitle-preroll-secs".into(), "30".into()),
+            ]);
+        }
         if let Some(overlay) = overlay {
             options.push(("android-osd-wid".into(), wid(overlay)));
             options.push(("vd-lavc-software-fallback".into(), "no".into()));
@@ -186,49 +198,6 @@ impl Renderer {
             Some(value)
         }
     }
-
-    fn select_live_subtitle(&self, index: Option<i32>) -> Result<()> {
-        let Some(index) = index else {
-            return self.property(c"sid", "no");
-        };
-        for n in 0..self
-            .read::<i64>(c"track-list/count", MPV_FORMAT_INT64)
-            .unwrap_or(0)
-        {
-            let key = |field| CString::new(format!("track-list/{n}/{field}")).unwrap();
-            if self.text(&key("type")).as_deref() == Some("sub")
-                && self.read::<i64>(&key("ff-index"), MPV_FORMAT_INT64) == Some(i64::from(index))
-                && let Some(id) = self.read::<i64>(&key("id"), MPV_FORMAT_INT64)
-            {
-                return self.property(c"sid", &id.to_string());
-            }
-        }
-        bail!("Embedded subtitle is unavailable")
-    }
-}
-
-struct Reports {
-    sender: mpsc::Sender<PendingReport>,
-    worker: JoinHandle<bool>,
-}
-
-impl Reports {
-    fn new() -> Self {
-        let (sender, receiver) = mpsc::channel::<PendingReport>();
-        let worker = thread::spawn(move || {
-            let mut delivered = true;
-            for report in receiver {
-                delivered &= report.deliver().is_ok();
-            }
-            delivered
-        });
-        Self { sender, worker }
-    }
-
-    fn finish(self) -> bool {
-        drop(self.sender);
-        self.worker.join().unwrap_or(false)
-    }
 }
 
 #[derive(uniffi::Record)]
@@ -245,12 +214,15 @@ pub struct PlayerStatus {
     pub hardware_decoder: Option<String>,
     pub source_transfer: Option<String>,
     pub video_aspect: Option<f64>,
+    pub audio_label: Option<String>,
+    pub subtitle_label: String,
+    pub track_warning: Option<String>,
 }
 
 #[derive(uniffi::Record)]
-pub struct EmbeddedSubtitle {
-    pub index: i32,
-    pub name: String,
+pub struct PlaybackTracks {
+    pub audio: Vec<Track>,
+    pub subtitles: Vec<Track>,
 }
 
 struct Session {
@@ -258,7 +230,9 @@ struct Session {
     request: OriginalPlayback,
     rules: SessionRules,
     reports: SessionReports,
-    worker: Option<Reports>,
+    worker: Option<ReportQueue>,
+    preference: Option<(PathBuf, MediaChoice)>,
+    track_warning: Option<String>,
     segments: Vec<Segment>,
     next: Option<Title>,
     offline: Option<LocalMedia>,
@@ -287,22 +261,17 @@ impl Session {
 
     fn apply_pause(&self) -> Result<()> {
         if let Some(renderer) = &self.renderer {
-            renderer.property(
-                c"pause",
-                if self.paused() || !self.renderer_ready {
-                    "yes"
-                } else {
-                    "no"
-                },
-            )?;
+            renderer
+                .0
+                .set_paused(self.paused() || !self.renderer_ready)?;
         }
         Ok(())
     }
 
     fn send(&mut self, report: Option<PendingReport>) {
         if let Some(report) = report {
-            let worker = self.worker.get_or_insert_with(Reports::new);
-            let _ = worker.sender.send(report);
+            let worker = self.worker.get_or_insert_with(|| ReportQueue::new(|| {}));
+            let _ = worker.submit(report);
         }
     }
 
@@ -326,16 +295,15 @@ impl Session {
     }
 
     fn detach_video(&mut self) {
-        if self.rendered
-            && !self.ended
-            && let Some(position) = self
+        if self.rendered && !self.ended {
+            let position = self
                 .renderer
                 .as_ref()
                 .and_then(|mpv| mpv.read::<f64>(c"time-pos", MPV_FORMAT_DOUBLE))
-            && position.is_finite()
-            && position >= 0.0
-        {
-            self.position = position;
+                .filter(|position| position.is_finite())
+                .unwrap_or(self.position);
+            self.position =
+                ResumeState::capture(self.request.seekable, position, self.paused()).position;
         }
         // MediaCodec and the OSD release their Surface references during mpv destruction.
         self.renderer.take();
@@ -345,7 +313,7 @@ impl Session {
         self.rendered = false;
     }
 
-    fn finish(&mut self) -> Result<Option<Reports>> {
+    fn finish(&mut self) -> Result<Option<ReportQueue>> {
         self.detach_video();
         self.ended = true;
         let report = self.reports.finish(self.position, self.paused());
@@ -376,7 +344,10 @@ impl Session {
                 Some("subrip" | "srt" | "webvtt" | "vtt" | "mov_text")
             )
         {
-            renderer.property(c"sub-pos", if self.controls_visible { "80" } else { "100" })?;
+            renderer.0.set_numeric(
+                NumericProperty::SubtitlePosition,
+                if self.controls_visible { 80.0 } else { 100.0 },
+            )?;
         }
         Ok(())
     }
@@ -389,6 +360,25 @@ impl Session {
             self.duration,
             &self.segments,
         )
+    }
+
+    fn active_player(&self) -> Result<&Mpv, BridgeError> {
+        self.renderer
+            .as_ref()
+            .filter(|_| self.renderer_ready && !self.ended)
+            .map(|renderer| &renderer.0)
+            .ok_or_else(|| failure("Wait for playback to be ready before switching tracks."))
+    }
+
+    fn save_tracks(&mut self, update: impl FnOnce(&mut MediaChoice)) -> Result<(), BridgeError> {
+        if let Some((path, choice)) = &mut self.preference {
+            update(choice);
+            action(
+                preferences::save(path, choice),
+                "Could not save the selected tracks.",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -410,6 +400,8 @@ impl Prepared {
             rules: SessionRules::default(),
             reports: SessionReports::new(request.reporter.clone()),
             worker: None,
+            preference: self.preference.clone(),
+            track_warning: self.warning.clone(),
             segments: self.segments.clone(),
             next: self.next.clone(),
             offline: self.offline.clone(),
@@ -529,28 +521,28 @@ impl Player {
         )
     }
 
-    pub fn embedded_subtitles(&self) -> Vec<EmbeddedSubtitle> {
-        self.0
-            .lock()
-            .unwrap()
+    pub fn tracks(&self) -> PlaybackTracks {
+        let session = self.0.lock().unwrap();
+        let (audio, subtitles) = session
             .request
             .source
             .media_streams
             .iter()
             .flatten()
-            .filter(|track| track.kind == "Subtitle" && !track.is_external)
-            .filter_map(|track| {
-                Some(EmbeddedSubtitle {
-                    index: track.index?,
-                    name: track
-                        .display_title
-                        .clone()
-                        .or_else(|| track.title.clone())
-                        .or_else(|| track.codec.clone())
-                        .unwrap_or_else(|| "Embedded subtitles".into()),
-                })
-            })
-            .collect()
+            .filter(|track| !track.is_external)
+            .filter_map(Track::from_stream)
+            .partition(|track| track.kind == "Audio");
+        PlaybackTracks { audio, subtitles }
+    }
+
+    pub fn change_audio(&self, index: i32) -> Result<(), BridgeError> {
+        let mut session = self.0.lock().unwrap();
+        action(
+            session.active_player()?.select_audio(index),
+            "The selected audio track is unavailable.",
+        )?;
+        session.request.audio_index = Some(index);
+        session.save_tracks(|choice| choice.audio = Some(index))
     }
 
     pub fn change_embedded_subtitle(&self, index: Option<i32>) -> Result<(), BridgeError> {
@@ -567,20 +559,17 @@ impl Player {
                 })
                 .cloned()
         });
-        if !session.native || (index.is_some() && track.is_none()) {
+        if index.is_some() && track.is_none() {
             return Err(failure("This embedded subtitle track is unavailable."));
         }
-        if session.renderer_ready
-            && let Some(renderer) = &session.renderer
-        {
-            action(
-                renderer.select_live_subtitle(index),
-                "The selected subtitles are unavailable.",
-            )?;
-        }
+        action(
+            session.active_player()?.select_subtitle(index),
+            "The selected subtitles are unavailable.",
+        )?;
         session.request.subtitle_index = index;
         session.request.external_subtitle = None;
         session.request.subtitle_track = track;
+        session.save_tracks(|choice| choice.subtitle = index.or(Some(-1)))?;
         action(
             session.place_subtitles(),
             "Could not update subtitle placement.",
@@ -589,12 +578,14 @@ impl Player {
 
     pub fn seek(&self, seconds: f64) -> Result<(), BridgeError> {
         let session = self.0.lock().unwrap();
-        if seconds.is_finite()
-            && session.request.seekable
+        if session.request.seekable
             && session.renderer_ready
             && let Some(renderer) = &session.renderer
         {
-            action(renderer.0.seek_to(seconds.max(0.0)), "Seek failed.")?;
+            action(
+                seek_position(seconds).and_then(|at| renderer.0.seek_to(at)),
+                "Seek failed.",
+            )?;
         }
         Ok(())
     }
@@ -625,6 +616,9 @@ impl Player {
                 renderer.0.poll(false),
                 "libmpv could not play this original file or its selected tracks.",
             )?;
+            if let Some(warning) = renderer.0.track_warning.take() {
+                session.track_warning = Some(warning);
+            }
             if frame.ready && !session.renderer_ready {
                 session.renderer_ready = true;
                 action(session.apply_pause(), "Could not start playback.")?;
@@ -668,6 +662,24 @@ impl Player {
             source_transfer: renderer.and_then(|mpv| mpv.text(c"video-params/gamma")),
             video_aspect: renderer
                 .and_then(|mpv| mpv.read(c"video-params/aspect", MPV_FORMAT_DOUBLE)),
+            audio_label: session.request.audio_index.and_then(|index| {
+                session
+                    .request
+                    .source
+                    .media_streams
+                    .iter()
+                    .flatten()
+                    .find(|stream| stream.kind == "Audio" && stream.index == Some(index))
+                    .and_then(Track::from_stream)
+                    .map(|track| track.name)
+            }),
+            subtitle_label: session
+                .request
+                .subtitle_index
+                .and_then(|_| session.request.subtitle_track.as_ref())
+                .and_then(Track::from_stream)
+                .map_or_else(|| "Off".into(), |track| track.name),
+            track_warning: session.track_warning.take(),
         })
     }
 
