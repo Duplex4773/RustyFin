@@ -35,8 +35,9 @@ fn metadata(item: &Item) -> String {
     if let Some(genres) = &item.genres {
         parts.extend(genres.iter().take(2).cloned());
     }
-    if let Some(ticks) = item.run_time_ticks.filter(|&ticks| ticks > 0) {
-        let minutes = ticks.div_ceil(600_000_000);
+    if let Some(minutes) =
+        crate::jellyfin::title_summary::TitleSummary::from(item).runtime_minutes_rounded_up
+    {
         parts.push(if minutes >= 60 {
             format!("{}h {}m", minutes / 60, minutes % 60)
         } else {

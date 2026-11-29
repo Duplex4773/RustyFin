@@ -26,6 +26,7 @@ pub use preparation::{PlaybackSelection, PlaybackWarning, PreparedMedia, next_ti
 pub mod recommendations;
 pub mod search;
 mod series_tracks;
+pub mod title_summary;
 pub mod trickplay;
 pub use catalog::catalog_initial;
 pub use catalog::{
