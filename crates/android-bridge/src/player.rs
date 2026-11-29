@@ -123,6 +123,17 @@ impl Renderer {
         .map(|(key, value)| (key.into(), value.into()))
         .to_vec();
         options.push(("wid".into(), wid(surface)));
+        if request.resume > 0.0
+            && request.format.eq_ignore_ascii_case("mkv")
+            && request.subtitle_index.is_some()
+            && request.external_subtitle.is_none()
+        {
+            // A new renderer can seek past the start of a cue while it is still visible.
+            options.extend([
+                ("demuxer-mkv-subtitle-preroll".into(), "yes".into()),
+                ("demuxer-mkv-subtitle-preroll-secs".into(), "30".into()),
+            ]);
+        }
         if let Some(overlay) = overlay {
             options.push(("android-osd-wid".into(), wid(overlay)));
             options.push(("vd-lavc-software-fallback".into(), "no".into()));
