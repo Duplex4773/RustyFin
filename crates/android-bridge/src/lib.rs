@@ -435,12 +435,7 @@ impl Client {
         let item = action(owner.item(&key.id), "Could not load title details.")?;
         let children = match item.kind.as_str() {
             "Series" => match owner.seasons(&item.id) {
-                Ok(mut seasons) if !seasons.is_empty() => {
-                    for season in &mut seasons {
-                        season.origin = Some(key.origin.clone());
-                    }
-                    seasons
-                }
+                Ok(seasons) if !seasons.is_empty() => seasons,
                 _ => action(
                     owner.season_episodes(&item.id, None),
                     "Could not load seasons or episodes.",
