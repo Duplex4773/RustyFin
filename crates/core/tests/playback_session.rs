@@ -52,6 +52,31 @@ fn artwork_cache_reuses_desktop_entries_and_separates_accounts() -> Result<()> {
 }
 
 #[test]
+fn seasons_from_different_accounts_keep_their_origin_when_ids_collide() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let east = login(&fixture, root.path(), fixture_media::OTHER_ACCOUNT)?;
+    let west = login(&fixture, root.path(), fixture_media::ACCOUNT)?;
+    let east_seasons = east.seasons("series")?;
+    let west_seasons = west.seasons("series")?;
+    assert_eq!(east_seasons.len(), 1);
+    assert_eq!(west_seasons.len(), 1);
+    let (east_season, west_season) = (&east_seasons[0], &west_seasons[0]);
+    assert_eq!(east_season.id, "season-1");
+    assert_eq!(east_season.id, west_season.id);
+    assert_eq!(
+        east_season.origin.as_deref(),
+        Some(east.identity().unwrap().key().as_str())
+    );
+    assert_eq!(
+        west_season.origin.as_deref(),
+        Some(west.identity().unwrap().key().as_str())
+    );
+    assert_ne!(east_season.origin, west_season.origin);
+    Ok(())
+}
+
+#[test]
 fn episode_group_resolves_the_current_season_without_losing_the_account() -> Result<()> {
     let fixture = Fixture::start()?;
     let root = tempfile::tempdir()?;

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## Unreleased
+
+- Preserve the Jellyfin account on season results so titles open from the correct server when season IDs collide.
+
 ## 0.1.11 - 2026-11-29
 
 - Shared Browse paging, Discover refreshes, artwork cache policy, title actions and metadata across clients through `rustyfin-core`.
