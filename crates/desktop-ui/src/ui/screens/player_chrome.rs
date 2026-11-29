@@ -580,6 +580,9 @@ impl Library {
     }
 
     fn skip_button(&self, forward: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let inset = (OSD_TARGET - OSD_ICON) / 2.;
+        let arrow_size = 10.;
+        let arrow_left = (OSD_TARGET - arrow_size) / 2. + if forward { 4. } else { -4. };
         let name = if forward {
             "Forward 10 seconds"
         } else {
@@ -597,8 +600,8 @@ impl Library {
                 .child(
                     div()
                         .absolute()
-                        .left(px(7.))
-                        .top(px(8.))
+                        .left(px(inset))
+                        .top(px(inset))
                         .size(px(OSD_ICON))
                         .rounded_full()
                         .border_2()
@@ -616,8 +619,11 @@ impl Library {
                     div()
                         .absolute()
                         .top(px(2.))
-                        .left(px(if forward { 16. } else { 8. }))
-                        .child(icon(if forward { "\u{e76c}" } else { "\u{e76b}" }, 10.)),
+                        .left(px(arrow_left))
+                        .child(icon(
+                            if forward { "\u{e76c}" } else { "\u{e76b}" },
+                            arrow_size,
+                        )),
                 ),
             name,
         )

@@ -213,12 +213,51 @@ pub(crate) fn apply(cx: &mut App) {
     theme.selection = rgba(0x94a3b852).into();
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
-    use super::{ICON_FONT, ICON_FONT_BYTES};
-    use gpui::{FontFallbacks, FontRun, font, px};
+    use super::{ICON_FONT, ICON_FONT_BYTES, OSD_ICON};
+    #[cfg(target_os = "linux")]
+    use gpui::{FontFallbacks, FontRun};
+    use gpui::{RenderGlyphParams, font, point, px};
     use std::borrow::Cow;
 
+    #[test]
+    fn playback_icons_center_their_ink_in_the_em_square() {
+        let text = gpui_platform::current_platform(cfg!(target_os = "linux")).text_system();
+        text.add_fonts(vec![Cow::Borrowed(ICON_FONT_BYTES)])
+            .unwrap();
+        let font_id = text.font_id(&font(ICON_FONT)).unwrap();
+        let scale_factor = 1.25;
+        let center = OSD_ICON * scale_factor / 2.;
+        for ch in [
+            '\u{e769}', '\u{f5b0}', '\u{e892}', '\u{e893}', '\u{e767}', '\u{e74f}', '\u{e7f0}',
+            '\u{e8d6}', '\u{e8fd}', '\u{e9e9}', '\u{e73f}', '\u{e740}', '\u{e72b}', '\u{e76b}',
+            '\u{e76c}',
+        ] {
+            let bounds = text
+                .glyph_raster_bounds(&RenderGlyphParams {
+                    font_id,
+                    glyph_id: text.glyph_for_char(font_id, ch).unwrap(),
+                    font_size: px(OSD_ICON),
+                    subpixel_variant: point(0, 0),
+                    scale_factor,
+                    is_emoji: false,
+                    subpixel_rendering: false,
+                    dilation: 0,
+                    hinted: false,
+                })
+                .unwrap();
+            let x = bounds.origin.x.0 as f32 + bounds.size.width.0 as f32 / 2.;
+            let y = bounds.origin.y.0 as f32 + bounds.size.height.0 as f32 / 2.;
+            assert!(
+                (x - center).abs() <= 1. && (y + center).abs() <= 1.,
+                "{ch:?} has ink centered at ({x}, {y}), expected ({center}, {})",
+                -center
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn desktop_icon_face_wins_over_a_font_with_the_same_private_use_code_points() {
         const COLLISION: &str = "RustyFin Test Collision";
