@@ -178,7 +178,7 @@ impl Download {
                 None
             },
             format: self.format.clone(),
-            resume: item.position() as f64 / 10_000_000.,
+            resume: crate::timeline::seconds_from_ticks(item.position()),
             audio_only: item.kind == "Audio",
             reporter: None,
             _live: None,

@@ -283,10 +283,7 @@ impl Library {
             .playing
             .iter()
             .flat_map(|item| item.chapters.iter().flatten())
-            .filter_map(|c| {
-                let at = c.start_position_ticks as f64 / 10_000_000.;
-                (at > 0. && at < duration).then(|| (at / duration) as f32)
-            })
+            .filter_map(|c| c.marker_fraction(duration).map(|fraction| fraction as f32))
             .collect::<Vec<_>>();
         let rail = self.controls.seek_rail.clone();
         let mut remaining = overlay_text(
@@ -827,7 +824,8 @@ impl Library {
                 _ => show_bar,
             }) && g.active(p.status.position)
         })?;
-        let end = (segment.end_ticks as f64 / 10_000_000.).min(p.status.duration);
+        let end =
+            rustyfin_core::timeline::seconds_from_ticks(segment.end_ticks).min(p.status.duration);
         let start = segment.start_ticks;
         if end <= p.status.position {
             return None;

@@ -27,7 +27,7 @@ pub struct Segment {
 }
 impl Segment {
     pub fn active(&self, seconds: f64) -> bool {
-        let at = (seconds * 10_000_000.) as u64;
+        let at = crate::timeline::ticks_from_seconds(seconds);
         self.start_ticks <= at && at < self.end_ticks
     }
 }

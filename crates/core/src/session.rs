@@ -166,7 +166,7 @@ impl SessionRules {
         }
         self.skipped = Some(segment.start_ticks);
         self.outro_deadline = None;
-        Some(segment.end_ticks as f64 / 10_000_000.)
+        Some(crate::timeline::seconds_from_ticks(segment.end_ticks))
     }
 }
 

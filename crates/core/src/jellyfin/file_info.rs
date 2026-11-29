@@ -26,7 +26,7 @@ impl<'a> FileInfo<'a> {
             .run_time_ticks
             .or(item_runtime_ticks)
             .filter(|&ticks| ticks > 0)
-            .map(|ticks| ticks / 10_000_000)
+            .map(crate::timeline::whole_seconds_from_ticks)
             .or_else(|| {
                 player_duration_seconds
                     .filter(|n| n.is_finite() && *n > 0.)

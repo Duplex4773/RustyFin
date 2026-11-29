@@ -254,9 +254,10 @@ impl Library {
         let frac = self.seek_preview_fraction(p, w)?;
         let at = frac as f64 * p.status.duration;
         let chapters = self.playing.as_ref()?.chapters.as_ref()?;
-        let index = chapters
-            .partition_point(|c| c.start_position_ticks <= (at * 10_000_000.) as u64)
-            .checked_sub(1)?;
+        let index = rustyfin_core::timeline::chapter_at_ticks(
+            chapters,
+            rustyfin_core::timeline::ticks_from_seconds(at),
+        )?;
         Some((index, &chapters[index], at))
     }
     pub(super) fn load_artwork(&mut self, w: &mut Window, cx: &mut Context<Self>) {

@@ -731,12 +731,7 @@ impl Server {
             subtitle_track: subtitle.cloned(),
             source,
             external_subtitle,
-            resume: item
-                .user_data
-                .as_ref()
-                .and_then(|u| u.playback_position_ticks)
-                .unwrap_or(0) as f64
-                / 10_000_000.0,
+            resume: crate::timeline::seconds_from_ticks(item.position()),
         };
         Ok((request, warning))
     }
@@ -754,7 +749,7 @@ impl Server {
             path.push(event);
         }
         self.post(&path).json(&json!({ "ItemId": ids.0, "MediaSourceId": ids.1, "PlaySessionId": ids.2,
-            "PositionTicks": (position * 10_000_000.0) as u64, "IsPaused": paused, "PlayMethod": "DirectPlay", "CanSeek": seekable }))
+            "PositionTicks": crate::timeline::ticks_from_seconds(position), "IsPaused": paused, "PlayMethod": "DirectPlay", "CanSeek": seekable }))
             .send().and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
         Ok(())
     }

@@ -765,11 +765,9 @@ impl Library {
                     .as_ref()
                     .and_then(|i| i.chapters.as_deref())
                     .unwrap_or_default();
-                let current = chapters
-                    .partition_point(|c| {
-                        c.start_position_ticks as f64 / 10_000_000. <= p.status.position
-                    })
-                    .checked_sub(1);
+                let navigation =
+                    rustyfin_core::timeline::chapter_navigation(chapters, p.status.position);
+                let current = navigation.current;
                 let mut rows = Vec::new();
                 let jump = |row: Stateful<Div>, at: f64, cx: &mut Context<Self>| {
                     row.on_click(cx.listener(move |s, _, w, cx| {
@@ -780,10 +778,8 @@ impl Library {
                     }))
                     .into_any_element()
                 };
-                let previous = chapters.iter().enumerate().rev().find(|(_, chapter)| {
-                    chapter.start_position_ticks as f64 / 10_000_000. < p.status.position - 2.
-                });
-                if let Some((i, chapter)) = previous {
+                if let Some(i) = navigation.previous {
+                    let chapter = &chapters[i];
                     let name = if current == Some(i) {
                         "Restart chapter"
                     } else {
@@ -791,21 +787,20 @@ impl Library {
                     };
                     rows.push(jump(
                         action("previous-chapter", name, Some("\u{e892}")),
-                        chapter.start_position_ticks as f64 / 10_000_000.,
+                        chapter.start_seconds(),
                         cx,
                     ));
                 }
-                if let Some(chapter) = chapters.iter().find(|c| {
-                    c.start_position_ticks as f64 / 10_000_000. > p.status.position + 0.25
-                }) {
+                if let Some(i) = navigation.next {
+                    let chapter = &chapters[i];
                     rows.push(jump(
                         action("next-chapter", "Next chapter", Some("\u{e893}")),
-                        chapter.start_position_ticks as f64 / 10_000_000.,
+                        chapter.start_seconds(),
                         cx,
                     ));
                 }
                 for (i, chapter) in chapters.iter().enumerate() {
-                    let at = chapter.start_position_ticks as f64 / 10_000_000.;
+                    let at = chapter.start_seconds();
                     let name = chapter
                         .name
                         .clone()

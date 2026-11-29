@@ -5,3 +5,4 @@ pub mod jellyfin;
 pub mod preferences;
 pub mod services;
 pub mod session;
+pub mod timeline;
