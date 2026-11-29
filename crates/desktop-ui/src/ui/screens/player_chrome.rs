@@ -1077,16 +1077,7 @@ impl Library {
                 },
             )));
         } else if let Some(next) = credits {
-            let card_width = (width - 2. * EDGE).clamp(1., 390.);
-            let card_height = 140.;
             let bottom = CONTROLS_HEIGHT + p.caption_height + EDGE;
-            let bounds = Bounds::new(
-                point(
-                    px(width - EDGE - card_width),
-                    px((height - bottom - card_height).max(0.)),
-                ),
-                size(px(card_width), px(card_height)),
-            );
             let auto = self.prefs.autoplay
                 || self.controls.queue.is_some()
                 || self.downloads.playing.is_some();
@@ -1115,7 +1106,10 @@ impl Library {
             if let (Some(season), Some(episode)) = (next.parent_index_number, next.index_number) {
                 info = info.child(label(format!("S{season} E{episode}"), 13., MUTED));
             }
-            let card = floating(bounds)
+            let card = div()
+                .w_full()
+                .max_w(px(408.))
+                .min_h(px(140.))
                 .occlude()
                 .bg(rgb(PANEL))
                 .rounded(px(12.))
@@ -1123,6 +1117,7 @@ impl Library {
                 .flex()
                 .flex_col()
                 .justify_between()
+                .gap_3()
                 .child(
                     div()
                         .flex()
@@ -1142,6 +1137,7 @@ impl Library {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .gap_2()
                         .child(
                             pill("credits-next", "Play next", Some(PLAY), true)
@@ -1155,7 +1151,17 @@ impl Library {
                                 .on_click(cx.listener(|s, _, w, cx| s.watch_credits(w, cx))),
                         ),
                 );
-            root = root.child(card);
+            // The player surface can be smaller than the compositor's window viewport.
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(OSD_MARGIN_X))
+                    .right(px(OSD_MARGIN_X))
+                    .bottom(px(bottom))
+                    .flex()
+                    .justify_end()
+                    .child(card),
+            );
         } else if show_bar && let Some(f) = self.seek_preview_fraction(p, w) {
             let chapter = self.preview_chapter(w);
             let art = self.artwork.trickplay.preview().or_else(|| {
