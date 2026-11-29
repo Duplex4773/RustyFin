@@ -62,8 +62,8 @@ class DestinationRoute(shared.FixtureRoute):
 
 
 class Fixture(shared.FixtureProxy):
-    def __init__(self, backend):
-        ThreadingHTTPServer.__init__(self, ("127.0.0.1", 48096), DestinationRoute)
+    def __init__(self, backend, *, port=48096, route=DestinationRoute):
+        ThreadingHTTPServer.__init__(self, ("127.0.0.1", port), route)
         self.backend = backend
         self.hold_download = True
         self.resumes = []

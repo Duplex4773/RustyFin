@@ -327,7 +327,10 @@ def main():
     parser.add_argument("--media", type=Path, required=True, help="Pinned fixture assets/episode.mkv")
     parser.add_argument("--images", type=Path, required=True)
     parser.add_argument("--backend", type=int, default=48097)
-    parser.add_argument("--downloads-only", action="store_true")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--downloads-only", action="store_true")
+    checks.add_argument("--tracks-only", action="store_true")
+    checks.add_argument("--transitions-only", action="store_true")
     args = parser.parse_args()
     args.images.mkdir(parents=True, exist_ok=True)
     phone = Phone(args.adb, args.serial)
@@ -354,15 +357,20 @@ def main():
             phone.click("Browse west")
             phone.wait("Library · west")
             print("East active and west independently browsable after process restart", flush=True)
-            if not args.downloads_only:
+            if not args.downloads_only and not args.transitions_only:
                 track_switches(phone, fixture, args.images)
+            if not args.downloads_only and not args.tracks_only:
                 credits(phone, fixture, args.images)
                 credits(phone, fixture, args.images, recreate=True)
                 credits(phone, fixture, args.images, sleep=True)
-            downloads(phone, fixture, args.media, args.images)
+            if not args.tracks_only and not args.transitions_only:
+                downloads(phone, fixture, args.media, args.images)
         finally:
-            fixture.shutdown()
-            worker.join()
+            try:
+                phone.run("reverse", "--remove", "tcp:48096")
+            finally:
+                fixture.shutdown()
+                worker.join()
 
 
 if __name__ == "__main__":
