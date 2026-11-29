@@ -44,7 +44,7 @@ const NAV_HEIGHT: f32 = 48.;
 const NAV_TOP_INSET: f32 = 9.;
 // Space for the floating bar and its top and bottom gutters.
 const NAV_CLEARANCE: f32 = NAV_HEIGHT + 2. * NAV_TOP_INSET;
-const POSTER_LIFT: f32 = 3.;
+const POSTER_HEADROOM: f32 = 3.;
 
 const SEARCH: &str = "\u{e721}";
 const PLAY: &str = "\u{e768}";
@@ -461,7 +461,7 @@ fn card_frame(face: Div, width: f32, id: ElementId) -> Stateful<Div> {
         .min_w_0()
         .flex_none()
         .cursor_pointer()
-        .pt(px(POSTER_LIFT))
+        .pt(px(POSTER_HEADROOM))
         .child(face)
 }
 

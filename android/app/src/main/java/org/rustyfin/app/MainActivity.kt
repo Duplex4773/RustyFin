@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,15 +51,16 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.BrowseLibrary
+import org.rustyfin.bridge.GridSize
 import org.rustyfin.bridge.Selection
 import org.rustyfin.bridge.Title
 import java.util.Locale
 
-private val Canvas = Color(0xFF0C1015)
-private val Panel = Color(0xFF121820)
-private val Raised = Color(0xFF17202B)
-private val Coral = Color(0xFFFF6B4A)
-private val Secondary = Color(0xFFA8B4C0)
+internal val Canvas = Color(0xFF0C1015)
+internal val Panel = Color(0xFF121820)
+internal val Raised = Color(0xFF17202B)
+internal val Coral = Color(0xFFFF6B4A)
+internal val Secondary = Color(0xFFA8B4C0)
 private val Scheme = darkColorScheme(
     background = Canvas, surface = Panel, surfaceContainer = Raised,
     primary = Coral, onPrimary = Color(0xFF27100B),
@@ -79,6 +81,8 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = Scheme) {
                 val movieGrid = rememberLazyGridState()
                 val showGrid = rememberLazyGridState()
+                val collectionGrid = rememberLazyGridState()
+                val savedScreens = rememberSaveableStateHolder()
                 val playback = model.playingTitle
                 val details = model.details
                 val profile = model.profile
@@ -95,12 +99,13 @@ class MainActivity : ComponentActivity() {
                         insets.show(WindowInsetsCompat.Type.systemBars())
                     }
                 }
-                BackHandler(playback != null || details != null || model.addingAccount || model.downloadsVisible) {
+                BackHandler(playback != null || details != null || model.addingAccount || model.downloadsVisible ||
+                    model.destination != BrowserDestination.HOME) {
                     when {
                         playback != null -> model.stop()
                         details != null -> model.closeDetails()
                         model.addingAccount -> model.addAccount(false)
-                        else -> model.selectLibrary(model.library)
+                        else -> model.closeDestination()
                     }
                 }
                 Surface(Modifier.fillMaxSize(), color = Canvas) {
@@ -112,8 +117,32 @@ class MainActivity : ComponentActivity() {
                         profile == null || model.addingAccount -> SignInScreen(model)
                         details != null -> key(details.title.key) { DetailsScreen(model, details) }
                         model.downloadsVisible -> DownloadScreen(model)
-                        orientation == Configuration.ORIENTATION_PORTRAIT ->
-                            LibraryScreen(model, if (model.library == BrowseLibrary.MOVIES) movieGrid else showGrid)
+                        orientation == Configuration.ORIENTATION_PORTRAIT -> {
+                            val account = model.libraryProfile?.key
+                            when (model.destination) {
+                                BrowserDestination.SEARCH -> savedScreens.SaveableStateProvider("search:$account") {
+                                    SearchScreen(model)
+                                }
+                                BrowserDestination.SETTINGS -> SettingsScreen(model)
+                                BrowserDestination.SHELF -> savedScreens.SaveableStateProvider("shelf:$account:${model.openShelf?.id}") {
+                                    ShelfScreen(model)
+                                }
+                                BrowserDestination.HOME -> BrowserHome(model) { area ->
+                                    Box(area) {
+                                        if (model.tab == HomeTab.DISCOVER) {
+                                            savedScreens.SaveableStateProvider("discover:$account") { DiscoverScreen(model) }
+                                        } else {
+                                            val grid = when (model.library) {
+                                                BrowseLibrary.MOVIES -> movieGrid
+                                                BrowseLibrary.SHOWS -> showGrid
+                                                BrowseLibrary.COLLECTIONS -> collectionGrid
+                                            }
+                                            LibraryScreen(model, grid)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         else -> Unit
                     }
                 }
@@ -204,44 +233,15 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
             model.gridRestored()
         }
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("RustyFin", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Coral)
-                model.profile?.let {
-                    Text("Active account · ${it.name}", color = Secondary,
-                        style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                }
-            }
-            var accountsOpen by remember { mutableStateOf(false) }
-            Box {
-                TextButton(onClick = { accountsOpen = true }, enabled = !model.busy) {
-                    Text(model.libraryProfile?.name?.let { "Library · $it" } ?: "Libraries")
-                }
-                DropdownMenu(expanded = accountsOpen, onDismissRequest = { accountsOpen = false }) {
-                    for (account in model.profiles) {
-                        DropdownMenuItem(text = { Text("Browse ${account.name}") }, onClick = {
-                            accountsOpen = false
-                            model.browse(account)
-                        })
-                    }
-                    DropdownMenuItem(text = { Text("Add account") }, onClick = {
-                        accountsOpen = false
-                        model.addAccount(true)
-                    })
-                }
-            }
-            TextButton(onClick = model::signOut, enabled = !model.busy) { Text("Sign out") }
-        }
-        val name = if (model.library == BrowseLibrary.MOVIES) "Movies" else "Shows"
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(model.tab.label, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.width(12.dp))
             Text("${model.total} titles", color = Secondary, style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { model.loadLibrary() }, enabled = !model.loadingLibrary) { Text("Refresh") }
         }
+        LibraryQueryBar(model)
         if (model.loadingLibrary || model.busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
         }
@@ -254,7 +254,9 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(100.dp), state = grid, modifier = Modifier.weight(1f),
+                columns = GridCells.Fixed(when (model.destinations.settings?.gridSize) {
+                    GridSize.SMALL -> 4; GridSize.LARGE -> 2; else -> 3
+                }), state = grid, modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -279,22 +281,6 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
                 }
             }
         }
-        NavigationBar(containerColor = Panel, windowInsets = WindowInsets(0)) {
-            NavigationBarItem(
-                selected = model.library == BrowseLibrary.MOVIES, onClick = { model.selectLibrary(BrowseLibrary.MOVIES) },
-                icon = { Text("▤", color = if (model.library == BrowseLibrary.MOVIES) Coral else Secondary) },
-                label = { Text("Movies") },
-            )
-            NavigationBarItem(
-                selected = model.library == BrowseLibrary.SHOWS, onClick = { model.selectLibrary(BrowseLibrary.SHOWS) },
-                icon = { Text("▥", color = if (model.library == BrowseLibrary.SHOWS) Coral else Secondary) },
-                label = { Text("Shows") },
-            )
-            NavigationBarItem(
-                selected = false, onClick = model::openDownloads,
-                icon = { Text("↓", color = Secondary) }, label = { Text("Downloads") },
-            )
-        }
     }
 }
 
@@ -302,7 +288,7 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
 private fun DownloadScreen(model: PhoneModel) {
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { model.selectLibrary(model.library) }) { Text("‹ Back") }
+            TextButton(onClick = model::closeDestination) { Text("‹ Back") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = model::syncDownloads, enabled = !model.busy) { Text("Sync offline progress") }
         }
@@ -329,21 +315,23 @@ private fun DownloadScreen(model: PhoneModel) {
 }
 
 @Composable
-private fun Poster(model: PhoneModel, title: Title) {
-    val bitmap by produceState<android.graphics.Bitmap?>(null, title.key) {
-        value = model.poster(title)
+internal fun Poster(
+    model: PhoneModel,
+    title: Title,
+    wide: Boolean = false,
+    modifier: Modifier = Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9f else 2f / 3f),
+) {
+    val bitmap by produceState<android.graphics.Bitmap?>(null, title.key, wide) {
+        value = model.poster(title, wide)
     }
     Box(
-        Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp))
+        modifier.clip(RoundedCornerShape(8.dp))
             .background(Brush.verticalGradient(listOf(Raised, Canvas))),
         contentAlignment = Alignment.Center,
     ) {
         val image = bitmap
         if (image != null) {
             Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Text(title.name, Modifier.padding(12.dp), color = Secondary,
-                style = MaterialTheme.typography.titleSmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -363,11 +351,22 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                 Box(Modifier.width(104.dp)) { Poster(model, title) }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(title.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(listOfNotNull(title.kind, title.year?.toString()).joinToString(" · "), color = Secondary)
+                    Text(listOfNotNull(if (title.kind == "BoxSet") "Collection" else title.kind,
+                        title.year?.toString()).joinToString(" · "), color = Secondary)
+                    if (model.profiles.size > 1) {
+                        model.profiles.firstOrNull { it.key == title.key.origin }?.let {
+                            Text("Library · ${it.name}", style = MaterialTheme.typography.labelMedium, color = Secondary)
+                        }
+                    }
+                }
+            }
+            if (title.kind in listOf("Movie", "Series", "Episode", "Video", "MusicVideo", "BoxSet")) {
+                TextButton(onClick = { model.favourite(title) }, enabled = !model.busy) {
+                    Text(if (title.favourite) "Remove favourite" else "Favourite")
                 }
             }
             details.overview?.takeIf(String::isNotBlank)?.let { Text(it, color = Secondary) }
-            if (title.kind in listOf("Movie", "Episode", "Video")) {
+            if (title.kind in listOf("Movie", "Episode", "Video", "MusicVideo")) {
                 val chosen = model.selection
                 val edition = details.editions.firstOrNull { it.id == chosen.edition } ?: details.editions.firstOrNull()
                 val audio = edition?.tracks.orEmpty().filter { it.kind == "Audio" }
@@ -406,7 +405,9 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                 Text("Original quality", color = Secondary, style = MaterialTheme.typography.labelLarge)
                 TextButton(onClick = model::queueDownload, enabled = !model.busy) { Text("Save offline") }
             } else {
-                TextButton(onClick = model::queueDownload, enabled = !model.busy) { Text("Save all offline") }
+                if (title.kind != "Person") {
+                    TextButton(onClick = model::queueDownload, enabled = !model.busy) { Text("Save all offline") }
+                }
                 if (title.kind == "Series") {
                     Row {
                         TextButton(onClick = { model.setSeriesSync(2) }, enabled = !model.busy) {
@@ -417,7 +418,11 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         }
                     }
                 }
-                Text(if (details.children.firstOrNull()?.kind == "Season") "Seasons" else "Episodes",
+                Text(when {
+                    title.kind in listOf("BoxSet", "Person") -> "Titles"
+                    details.children.firstOrNull()?.kind == "Season" -> "Seasons"
+                    else -> "Episodes"
+                },
                     style = MaterialTheme.typography.titleLarge)
                 if (details.children.isEmpty()) Text("No titles to show", color = Secondary)
                 for (child in details.children) {
@@ -425,6 +430,9 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         color = Panel, shape = RoundedCornerShape(8.dp), onClick = { model.open(child) },
                         enabled = !model.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) { Text(child.name, Modifier.padding(14.dp)) }
+                }
+                if (title.kind == "BoxSet" && details.children.size < details.childrenTotal.toInt()) {
+                    TextButton(onClick = model::moreCollectionTitles, enabled = !model.busy) { Text("Load more") }
                 }
             }
         }

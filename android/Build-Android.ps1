@@ -41,6 +41,9 @@ $root = Split-Path $PSScriptRoot
 $manifest = Join-Path $root 'crates\android-bridge\Cargo.toml'
 $build = Join-Path $PSScriptRoot 'app\build'
 $generated = Join-Path $build 'generated'
+$brand = Join-Path $generated 'brand'
+New-Item -ItemType Directory -Force $brand | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'assets\brand\waterline.png') -Destination $brand
 $env:CARGO_TARGET_DIR = Join-Path $PSScriptRoot '.gradle\rust-target'
 $cache = Join-Path $env:LOCALAPPDATA 'RustyFinAndroidTools'
 $releaseGradleOptions = @()

@@ -286,6 +286,7 @@ fn prepare_local(
             let chapters = item.chapters.clone().unwrap_or_default();
             Ok(Arc::new(Prepared {
                 request,
+                playback_defaults: super::destinations::load_preferences(&profile)?.into(),
                 title: item.into(),
                 chapters,
                 previous,

@@ -34,6 +34,7 @@ android {
     sourceSets["main"].apply {
         java.srcDir(layout.projectDirectory.dir("build/generated/bindings"))
         jniLibs.srcDir(layout.projectDirectory.dir(if (nativeHdr) "build/generated/hdrJniLibs" else "build/generated/jniLibs"))
+        assets.srcDir(layout.projectDirectory.dir("build/generated/brand"))
     }
 }
 
@@ -50,6 +51,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
     if (releaseJnaAar.isPresent) {
         implementation(files(releaseJnaAar.get()))
     } else {
