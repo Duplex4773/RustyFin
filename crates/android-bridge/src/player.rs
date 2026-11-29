@@ -125,20 +125,12 @@ impl Renderer {
         .map(|(key, value)| (key.into(), value.into()))
         .to_vec();
         options.push(("wid".into(), window_id(surface)));
-        let needs_subtitle_preroll = if native {
-            request.resume > 0.0
-                && request.subtitle_index.is_some()
-                && request.external_subtitle.is_none()
-        } else {
-            request
-                .source
-                .media_streams
-                .iter()
-                .flatten()
-                .any(|track| track.kind == "Subtitle" && !track.is_external)
-        };
-        if request.format.eq_ignore_ascii_case("mkv") && needs_subtitle_preroll {
-            // A resume or Surface replacement can seek into an active embedded cue.
+        if request.resume > 0.0
+            && request.format.eq_ignore_ascii_case("mkv")
+            && request.subtitle_index.is_some()
+            && request.external_subtitle.is_none()
+        {
+            // A new renderer can seek past the start of a cue while it is still visible.
             options.extend([
                 ("demuxer-mkv-subtitle-preroll".into(), "yes".into()),
                 ("demuxer-mkv-subtitle-preroll-secs".into(), "30".into()),
