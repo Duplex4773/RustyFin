@@ -30,7 +30,7 @@ mod observed;
 mod rtx;
 mod scaling;
 use diagnostics::RenderPasses;
-pub use diagnostics::ShaderStatus;
+pub use diagnostics::{ShaderPass, ShaderStatus};
 pub mod render;
 pub use commands::NumericProperty;
 pub use metrics::Metric;
@@ -259,6 +259,7 @@ pub struct Mpv {
     pub track_warning: Option<String>,
     pub shader_status: ShaderStatus,
     shader_pass_names: Vec<String>,
+    shader_passes: Vec<ShaderPass>,
     shader_selected_at: Instant,
     shader_probe_at: Instant,
     shader_probe_pending: bool,
@@ -353,6 +354,7 @@ impl Mpv {
                 track_warning: None,
                 shader_status: ShaderStatus::Off,
                 shader_pass_names: Vec::new(),
+                shader_passes: Vec::new(),
                 shader_selected_at: Instant::now(),
                 shader_probe_at: Instant::now(),
                 shader_probe_pending: false,
@@ -644,6 +646,7 @@ impl Mpv {
             ShaderStatus::Off
         };
         self.shader_pass_names = names;
+        self.shader_passes.clear();
         self.shader_selected_at = Instant::now();
         Ok(())
     }
@@ -685,12 +688,14 @@ impl Mpv {
         let passes = event
             .property_string()
             .and_then(|string| serde_json::from_slice::<RenderPasses<'_>>(string.to_bytes()).ok());
-        if let Some(status) = passes
+        if let Some((status, stages)) = passes
             .as_ref()
-            .and_then(|passes| passes.shader_status(&self.shader, &self.shader_pass_names))
+            .and_then(|passes| passes.shader_stats(&self.shader, &self.shader_pass_names))
         {
             self.shader_status = status;
+            self.shader_passes = stages;
         } else if self.shader_selected_at.elapsed() >= Duration::from_secs(2) {
+            self.shader_passes.clear();
             self.shader_status = if let (Some(required), Some(scale)) =
                 (minimum_scale(&self.shader), self.render_scale())
                 && scale <= required
@@ -701,6 +706,14 @@ impl Mpv {
             } else {
                 ShaderStatus::Unavailable
             };
+        }
+    }
+
+    pub fn shader_passes(&self) -> &[ShaderPass] {
+        if matches!(self.shader_status, ShaderStatus::Running { .. }) {
+            &self.shader_passes
+        } else {
+            &[]
         }
     }
 
@@ -1231,9 +1244,11 @@ mod tests {
         )
         .unwrap();
         let names = vec!["feature map 1".into(), "feature map 3".into()];
-        assert_eq!(large.shader_status(&Shader::Fsrcnnx8, &names), None);
+        assert_eq!(large.shader_stats(&Shader::Fsrcnnx8, &names), None);
         assert_eq!(
-            large.shader_status(&Shader::Fsrcnnx16, &names),
+            large
+                .shader_stats(&Shader::Fsrcnnx16, &names)
+                .map(|(status, _)| status),
             Some(ShaderStatus::Running {
                 passes: 2,
                 milliseconds: Some(0.3)
@@ -1243,9 +1258,11 @@ mod tests {
         let small: RenderPasses<'_> =
             serde_json::from_str(r#"{"fresh":[{"desc":"feature map 1","last":0}],"redraw":[]}"#)
                 .unwrap();
-        assert_eq!(small.shader_status(&Shader::Fsrcnnx16, &names), None);
+        assert_eq!(small.shader_stats(&Shader::Fsrcnnx16, &names), None);
         assert_eq!(
-            small.shader_status(&Shader::Fsrcnnx8, &names),
+            small
+                .shader_stats(&Shader::Fsrcnnx8, &names)
+                .map(|(status, _)| status),
             Some(ShaderStatus::Running {
                 passes: 1,
                 milliseconds: None
@@ -1257,14 +1274,20 @@ mod tests {
     fn recognizes_opengl_shader_stages_in_combined_passes() {
         let passes: RenderPasses<'_> = serde_json::from_str(r#"{"fresh":[{"desc":"scale + user shader: feature map 1 (LUMA)","last":200000}],"redraw":[]}"#).unwrap();
         let names = vec!["feature map 1".into()];
+        let (status, timings) = passes.shader_stats(&Shader::Fsrcnnx8, &names).unwrap();
         assert_eq!(
-            passes.shader_status(&Shader::Fsrcnnx8, &names),
-            Some(ShaderStatus::Running {
+            status,
+            ShaderStatus::Running {
                 passes: 1,
                 milliseconds: Some(0.2)
-            })
+            }
         );
-        assert_eq!(passes.shader_status(&Shader::Fsrcnnx16, &names), None);
+        assert_eq!(
+            timings[0].description,
+            "scale + user shader: feature map 1 (LUMA)"
+        );
+        assert_eq!(timings[0].nanoseconds, 200_000);
+        assert_eq!(passes.shader_stats(&Shader::Fsrcnnx16, &names), None);
     }
 
     #[test]

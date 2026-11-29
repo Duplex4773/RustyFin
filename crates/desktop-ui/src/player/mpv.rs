@@ -35,6 +35,7 @@ impl Mpv {
         settings: &MpvSettings,
         endpoint: Option<&str>,
         buffer_seconds: Option<u32>,
+        #[cfg(target_os = "linux")] wake: async_channel::Sender<()>,
     ) -> Result<Self> {
         let exe = std::env::current_exe()?;
         #[cfg(windows)]
@@ -53,6 +54,8 @@ impl Mpv {
                 ("vo".into(), "libmpv".into()),
                 ("dither-depth".into(), "8".into()),
                 ("audio-fallback-to-null".into(), "yes".into()),
+                // Advanced render control is used for diagnostics. Keep the existing decoder path.
+                ("vd-lavc-dr".into(), "no".into()),
             ]
         };
         let output = OutputOptions {
@@ -79,7 +82,7 @@ impl Mpv {
             None
         } else {
             let (ctx, lib) = client.render_context_inputs();
-            Some(video::Video::new(ctx, lib)?)
+            Some(video::Video::new(ctx, lib, wake)?)
         };
         #[cfg(windows)]
         client.load()?;
@@ -115,6 +118,11 @@ impl Mpv {
             Some(video) => video.frame(width, height),
             None => Ok(None),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn render_update(&mut self) -> bool {
+        self.video.as_mut().is_some_and(video::Video::render_update)
     }
 }
 

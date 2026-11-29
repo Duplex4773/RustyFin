@@ -225,6 +225,8 @@ impl Drop for Surface {
 }
 
 pub struct Player {
+    #[cfg(target_os = "linux")]
+    pub render_wake_task: Option<gpui::Task<()>>,
     // The engine must release its presentation resources before destroying the HWND.
     engine: Engine,
     #[cfg(target_os = "windows")]
@@ -286,6 +288,7 @@ impl Player {
         request: &PlayRequest,
         item: &crate::jellyfin::Item,
         prefs: &crate::preferences::Preferences,
+        #[cfg(target_os = "linux")] wake: async_channel::Sender<()>,
     ) -> Result<Self> {
         #[cfg(target_os = "windows")]
         let surface_rect = surface_rect(window);
@@ -369,13 +372,15 @@ impl Player {
                 .ok();
         #[cfg(target_os = "linux")]
         let (engine, label, transport) = {
-            let mpv = mpv::Mpv::open((), request, &prefs.mpv, endpoint, buffer_seconds)?;
+            let mpv = mpv::Mpv::open((), request, &prefs.mpv, endpoint, buffer_seconds, wake)?;
             let label = mpv.renderer_label();
             (Engine::Mpv(mpv), label, None)
         };
         let mut performance = performance::Performance::default();
         performance.set_enabled(prefs.performance_overlay);
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            render_wake_task: None,
             transport,
             #[cfg(target_os = "windows")]
             refresh: request
@@ -416,6 +421,12 @@ impl Player {
             subtitle_position: 100,
             pcm_volume: None,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn render_update(&mut self) -> bool {
+        let Engine::Mpv(mpv) = &mut self.engine;
+        mpv.render_update()
     }
 
     #[cfg(target_os = "linux")]
@@ -728,6 +739,13 @@ impl Player {
         match &self.engine {
             Engine::Mpv(p) if !self.audio_only && p.supports_shaders() => Some(p.shader_status),
             _ => None,
+        }
+    }
+    pub fn shader_passes(&self) -> &[rustyfin_mpv::ShaderPass] {
+        match &self.engine {
+            Engine::Mpv(p) => p.shader_passes(),
+            #[cfg(target_os = "windows")]
+            Engine::Native(_) => &[],
         }
     }
     pub fn rtx_support(&self) -> Result<(), &'static str> {
