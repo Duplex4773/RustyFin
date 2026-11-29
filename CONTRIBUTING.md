@@ -1,14 +1,20 @@
 # Developing RustyFin across three platforms
 
-Windows is the primary target. The Main / Windows chat owns product-wide decisions and can ship a feature on Windows first. Linux and Android own their clients end to end. Each chooses when to adopt a published core revision and when to release.
+Windows is the primary target. Windows and Linux run the same GPUI application from `crates/desktop-ui`. Android uses Compose and shares `crates/core` with both desktop clients. Each platform owner decides when to adopt a revision and release it.
 
 | Owner | Responsibilities |
 | --- | --- |
-| Main / Windows | Shared Jellyfin and playback behavior in `crates/core`, ranking in `crates/recommendations`, public Rust API and compatibility. Owns the Windows GPUI app, playback backends, numbered builds, changelog and installer. |
-| Linux | Desktop UI, windowing, rendering, audio and display integration, credential service, packaging, native tests and releases. |
+| Main / Windows | Shared Jellyfin behavior, ranking, public Rust API and the shared GPUI screens, assets, typography, focus paths and controls. Owns Windows integrations, numbered builds, changelog and installer. |
+| Linux | Linux windowing, compositor, libmpv surface, audio and display integration, desktop accessibility and input, credential service, packaging, native tests and releases. Tests the shared screens under Wayland and X11. |
 | Android | Kotlin and Compose UI, Rust bindings, Keystore integration, libmpv and Surface lifecycle, APKs, device tests and releases. |
 
 Assign a bug by where the behavior originates. If “Apply to this series” chooses the wrong subtitle language, the Main / Windows chat owns the shared track-selection rule. If core chooses the correct track and captions disappear when Android recreates its Surface, the Android chat owns the fix. Platform owners can fix local issues directly.
+
+## Sharing the desktop UI
+
+Implement new desktop screens and interactions once in `crates/desktop-ui/src/ui`. A layout or glyph issue on both platforms belongs here. A Wayland surface that stays black while its player controls render belongs to Linux. The target-specific adapters live in `crates/desktop-ui/src/platform/{windows,linux}`; the shared player calls the appropriate backend. Keep Linux host changes in that boundary wherever possible. Bring a shared-screen change to Main / Windows with a screenshot, logical viewport, scale and reproduction.
+
+Linux adopts the full desktop Git revision, including its matching core, GPUI patches and workspace lockfile. Use the [desktop integration and parity guide](crates/desktop-ui/README.md). A Linux branch in this repository can merge the handoff commit and use the workspace path dependency. A separate repository must pin the shared crate and reproduce the workspace patches. The Android chat continues to pin core independently.
 
 ## Requesting a shared change
 

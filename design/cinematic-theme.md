@@ -1,6 +1,6 @@
 # RustyFin's cinematic theme
 
-RustyFin gives the artwork the strongest colour on screen. A white Play or Resume button draws attention to the next action. A silver metadata line gives context beneath each title. The shared GPUI tokens and rendering helpers live in [theme.rs](../src/ui/theme.rs).
+RustyFin gives the artwork the strongest colour on screen. A white Play or Resume button draws attention to the next action. A silver metadata line gives context beneath each title. The shared GPUI tokens and rendering helpers live in [theme.rs](../crates/desktop-ui/src/ui/theme.rs).
 
 ## Colour and interaction
 
@@ -22,7 +22,7 @@ The navigation paints a top-down canvas-coloured gradient that starts at 78% opa
 
 ## Ambient rendering
 
-The browsing root paints the light behind the page content. [ArtworkGlass](../src/ui/glass.rs) samples coloured midtones from the decoded artwork, draws two broad pools of diffuse light and caches that texture until the artwork changes. Translucent panels pick up the light as they scroll. Windows reduced motion makes palette and switch transitions immediate.
+The browsing root paints the light behind the page content. [ArtworkGlass](../crates/desktop-ui/src/ui/glass.rs) samples coloured midtones from the decoded artwork, draws two broad pools of diffuse light and caches that texture until the artwork changes. Translucent panels pick up the light as they scroll. Windows reduced motion makes palette and switch transitions immediate.
 
 Near-black gradients can lose fractional colour levels when a small 8-bit texture is enlarged to 4K. The ambient texture stores the colours in an expanded range. A cached, stationary dither tile composites them back to the intended brightness after scaling and palette crossfading. Each tile texel covers one physical display pixel at the current Windows scale. Text, artwork and controls paint above it.
 
@@ -66,4 +66,4 @@ glass_panel(div())
 | Player dock | 24 px side margins and inner horizontal padding, 20 px bottom margin, 14 px corners | The dock, title and toast use `OSD_GLASS` (78% obsidian) and a 1 px white edge at 12%. Transport icons are 20 px in 36 px targets. |
 | Seekbar | 4 px resting track, 6 px active track, 12 px thumb in a 22 px pointer target | White shows elapsed playback. Translucent white shows the buffered range ahead of the playhead when the engine reports it. |
 
-All geometry is in GPUI logical pixels. The seek pointer mapping and preview use the same horizontal inset as the dock’s track. The title and toast sit in a vertical stack so that a second line of text can grow without covering the next element. See [Discover](../src/ui/screens/discover.rs), [movie details](../src/ui/screens/detail.rs), [series details](../src/ui/screens/series.rs) and [player controls](../src/ui/screens/player_chrome.rs).
+All geometry is in GPUI logical pixels. The seek pointer mapping and preview use the same horizontal inset as the dock’s track. The title and toast sit in a vertical stack so that a second line of text can grow without covering the next element. See [Discover](../crates/desktop-ui/src/ui/screens/discover.rs), [movie details](../crates/desktop-ui/src/ui/screens/detail.rs), [series details](../crates/desktop-ui/src/ui/screens/series.rs) and [player controls](../crates/desktop-ui/src/ui/screens/player_chrome.rs).

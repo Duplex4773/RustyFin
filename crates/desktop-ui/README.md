@@ -1,0 +1,39 @@
+# RustyFin desktop UI
+
+`rustyfin-desktop-ui` owns the GPUI application used by Windows and Linux, including sign-in, Discover, Browse, Search, Settings, title details, queues, the Episodes drawer and playback overlays. It also owns the artwork cache, theme, icons, fonts, animations and keyboard focus rules. The root binary calls its public entry point on the main thread:
+
+```rust
+fn main() -> anyhow::Result<()> {
+    rustyfin_desktop_ui::run(env!("CARGO_PKG_VERSION"))
+}
+```
+
+Pass the host's actual build version. Settings and the Jellyfin client identity use that value. The Windows launcher also handles native diagnostic commands and embeds its executable resources.
+
+## Adopt a desktop revision
+
+In a RustyFin worktree, merge the handoff SHA and build from the workspace root. The launcher already depends on `rustyfin-desktop-ui = { path = "crates/desktop-ui" }`. Port outstanding host changes against `src/platform/linux` in this crate. Check any existing edits to the old screen paths against the corresponding shared screen before resolving merge conflicts.
+
+For a separate Linux launcher, use a Git dependency with the full handoff SHA. Copy the root manifest's GPUI and gpui-pre patches into the consuming workspace. For a Git-based gpui-pre patch, point at the RustyFin repository and the same revision as the desktop crate. Cargo applies patches from the workspace root. Keep one Sonora GPUI revision in the resolved tree and commit the consumer lockfile. Package the root `assets/shaders` directory beside the executable as `shaders`, including its licenses, as the reference launcher's build script does.
+
+## Linux host boundary
+
+The initial Linux adapter uses libmpv's OpenGL render API with EGL and presents a frame under the shared OSD. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.
+
+Linux uses XDG data and cache directories, Secret Service through `secret-tool`, and the target-specific GPUI backends for X11 and Wayland. The Linux owner also owns AT-SPI, controller input, media keys, audio endpoint enumeration and selecting the fullscreen output. The initial adapter does not implement those integrations. Keep credential values in the platform vault and use dummy accounts for shared screenshots.
+
+## Verify a handoff
+
+```sh
+cargo test --locked
+cargo build --locked --bin rustyfin
+cargo test --locked --manifest-path crates/core/Cargo.toml
+cargo tree --locked -p rustyfin-desktop-ui --target x86_64-unknown-linux-gnu
+```
+
+Use a native Linux development environment with the Sonora GPUI X11 and Wayland build dependencies, EGL/OpenGL development libraries and a Vulkan-capable renderer. Playback needs `libmpv.so.2`; persisted sign-in needs an unlocked Secret Service collection.
+
+1. Open the same Jellyfin fixture and profile on Windows and Linux. Match the client area's logical size, desktop scale, selected item, artwork and motion state.
+2. Compare sign-in, Discover, Browse, Details, Settings and the playing and paused OSD. Check text wraps, poster bounds, focus rings, menus, font weight and missing icons at a windowed size and on a maximized 4K display. Allow minor glyph antialiasing and compositor shadow differences.
+3. On real Wayland and X11 sessions, exercise pointer and keyboard navigation, scrolling, video under the OSD, seeking, track switching, fullscreen exit and progress after reopening. Verify credentials and downloads under a dedicated test profile.
+4. Report the Git SHA, compositor, GPU, scale, logical and physical sizes, and which checks ran with software or hardware rendering. Record platform-specific failures separately from shared layout regressions.

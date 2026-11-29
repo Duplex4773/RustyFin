@@ -23,24 +23,25 @@ fn main() {
         "invalid RustyFin build version: {version}"
     );
     println!("cargo:rustc-env=RUSTYFIN_VERSION={version}");
-    fs::write(
-        out.join("rustyfin-version.h"),
-        format!(
-            "#define RUSTYFIN_VERSION_NUM {},0\n#define RUSTYFIN_VERSION_STR \"{version}\"\n",
-            parts.join(",")
-        ),
-    )
-    .expect("writing the Windows version header");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        fs::write(
+            out.join("rustyfin-version.h"),
+            format!(
+                "#define RUSTYFIN_VERSION_NUM {},0\n#define RUSTYFIN_VERSION_STR \"{version}\"\n",
+                parts.join(",")
+            ),
+        )
+        .expect("writing the Windows version header");
 
-    println!("cargo:rerun-if-changed=native/rustyfin.rc");
-    println!("cargo:rerun-if-changed=assets/brand/waterline.ico");
-    embed_resource::compile(
-        "native/rustyfin.rc",
-        embed_resource::ParamsIncludeDirs([&out]),
-    )
-    .manifest_required()
-    .expect("embedding the RustyFin application icon and version");
-
+        println!("cargo:rerun-if-changed=native/rustyfin.rc");
+        println!("cargo:rerun-if-changed=assets/brand/waterline.ico");
+        embed_resource::compile(
+            "native/rustyfin.rc",
+            embed_resource::ParamsIncludeDirs([&out]),
+        )
+        .manifest_required()
+        .expect("embedding the RustyFin application icon and version");
+    }
     println!("cargo:rerun-if-changed=assets/shaders");
     // Keep third-party shaders replaceable beside the executable, including
     // their notices. OUT_DIR is under <profile>/build/<package>/out.
