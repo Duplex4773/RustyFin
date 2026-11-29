@@ -8,6 +8,7 @@ const PROPERTIES: &[(&CStr, c_int)] = &[
     (c"demuxer-cache-time", FORMAT_DOUBLE),
     (c"demuxer-cache-state", FORMAT_NODE),
     (c"track-list", FORMAT_NODE),
+    (c"current-ao", FORMAT_STRING),
     (c"audio-out-params/format", FORMAT_STRING),
     (c"audio-out-params/channels", FORMAT_STRING),
     (c"audio-params/format", FORMAT_STRING),

@@ -695,6 +695,11 @@ impl Player {
     pub fn mpv(&self) -> bool {
         matches!(self.engine, Engine::Mpv(_))
     }
+
+    pub fn silent_audio_output(&self) -> bool {
+        matches!(&self.engine, Engine::Mpv(p) if p.silent_audio_output())
+    }
+
     pub(crate) fn caption_source(&self) -> Option<&local::LocalSource> {
         match &self.engine {
             #[cfg(target_os = "windows")]

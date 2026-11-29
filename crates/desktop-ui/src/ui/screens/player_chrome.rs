@@ -966,6 +966,18 @@ impl Library {
             .gap(px(8.));
         if show_bar && !p.audio_only {
             upper = upper.child(self.playback_title(p, width, cx).opacity(chrome_opacity));
+            if p.silent_audio_output() {
+                let message = "No audio device available. Video is playing without sound.";
+                upper = upper.child(
+                    osd_glass(div())
+                        .max_w(px((width - 2. * OSD_MARGIN_X).min(390.)))
+                        .px_3()
+                        .py_2()
+                        .opacity(chrome_opacity)
+                        .child(label(message, 13., BODY).line_clamp(2))
+                        .children(accessibility::status(message)),
+                );
+            }
         }
         if let Some((message, shown)) = self.controls.profile_notice
             && shown.elapsed() < Duration::from_secs(5)

@@ -205,7 +205,7 @@ fn watch_credits_through_libmpv() -> Result<()> {
 
 #[test]
 #[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
-fn embedded_renderer_stays_responsive_after_paused_seeks() -> Result<()> {
+fn embedded_renderer_stays_responsive_and_finishes_without_an_audio_device() -> Result<()> {
     use rustyfin_mpv::render::RenderContext;
 
     let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
@@ -236,10 +236,10 @@ fn embedded_renderer_stays_responsive_after_paused_seeks() -> Result<()> {
             OutputOptions {
                 renderer_options: vec![
                     ("vo".into(), "libmpv".into()),
-                    ("ao".into(), "null".into()),
+                    ("audio-fallback-to-null".into(), "yes".into()),
                 ],
                 shader_directory: root.path().into(),
-                audio_device: "auto".into(),
+                audio_device: "rustyfin-unavailable/fixture".into(),
                 buffer_seconds: Some(10),
                 allow_passthrough: false,
                 start_paused: true,
@@ -335,6 +335,14 @@ fn embedded_renderer_stays_responsive_after_paused_seeks() -> Result<()> {
         &mut player,
         &|status, _| !status.paused && status.position > 11.2,
         "Playback did not resume after the paused seeks",
+    )?;
+    assert!(player.silent_audio_output());
+    assert!(!player.has_pcm_output());
+    player.seek_to(118.)?;
+    play_until(
+        &mut player,
+        &|status, _| status.ended,
+        "The embedded renderer did not reach natural EOF without an audio device",
     )?;
     drop(render);
     Ok(())

@@ -957,7 +957,8 @@ impl Mpv {
 
     fn update_audio_output(&mut self) -> Result<()> {
         let output = self.string_property(c"audio-out-params/format");
-        self.pcm_output = output.as_deref().is_some_and(|f| !f.starts_with("spdif"));
+        self.pcm_output = !self.silent_audio_output()
+            && output.as_deref().is_some_and(|f| !f.starts_with("spdif"));
         // After WASAPI rejects a bitstream, mpv can switch to a PCM decoder
         // but keep the encoded input and wait indefinitely for an audio clock.
         // Clearing audio-spdif reopens the output at the current playhead.
@@ -1136,6 +1137,9 @@ impl Mpv {
     }
 
     pub fn audio_output(&self) -> Option<String> {
+        if self.silent_audio_output() {
+            return Some("No audio device".into());
+        }
         let format = self.string_property(c"audio-out-params/format")?;
         if format.starts_with("spdif") {
             return Some("Digital bitstream".into());
@@ -1143,6 +1147,15 @@ impl Mpv {
         let layout = self.string_property(c"audio-out-params/channels");
         Some(layout.map_or_else(|| "PCM".into(), |channels| format!("PCM · {channels}")))
     }
+
+    /// Whether the embedded renderer is currently using mpv's silent audio output.
+    pub fn silent_audio_output(&self) -> bool {
+        self.observed
+            .as_ref()
+            .and_then(|state| state.string(c"current-ao"))
+            == Some("null")
+    }
+
     pub fn has_pcm_output(&self) -> bool {
         self.pcm_output
     }
