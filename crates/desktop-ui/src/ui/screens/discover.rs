@@ -108,7 +108,7 @@ fn marquee_size(w: &Window) -> Size<Pixels> {
     let viewport = w.viewport_size().height;
     let height = (viewport * HOME_HERO_FRACTION)
         .min(viewport - px(shelf_space))
-        .max(px(238.));
+        .max(px(NAV_CLEARANCE + 216.));
     size(width, height)
 }
 
@@ -416,7 +416,7 @@ impl Library {
         let banner = marquee_size(w);
         let width = f32::from(banner.width);
         let height = f32::from(banner.height);
-        let compact = height < 340.;
+        let compact = height < 385.;
         let inset = CONTENT_GUTTER;
         let text_width = (width - 2. * inset).min((width * 0.55).max(400.));
         let text = item.series_name.as_ref().unwrap_or(&item.name);
@@ -449,10 +449,8 @@ impl Library {
                     .line_clamp(if compact { 1 } else { 2 })
             });
         let toolbar = div()
-            .absolute()
-            .top(px(NAV_CLEARANCE))
-            .left(px(inset))
-            .right(px(20.))
+            .w_full()
+            .flex_none()
             .flex()
             .items_center()
             .gap_2()
@@ -467,13 +465,7 @@ impl Library {
         let details = item.clone();
         let summary = hero_summary(item);
         let copy = div()
-            .absolute()
-            .left(px(inset))
-            .bottom(px(if compact {
-                16.
-            } else {
-                (height * 0.065).clamp(31., 82.)
-            }))
+            .flex_none()
             .w(px(text_width))
             .flex()
             .flex_col()
@@ -585,8 +577,24 @@ impl Library {
                     }),
                 ))
                 .child(hero_scrim())
-                .child(toolbar)
-                .child(copy)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .pt(px(NAV_CLEARANCE))
+                        .pl(px(inset))
+                        .pr(px(20.))
+                        .pb(px(if compact {
+                            16.
+                        } else {
+                            (height * 0.065).clamp(31., 82.)
+                        }))
+                        .flex()
+                        .flex_col()
+                        .child(toolbar)
+                        .child(div().flex_1().min_h(px(12.)))
+                        .child(copy),
+                )
                 .when(self.featured.len() > 1, |d| {
                     d.child(self.marquee_pagination(compact && width < 840., cx))
                 }),

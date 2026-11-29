@@ -491,7 +491,7 @@ impl Library {
                 .when(selected, |d| self.initial_menu_button(d))
                 .on_click(cx.listener(move |s, _, w, cx| {
                     if audio {
-                        s.switch_tracks(choice.clone(), w, cx);
+                        s.select_audio_track(choice.clone(), w, cx);
                     } else {
                         s.select_subtitle(choice.clone(), w, cx);
                     }

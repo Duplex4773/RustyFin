@@ -653,6 +653,18 @@ impl Player {
         }
         Ok(false)
     }
+    pub fn select_mpv_audio(&mut self, index: i32) -> Result<()> {
+        match &self.engine {
+            Engine::Mpv(player) => player.select_audio(index)?,
+            #[cfg(windows)]
+            Engine::Native(_) => {
+                anyhow::bail!("Audio changes on this renderer require reopening the file.")
+            }
+        }
+        self.opening_request.audio_index = Some(index);
+        Ok(())
+    }
+
     pub fn mpv(&self) -> bool {
         matches!(self.engine, Engine::Mpv(_))
     }
@@ -698,9 +710,9 @@ impl Player {
             _ => anyhow::bail!("Shaders require mpv video playback."),
         }
     }
-    pub fn take_shader_error(&mut self) -> Option<String> {
+    pub fn take_playback_warning(&mut self) -> Option<String> {
         match &mut self.engine {
-            Engine::Mpv(p) => p.shader_error.take(),
+            Engine::Mpv(p) => p.track_warning.take().or_else(|| p.shader_error.take()),
             _ => None,
         }
     }

@@ -183,6 +183,20 @@ struct RenderPass<'a> {
     last: u64,
 }
 
+impl RenderPass<'_> {
+    fn contains_shader_stage(&self, name: &str) -> bool {
+        // gpu-next reports the description directly. The OpenGL renderer labels
+        // each hooked plane and can combine several stages in one timed pass.
+        self.desc.split(" + ").any(|stage| {
+            stage == name
+                || stage
+                    .strip_prefix("user shader: ")
+                    .and_then(|text| text.strip_suffix(')')?.rsplit_once(" ("))
+                    .is_some_and(|(description, _plane)| description == name)
+        })
+    }
+}
+
 impl RenderPasses<'_> {
     fn has_enhancement_layer(&self) -> bool {
         self.fresh.iter().chain(&self.redraw).any(|pass| {
@@ -197,7 +211,9 @@ impl RenderPasses<'_> {
             // The 16-feature FSRCNNX shader shares many descriptions with the
             // 8-feature variant. Ignore the previous preset's cached frame.
             if matches!(shader, Shader::Fsrcnnx8 | Shader::Fsrcnnx16)
-                && passes.iter().any(|p| p.desc == "feature map 3")
+                && passes
+                    .iter()
+                    .any(|p| p.contains_shader_stage("feature map 3"))
                     != (*shader == Shader::Fsrcnnx16)
             {
                 continue;
@@ -206,7 +222,7 @@ impl RenderPasses<'_> {
             let mut nanoseconds = 0f64;
             let mut has_timings = true;
             for pass in passes {
-                if names.iter().any(|name| pass.desc == name.as_str()) {
+                if names.iter().any(|name| pass.contains_shader_stage(name)) {
                     count += 1;
                     nanoseconds += pass.last as f64;
                     has_timings &= pass.last > 0;
@@ -274,6 +290,7 @@ pub struct Mpv {
     pub scaling: ScalingQuality,
     scaling_options: Vec<scaling::ScalingOption>,
     pub shader_error: Option<String>,
+    pub track_warning: Option<String>,
     pub shader_status: ShaderStatus,
     shader_pass_names: Vec<String>,
     shader_selected_at: Instant,
@@ -361,6 +378,7 @@ impl Mpv {
                 scaling: settings.scaling,
                 scaling_options: Vec::new(),
                 shader_error: None,
+                track_warning: None,
                 shader_status: ShaderStatus::Off,
                 shader_pass_names: Vec::new(),
                 shader_selected_at: Instant::now(),
@@ -825,13 +843,20 @@ impl Mpv {
             && !ended
             && let Some((audio, sub, external)) = self.selection.take()
         {
-            if let Some(index) = audio {
-                self.select_index("audio", "aid", index)?;
+            if let Some(index) = audio
+                && let Err(error) = self.select_audio(index)
+            {
+                self.track_warning = Some(error.to_string());
             }
             if let Some(url) = external {
-                self.run(&["sub-add", url.as_str(), "select"])?;
+                if self.run(&["sub-add", url.as_str(), "select"]).is_err() {
+                    self.track_warning =
+                        Some("The selected external subtitle could not be loaded.".into());
+                }
             } else if let Some(index) = sub {
-                self.select_index("sub", "sid", index)?;
+                if let Err(error) = self.select_embedded("Subtitle", "sub", "sid", index) {
+                    self.track_warning = Some(error.to_string());
+                }
             } else {
                 self.run(&["set", "sid", "no"])?;
             }
@@ -957,18 +982,58 @@ impl Mpv {
         }
     }
 
-    fn select_index(&self, kind: &str, option: &str, index: i32) -> Result<()> {
+    /// Select embedded audio by the Jellyfin stream index without reopening the original file.
+    pub fn select_audio(&self, index: i32) -> Result<()> {
+        self.select_embedded("Audio", "audio", "aid", index)
+    }
+
+    fn select_embedded(
+        &self,
+        source_kind: &str,
+        kind: &str,
+        option: &str,
+        index: i32,
+    ) -> Result<()> {
+        // Jellyfin can number sidecars ahead of the original file streams. The file and
+        // the server still agree on the order of embedded streams of each type.
+        let mut server_indices: Vec<_> = self
+            .source
+            .source
+            .media_streams
+            .iter()
+            .flatten()
+            .filter(|track| track.kind == source_kind && !track.is_external)
+            .map(|track| track.index)
+            .collect::<Option<Vec<_>>>()
+            .context("The server did not identify every embedded track.")?;
+        server_indices.sort_unstable();
+        let mut native = Vec::new();
         for n in 0..self.number(c"track-list/count") as usize {
             let property =
                 |key| self.string_property(&CString::new(format!("track-list/{n}/{key}")).ok()?);
-            if property("type").as_deref() == Some(kind)
-                && property("ff-index").and_then(|s| s.parse::<i32>().ok()) == Some(index)
-                && let Some(id) = property("id")
+            if property("type").as_deref() != Some(kind)
+                || property("external").as_deref() == Some("yes")
             {
-                return self.run(&["set", option, &id]);
+                continue;
             }
+            let id = property("id").context("mpv did not identify an embedded track.")?;
+            let ff_index = property("ff-index").and_then(|s| s.parse::<u32>().ok());
+            native.push((ff_index, id));
         }
-        bail!("mpv could not find the selected {kind} stream {index}.")
+        // A demuxer without ff-index exposes its tracks in native order.
+        if native.iter().all(|(ff, _)| ff.is_some()) {
+            native.sort_by_key(|(ff, _)| *ff);
+        }
+        ensure!(
+            native.len() == server_indices.len()
+                && !server_indices.windows(2).any(|w| w[0] == w[1]),
+            "Could not match the server’s {kind} tracks to this file."
+        );
+        let position = server_indices
+            .binary_search(&index)
+            .ok()
+            .with_context(|| format!("The selected {kind} track is unavailable."))?;
+        self.run(&["set", option, &native[position].1])
     }
 
     pub fn set_number(&self, name: &str, value: f64) -> Result<()> {
@@ -1064,6 +1129,20 @@ mod tests {
                 milliseconds: None
             })
         );
+    }
+
+    #[test]
+    fn recognizes_opengl_shader_stages_in_combined_passes() {
+        let passes: RenderPasses<'_> = serde_json::from_str(r#"{"fresh":[{"desc":"scale + user shader: feature map 1 (LUMA)","last":200000}],"redraw":[]}"#).unwrap();
+        let names = vec!["feature map 1".into()];
+        assert_eq!(
+            passes.shader_status(&Shader::Fsrcnnx8, &names),
+            Some(ShaderStatus::Running {
+                passes: 1,
+                milliseconds: Some(0.2)
+            })
+        );
+        assert_eq!(passes.shader_status(&Shader::Fsrcnnx16, &names), None);
     }
 
     #[test]

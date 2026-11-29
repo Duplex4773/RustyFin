@@ -90,10 +90,15 @@ const MEDIA: &[u8] = include_bytes!("../assets/episode.mkv");
 fn source(id: &str) -> Value {
     let mut source = json!({"Id":match id {"episode-1"=>"ep-cut-1","episode-2"=>"ep-cut-2",_=>"cut"},"Container":"mkv","RunTimeTicks":1200000000,"SupportsDirectPlay":true,"MediaStreams":[{"Type":"Video","Index":0,"Codec":"h264"},{"Type":"Audio","Index":1,"Codec":"aac"}]});
     if id.starts_with("episode-") {
-        source["MediaStreams"][0] = json!({"Type":"Video","Index":0,"Codec":"h264","Width":128,"Height":72,"RealFrameRate":30,"BitDepth":8,"VideoRange":"SDR","VideoRangeType":"SDR"});
-        source["MediaStreams"].as_array_mut().unwrap().push(json!({
-            "Type":"Subtitle","Index":2,"Codec":"subrip","IsExternal":true,"IsTextSubtitleStream":true,"Language":"eng","DisplayTitle":"English (SRT)"
-        }));
+        // Sidecar-first numbering as returned by Jellyfin 10.11. Inside the MKV the
+        // video, English audio and Spanish audio have file indices 0, 1 and 2.
+        source["DefaultAudioStreamIndex"] = json!(2);
+        source["MediaStreams"] = json!([
+            {"Type":"Subtitle","Index":0,"Codec":"subrip","IsExternal":true,"IsTextSubtitleStream":true,"Language":"eng","DisplayTitle":"English (SRT)"},
+            {"Type":"Video","Index":1,"Codec":"h264","Width":128,"Height":72,"RealFrameRate":30,"BitDepth":8,"VideoRange":"SDR","VideoRangeType":"SDR"},
+            {"Type":"Audio","Index":2,"Codec":"aac","Language":"eng","IsDefault":true,"DisplayTitle":"English AAC"},
+            {"Type":"Audio","Index":3,"Codec":"aac","Language":"spa","DisplayTitle":"Spanish AAC"}
+        ]);
     }
     source
 }
@@ -105,9 +110,17 @@ fn item(prefix: &str, id: &str) -> Value {
         data["Type"] = json!("Episode");
         data["Name"] = json!(format!("Fixture episode {index}"));
         data["SeriesId"] = json!("series");
+        data["ParentId"] = json!("season-1");
+        data["SeasonId"] = json!("season-1");
         data["SeriesName"] = json!("Fixture series");
         data["ParentIndexNumber"] = json!(1);
         data["IndexNumber"] = json!(index);
+    } else if id == "season-1" {
+        data["Type"] = json!("Season");
+        data["Name"] = json!("Season 1");
+        data["SeriesId"] = json!("series");
+        data["ParentId"] = json!("series");
+        data["IndexNumber"] = json!(1);
     } else if id == "series" {
         data["Type"] = json!("Series");
         data["Name"] = json!("Fixture series");
@@ -214,6 +227,10 @@ fn serve(
             page(vec![item(prefix, "episode-1"), item(prefix, "episode-2")])
         }
         ["Items"] => page(vec![item(prefix, "film"), item(prefix, "series")]),
+        ["Shows", "series", "Seasons"] => page(vec![item(prefix, "season-1")]),
+        ["Shows", "series", "Episodes"] if query("seasonId").is_some_and(|id| id != "season-1") => {
+            page(vec![])
+        }
         ["Shows", "series", "Episodes"] => {
             page(vec![item(prefix, "episode-1"), item(prefix, "episode-2")])
         }
@@ -221,14 +238,14 @@ fn serve(
         ["Items", "Latest"] => json!([item(prefix, "film")]),
         [
             "Items",
-            id @ ("film" | "series" | "episode-1" | "episode-2"),
+            id @ ("film" | "series" | "season-1" | "episode-1" | "episode-2"),
         ] => item(prefix, id),
         [
             "Videos",
             "episode-1" | "episode-2",
             _,
             "Subtitles",
-            "2",
+            "0",
             "0",
             "Stream.srt",
         ] => {

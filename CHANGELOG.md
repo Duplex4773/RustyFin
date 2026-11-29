@@ -2,6 +2,13 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.7 - 2026-11-29
+
+- Switching embedded audio in mpv keeps the current playback session, position and pause state. Jellyfin tracks match the original file even when an external subtitle comes first. An unmatched track leaves playback running and shows a warning.
+- Discover reserves space between its heading and the featured title on compact windows.
+- Cargo builds place bundled shaders and their notices beside the executable across both build-directory layouts. The performance overlay also recognizes shader timings labeled by mpv’s OpenGL renderer.
+- The shared Jellyfin fixture now serves a season and its two episodes, each with English and Spanish audio and a sidecar subtitle.
+
 ## 0.1.6 - 2026-11-29
 
 - Bottom-aligned mpv subtitles move above the desktop playback dock and return when it fades.
