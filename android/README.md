@@ -1,0 +1,62 @@
+# RustyFin for Android
+
+The phone app uses Kotlin and Compose Material 3 with the shared Rust client and libmpv. An additional Jellyfin account can be added from the library menu and browsed independently of the active account. Playback and saved downloads follow the owning account.
+
+Android runs one libmpv instance at a time. A replacement Surface opens the same original file at the last position with the selected tracks and pause state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
+
+Downloads can be queued, paused, resumed, and played from the Downloads screen. Android schedules transfers and offline progress reconciliation while the app is in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.
+
+## Build and install on Windows
+
+Install JDK 21, Android SDK Platform 36 with platform tools, and NDK r27c. Install the Rust targets with `rustup target add aarch64-linux-android x86_64-linux-android`. Set `JAVA_HOME` and, if needed, `ANDROID_HOME`. Set `ANDROID_NDK_HOME` to your NDK r27c directory for the commands below. From the Android worktree root:
+
+```powershell
+.\android\Build-Android.ps1 -Ndk $env:ANDROID_NDK_HOME
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+The build defaults to arm64-v8a and x86_64. For a single device architecture, use `-Abi arm64-v8a` or `-Abi x86_64`. The script verifies the upstream mpv-android release archive, extracts its native player libraries, cross-compiles the bridge, generates the UniFFI Kotlin sources, and assembles the debug APK. Build outputs and generated sources are under `android/app/build`.
+
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `adc964c97cdffd9f490f69cb711919004d50afff`. [Published shared revision](https://github.com/Duplex4773/RustyFin/commit/adc964c97cdffd9f490f69cb711919004d50afff) · [Cross-platform workflow](../CONTRIBUTING.md)
+
+When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
+
+Native player source, build scripts, and library notices are available upstream. [mpv-android 2026-09-17](https://github.com/mpv-android/mpv-android/tree/2026-09-17) · [Library notices](https://github.com/mpv-android/mpv-android/blob/2026-09-17/docs/licenses.html)
+
+## Release JNA input
+
+The verified release build expects `jna-5.17.0-rustyfin-release.aar` in the `RustyFinAndroidTools` cache under `LOCALAPPDATA`. It retains the Maven Central AAR contents except for `jni/x86_64/libjnidispatch.so`, which was rebuilt from the JNA 5.17.0 tag with NDK r27c, API 26, 16 KiB ELF alignment, and a neutral library name. The build checks the prepared AAR's SHA-256 before packaging. The release handoff records the native rebuild and repack procedure. [JNA 5.17.0 source](https://github.com/java-native-access/jna/tree/695ae749e7bfd92f88324147c5d96b7129efec3e)
+
+## Exercise the phone flow
+
+Use a disposable emulator or test phone with ADB enabled. The test takes Python with Pillow and an FFmpeg executable. It generates short original files locally and serves them from an in-process Jellyfin fixture through `adb reverse`.
+
+```powershell
+python android/verification/phone_flow.py --apk android/app/build/outputs/apk/debug/app-debug.apk --output android/app/build/verification/password
+python android/verification/phone_flow.py --apk android/app/build/outputs/apk/debug/app-debug.apk --output android/app/build/verification/quick --method quick --reset-fixture-app
+```
+
+Use `--adb`, `--serial`, or `--ffmpeg` when those tools or the target need explicit selection. `--reset-fixture-app` clears only the RustyFin app's data on the selected test device. The fixture records original-file requests and report payloads. Screenshots check the selected edition's decoded video, including after the surface is recreated.
+
+## Exercise shared playback and downloads
+
+Install the debug APK on a test device. From a checkout of the pinned shared revision, run `cargo run --locked -p rustyfin-jellyfin-fixture -- 48097`. Run the Android probe from the Android worktree and pass the pinned fixture's episode asset. The probe sets up `adb reverse tcp:48096 tcp:48096`, asserts account-scoped report order, checks decoded frames after Surface recreation, and verifies a resumed download and offline reconciliation.
+
+```powershell
+python -B android/verification/shared_playback.py --adb adb --serial emulator-5554 --media '<pinned-checkout>/crates/jellyfin-fixture/assets/episode.mkv' --images android/app/build/verification/shared-playback
+```
+
+## Native HDR10+ prototype
+
+Build the separate `org.rustyfin.app.hdr` debug app. On a title's Details page, turn on **Native MediaCodec** before playing. Video goes from libmpv's `mediacodec_embed` output to the video SurfaceView. A transparent SurfaceView above it receives libmpv's ASS and PGS rendering. The **Captions** menu switches embedded tracks in the same playback session. The video and subtitle surfaces share the fitted picture bounds. The player header reports the active mpv output and decoder, the transfer function, and the display's advertised HDR10+ capability.
+
+```powershell
+.\android\Build-Android.ps1 -Ndk $env:ANDROID_NDK_HOME -Abi arm64-v8a -NativeHdrPrototype
+python -B android/verification/hdr10plus_probe.py --serial <phone-serial> --apk android/app/build/outputs/prototype/rustyfin-native-hdr-debug.apk --output android/app/build/verification/native-hdr-pixel --require-hdr-evidence
+```
+
+The probe needs an FFmpeg build with x265 HDR10+ encoding enabled. It generates a PQ/BT.2020 10-bit HEVC clip with changing ST 2094-40 payloads, a styled ASS vector cue and a Blu-ray PGS bitmap. It streams the original clip through the local Jellyfin fixture and captures captions off, ASS, PGS and captions off again, all within one Jellyfin playback session. Pass `--reset-prototype` when rerunning on a phone that already has fixture data in the prototype app.
+
+On the Pixel 9 Pro XL, `--require-hdr-evidence` checks for a device-composed P010 BT.2020/ST 2084 layer and an active display HDR/SDR ratio in each state. It also checks for a new MediaCodec record with `hdr10-plus-info=1`. The test passed all four states on Android API 37, arm64-v8a, with one Jellyfin start and one stop. The decoder also logged its separate `hdr-format` classification as `0`. These diagnostics establish HDR10+ metadata at decoder output and continued HDR presentation through subtitle changes. The panel's application of individual dynamic curves remains unverified. [Android MediaCodec HDR metrics](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android15-release/media/libstagefright/MediaCodec.cpp)
+
+The prototype uses the FongMi native profile from [mpvRx v3.2.0](https://github.com/Riteshp2001/mpvRx/releases/tag/v3.2.0). The build script verifies the release archive SHA-256 and extracts its three native dependencies. The release pins version 1.1.8.9 of [mpvlib Android](https://github.com/Riteshp2001/mpvlibAndroid). The separate [FongMi subtitle surface implementation](https://github.com/FongMi/mpv/commit/62648ab) underlies this output path.

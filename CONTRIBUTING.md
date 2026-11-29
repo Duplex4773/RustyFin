@@ -41,9 +41,11 @@ From the repository root, Main / Windows runs the locked suites and builds the W
 ```sh
 cargo test --locked --manifest-path crates/core/Cargo.toml
 cargo test --locked --manifest-path crates/recommendations/Cargo.toml
-cargo test --locked
+cargo test --locked --workspace
 cargo build --locked --release --bin rustyfin
 ```
+
+When validating from a second worktree on Windows, set a worktree-specific `--target-dir` for the test commands. This avoids reusing a fixture compiled from a different revision in another checkout.
 
 The core suite includes the [external playback fixture](crates/core/tests/client_handoff.rs). When dependencies, TLS or platform-specific code change, inspect the dependency tree and cross-build the core for both consumer targets. Record the target and toolchain used.
 
@@ -65,6 +67,8 @@ From the Linux worktree, merge the chosen desktop commit as described in [Sharin
 If adoption fails on either platform, keep the last working revision for that platform and send Main / Windows the failing fixture or reproduction.
 
 ## GitHub publishing
+
+Queue tested source and package handoffs as separate turns using `codex queue --thread <chat-UUID> --message <text>`. If queuing is unavailable, save the handoff locally and report its path.
 
 Hand off from the implementation worktree to the **GitHub publishing chat** when the source or package is ready. Source pushes and package releases can happen independently. Each platform sets its own version and release schedule. Published packages appear on [GitHub Releases](https://github.com/Duplex4773/RustyFin/releases).
 

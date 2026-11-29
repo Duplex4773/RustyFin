@@ -1,12 +1,37 @@
 use super::*;
 use std::collections::VecDeque;
 
+/// Distinguishes a saved preference from a new track selection.
+#[derive(Default)]
+pub enum PlaybackSelection {
+    #[default]
+    Profile,
+    Saved(MediaChoice),
+    Explicit(MediaChoice),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackWarning {
+    SavedSubtitleUnavailable,
+}
+
+impl PlaybackWarning {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::SavedSubtitleUnavailable => {
+                "Saved subtitle unavailable. Choose a track in Subtitles."
+            }
+        }
+    }
+}
+
 pub struct PreparedMedia {
     pub choice: MediaChoice,
     pub item: Item,
     pub request: OriginalPlayback,
     pub segments: Vec<Segment>,
     pub lyrics: Vec<Lyric>,
+    pub warning: Option<PlaybackWarning>,
 }
 
 impl Server {
@@ -18,15 +43,31 @@ impl Server {
         position: Option<f64>,
         selected: Option<MediaChoice>,
     ) -> Result<PreparedMedia> {
+        self.prepare_original_with_selection(
+            item,
+            position,
+            selected.map_or(PlaybackSelection::Profile, PlaybackSelection::Explicit),
+        )
+    }
+
+    /// Use `Saved` when the host already loaded a preference. Missing saved subtitles
+    /// fall back to the source default, or Off, with a warning for the host to display.
+    pub fn prepare_original_with_selection(
+        &self,
+        item: Item,
+        position: Option<f64>,
+        selected: PlaybackSelection,
+    ) -> Result<PreparedMedia> {
         if let Some(seconds) = position {
             ensure!(
                 seconds.is_finite() && seconds >= 0.,
                 "Invalid playback position."
             );
         }
-        let choice = match selected {
-            Some(c) => c,
-            None => {
+        let recover_saved_subtitle = !matches!(selected, PlaybackSelection::Explicit(_));
+        let mut choice = match selected {
+            PlaybackSelection::Saved(c) | PlaybackSelection::Explicit(c) => c,
+            PlaybackSelection::Profile => {
                 let mut saved = crate::preferences::load(&crate::preferences::item_path(
                     &self.profile_path()?,
                     &item.id,
@@ -35,7 +76,15 @@ impl Server {
                 saved
             }
         };
-        let mut request = self.playback(&item, &choice)?;
+        let (mut request, warning) =
+            self.playback_with_selection(&item, &choice, recover_saved_subtitle)?;
+        if warning.is_some() {
+            choice.subtitle = if request.subtitle_index.is_some() {
+                None
+            } else {
+                Some(-1)
+            };
+        }
         if let Some(seconds) = position {
             request.resume = seconds;
         }
@@ -63,6 +112,7 @@ impl Server {
             request,
             segments,
             lyrics,
+            warning,
         })
     }
 }

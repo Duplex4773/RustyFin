@@ -7,7 +7,7 @@ mod catalog_preview;
 pub(super) use catalog_preview::{CatalogCover, preview_art};
 mod catalog_poster;
 mod credits;
-pub(super) use credits::{ExtraFeed, credit_ranges};
+pub(super) use credits::credit_ranges;
 mod detail;
 use detail::detail_tool;
 mod discover;
@@ -363,22 +363,13 @@ enum CardLayout {
 }
 
 fn poster_years(item: &Item) -> String {
-    let Some(start) = item.production_year else {
-        return String::new();
-    };
-    if item.kind == "Series" {
-        if item.status.as_deref() == Some("Continuing") {
-            return format!("{start} – Present");
-        }
-        let end = item
-            .end_date
-            .as_deref()
-            .and_then(|date| date.get(..4)?.parse::<u32>().ok());
-        if let Some(end) = end.filter(|year| *year > start) {
-            return format!("{start} – {end}");
-        }
+    use crate::jellyfin::title_summary::{ReleaseYears, TitleSummary};
+    match TitleSummary::from(item).years {
+        Some(ReleaseYears::Year(year)) => year.to_string(),
+        Some(ReleaseYears::Continuing { start }) => format!("{start} – Present"),
+        Some(ReleaseYears::Ended { start, end }) => format!("{start} – {end}"),
+        None => String::new(),
     }
-    start.to_string()
 }
 
 fn score_badge(name: &'static str) -> Stateful<Div> {
@@ -396,20 +387,8 @@ fn score_badge(name: &'static str) -> Stateful<Div> {
         .tooltip(move |w, cx| Tooltip::new(name).build(w, cx))
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct PosterRatings {
-    critic: Option<f64>,
-    community: Option<f64>,
-}
-impl From<&Item> for PosterRatings {
-    fn from(item: &Item) -> Self {
-        // Jellyfin does not identify a provider for its community rating.
-        Self {
-            critic: item.critic_rating.filter(|r| (0.0..=100.0).contains(r)),
-            community: item.community_rating.filter(|&r| r > 0. && r <= 10.),
-        }
-    }
-}
+use crate::jellyfin::title_summary::TitleRatings as PosterRatings;
+
 fn score_badges(ratings: PosterRatings, imdb: Option<f64>) -> impl Iterator<Item = Stateful<Div>> {
     let PosterRatings { critic, community } = ratings;
     let critic = critic.map(|score| {

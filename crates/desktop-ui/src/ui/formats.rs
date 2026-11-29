@@ -1,67 +1,30 @@
 use super::*;
-use crate::jellyfin::formats::Formats;
-use std::collections::HashMap;
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Key(Vec<(Option<String>, String, Option<String>)>);
-
-impl Key {
-    fn for_item(item: &Item) -> Self {
-        Self(
-            std::iter::once(item)
-                .chain(&item.copies)
-                .map(|i| {
-                    (
-                        i.origin.clone(),
-                        i.id.clone(),
-                        i.date_last_media_added.clone(),
-                    )
-                })
-                .collect(),
-        )
-    }
-}
+use crate::jellyfin::formats::{FormatCatalog, Formats};
 
 #[derive(Default)]
 pub(super) struct CardFormats {
-    // None is an in-flight request. Failed and empty results retry on refresh.
-    entries: HashMap<Key, Option<Formats>>,
-    pending: usize,
-    generation: u64,
+    cache: FormatCatalog,
     pub(super) expanded: Option<(ElementId, String)>,
-}
-
-fn needs_summary(item: &Item) -> bool {
-    item.showcase_source.is_none()
-        && (item.format_group()
-            || !item.copies.is_empty()
-            || item.media_sources.as_ref().is_some_and(|v| v.len() > 1))
 }
 
 impl CardFormats {
     pub fn loading(&self) -> bool {
-        self.pending > 0
+        self.cache.loading()
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        self.cache.clear();
         self.expanded = None;
-        self.pending = 0;
-        self.generation += 1;
     }
 
     pub fn for_item(&self, item: &Item) -> Option<Formats> {
-        if needs_summary(item) {
-            self.entries.get(&Key::for_item(item))?.clone()
-        } else {
-            Some(item.file_formats(item.showcase_source.as_deref()))
-        }
+        self.cache.for_item(item)
     }
 }
 
 impl Library {
     pub(super) fn load_card_formats(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.formats.pending >= 2 || self.server.is_none() {
+        if !self.formats.cache.has_capacity() || self.server.is_none() {
             return;
         }
         let items: Box<dyn Iterator<Item = &Item> + '_> = match &self.state.screen {
@@ -100,39 +63,29 @@ impl Library {
             _ => return,
         };
         let mut requests = Vec::new();
-        for item in items.filter(|i| needs_summary(i)) {
-            let key = Key::for_item(item);
-            if self.formats.entries.contains_key(&key) {
+        for item in items {
+            let Some(request) = self.formats.cache.begin(item) else {
                 continue;
-            }
+            };
             let mut copies = Vec::new();
             for copy in std::iter::once(item).chain(&item.copies) {
                 if let Some(server) = self.source_server(copy.origin.as_deref()) {
                     copies.push((server, copy.clone()));
                 }
             }
-            self.formats.entries.insert(key.clone(), None);
-            requests.push((key, copies));
-            self.formats.pending += 1;
-            if self.formats.pending == 2 {
+            requests.push((request, copies));
+            if !self.formats.cache.has_capacity() {
                 break;
             }
         }
-        let generation = self.formats.generation;
-        for (key, copies) in requests {
-            let work = cx.background_executor().spawn(async move {
-                let mut summary = Formats::default();
-                for (server, item) in copies {
-                    summary.merge(server.card_formats(&item)?);
-                }
-                anyhow::Ok(summary)
-            });
+        for (request, copies) in requests {
+            let work = cx
+                .background_executor()
+                .spawn(async move { Formats::for_copies(copies) });
             cx.spawn_in(w, async move |view, cx| {
-                let summary = work.await.unwrap_or_default();
+                let summary = work.await;
                 let _ = view.update(cx, |s, cx| {
-                    if s.formats.generation == generation {
-                        s.formats.pending -= 1;
-                        s.formats.entries.insert(key, Some(summary));
+                    if s.formats.cache.complete(request, summary) {
                         cx.notify();
                     }
                 });

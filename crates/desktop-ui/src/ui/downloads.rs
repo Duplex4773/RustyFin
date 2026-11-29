@@ -41,7 +41,7 @@ impl Library {
                     self.downloads.notice = format!("Could not read the download library. {e}")
                 }
             }
-            match preferences::load(&path.join("sync-rules.json")) {
+            match downloads::load_rules(&path) {
                 Ok(rules) => self.downloads.rules = rules,
                 Err(e) => self.downloads.notice = e.to_string(),
             }
@@ -179,24 +179,27 @@ impl Library {
         else {
             return;
         };
-        if self.downloads.sync.is_none() && self.downloads.coordinator.begin_sync(Instant::now()) {
-            let pending = downloads::pending(&self.downloads.records, path);
-            if !pending.is_empty() {
-                let client = server.clone();
-                let work = cx
-                    .background_executor()
-                    .spawn(async move { client.sync_downloads(&pending) });
-                self.downloads.sync = Some(cx.spawn_in(w, async move |view, cx| {
-                    let synced = work.await;
-                    let _ = view.update(cx, |s, cx| {
-                        s.downloads.sync = None;
-                        if synced.is_err() {
-                            s.downloads.notice = "Watch progress is saved locally. Sync will retry when Jellyfin is available.".into();
-                        }
-                        cx.notify();
-                    });
-                }));
-            }
+        let pending = self.downloads.coordinator.progress_to_sync(
+            self.downloads.sync.is_some(),
+            Instant::now(),
+            &self.downloads.records,
+            path,
+        );
+        if !pending.is_empty() {
+            let client = server.clone();
+            let work = cx
+                .background_executor()
+                .spawn(async move { client.sync_downloads(&pending) });
+            self.downloads.sync = Some(cx.spawn_in(w, async move |view, cx| {
+                let synced = work.await;
+                let _ = view.update(cx, |s, cx| {
+                    s.downloads.sync = None;
+                    if synced.is_err() {
+                        s.downloads.notice = "Watch progress is saved locally. Sync will retry when Jellyfin is available.".into();
+                    }
+                    cx.notify();
+                });
+            }));
         }
         if self.downloads.active.is_some() {
             if matches!(self.state.screen, Screen::Downloads) {

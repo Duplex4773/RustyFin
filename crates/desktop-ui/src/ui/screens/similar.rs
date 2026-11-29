@@ -2,26 +2,10 @@ use super::*;
 use std::ops::Range;
 
 impl ViewState {
-    fn similar_id(&self) -> Option<&str> {
-        let Screen::Detail(item, _) = &self.screen else {
-            return None;
-        };
-        match item.kind.as_str() {
-            "Movie" | "Series" => Some(&item.id),
-            "Episode" => item.series_id.as_deref(),
-            _ => None,
-        }
-    }
-
     pub(in crate::ui) fn similar_cards(&self, w: &Window) -> (CatalogGrid, Range<usize>, &[Item]) {
         let width = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;
         let layout = CatalogGrid::fit(width, w.scale_factor(), 192., 11);
-        let items = self
-            .similar
-            .as_ref()
-            .and_then(|v| v.as_ref().ok())
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let items = self.optional_details.related_items();
         let start = self
             .similar_start
             .min(items.len().saturating_sub(layout.columns));
@@ -32,16 +16,20 @@ impl ViewState {
 
 impl Library {
     pub(super) fn load_similar(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if self.state.similar.is_some() || self.similar_job.is_some() {
+        if self.state.optional_details.related.is_some() || self.similar_job.is_some() {
             return;
         }
-        let (Some(id), Some(server)) = (self.state.similar_id(), self.detail_server()) else {
+        let (Screen::Detail(item, _), Some(server)) = (&self.state.screen, self.detail_server())
+        else {
             return;
         };
-        let id = id.to_owned();
+        if item.related_id().is_none() {
+            return;
+        }
+        let item = *item.clone();
         let worker = cx
             .background_executor()
-            .spawn(async move { server.similar_titles(&id) });
+            .spawn(async move { server.related_to(&item) });
         // Navigation drops this task. Each history entry retains its results and shelf position.
         self.similar_job = Some(cx.spawn_in(w, async move |view, cx| {
             let result = worker.await;
@@ -50,7 +38,7 @@ impl Library {
                 s.state.similar_focus = (0..result.as_ref().map_or(0, Vec::len))
                     .map(|_| cx.focus_handle())
                     .collect();
-                s.state.similar = Some(result.map_err(|e| e.to_string()));
+                s.state.optional_details.related = Some(result.map_err(|e| e.to_string()));
                 cx.notify();
             });
         }));
@@ -68,7 +56,7 @@ impl Library {
     }
 
     pub(super) fn similar_section(&self, w: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let result = self.state.similar.as_ref()?;
+        let result = self.state.optional_details.related.as_ref()?;
         let mut section = div()
             .px(px(CONTENT_GUTTER))
             .py_3()
@@ -91,7 +79,7 @@ impl Library {
                         .child(
                             pill("retry-similar", "Retry", Some(REFRESH), false).on_click(
                                 cx.listener(|s, _, _, cx| {
-                                    s.state.similar = None;
+                                    s.state.optional_details.related = None;
                                     cx.notify();
                                 }),
                             ),

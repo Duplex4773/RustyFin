@@ -64,11 +64,12 @@ impl Library {
             .zip(item)
             .and_then(|(player, item)| {
                 let at = f64::from(self.seek_preview_fraction(player, w)?) * player.status.duration;
-                item.trickplay_frame(
+                item.seek_preview(
                     &self.controls.source,
                     at,
                     (super::screens::PREVIEW_WIDTH * w.scale_factor()).ceil() as u32,
                 )
+                .tile
             });
         let cache = &mut self.artwork.trickplay;
         if cache.displayed.as_ref().map(|(f, _)| *f) == frame {

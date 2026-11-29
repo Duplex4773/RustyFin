@@ -3,9 +3,9 @@ use rustyfin_core::{
     downloads::{self, Coordinator},
     jellyfin::{ClientConfig, Server, offline::Transfer},
     preferences::StorageRoots,
-    session::{EndAction, SessionReports, SessionRules},
+    session::{EndAction, ReportQueue, SessionReports, SessionRules},
 };
-use rustyfin_jellyfin_fixture::Fixture;
+use rustyfin_jellyfin_fixture::{Fixture, playback as fixture_media};
 use std::{
     path::Path,
     sync::atomic::AtomicBool,
@@ -30,13 +30,107 @@ fn login(fixture: &Fixture, root: &Path, account: &str) -> Result<Server> {
 }
 
 #[test]
+fn artwork_cache_reuses_desktop_entries_and_separates_accounts() -> Result<()> {
+    use rustyfin_core::{artwork_cache::ArtworkCache, jellyfin::ArtKind};
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let east = login(&fixture, root.path(), "east")?;
+    let west = login(&fixture, root.path(), "west")?;
+    let east_art = east.item("film")?.art(ArtKind::Poster).unwrap();
+    let west_art = west.item("film")?.art(ArtKind::Poster).unwrap();
+    let cache = ArtworkCache::new(root.path(), 1024 * 1024);
+    let key = east_art.cache_key(&east.identity().unwrap().key()).unwrap();
+    let legacy = root.path().join(&key[..1]).join(format!("{key}.art"));
+    std::fs::create_dir_all(legacy.parent().unwrap())?;
+    let image = east.artwork(&east_art)?;
+    std::fs::write(legacy, &image)?;
+    let calls = fixture.calls().len();
+    assert_eq!(cache.entry(&east, &east_art).unwrap().read(), Some(image));
+    assert!(cache.entry(&west, &west_art).unwrap().read().is_none());
+    assert_eq!(fixture.calls().len(), calls);
+    Ok(())
+}
+
+#[test]
+fn episode_group_resolves_the_current_season_without_losing_the_account() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let server = login(&fixture, root.path(), "west")?;
+    let mut episode = server.item("episode-2")?;
+    episode.season_id = None;
+    let group = server.episode_group(&episode, vec![], 0)?;
+    assert_eq!(
+        group.seasons[group.selected].id.as_deref(),
+        Some("season-1")
+    );
+    assert!(group.episodes.iter().all(|e| e.origin == episode.origin));
+    assert_eq!(
+        group
+            .episodes
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["episode-1", "episode-2"]
+    );
+    assert!(server.episode_group(&episode, group.seasons, 1).is_err());
+    Ok(())
+}
+
+#[test]
+fn stale_subtitle_preferences_recover_but_explicit_selections_stay_strict() -> Result<()> {
+    use rustyfin_core::{
+        jellyfin::{MediaChoice, PlaybackSelection, PlaybackWarning},
+        preferences::{item_path, save},
+    };
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let server = login(&fixture, root.path(), "west")?;
+    let episode = server.item("episode-1")?;
+    let stale = MediaChoice {
+        source: Some("ep-cut-1".into()),
+        audio: Some(3),
+        subtitle: Some(2), // Subtitle was renumbered to index 0 by Jellyfin.
+    };
+    let path = item_path(&server.profile_path()?, &episode.id);
+    save(&path, &stale)?;
+    let recovered = server.prepare_original(episode.clone(), Some(41.7), None)?;
+    assert_eq!(
+        recovered.warning,
+        Some(PlaybackWarning::SavedSubtitleUnavailable)
+    );
+    assert_eq!(recovered.choice.subtitle, Some(-1));
+    assert_eq!(recovered.request.subtitle_index, None);
+    assert_eq!(recovered.request.source.id, "ep-cut-1");
+    assert_eq!(recovered.request.audio_index, Some(3));
+    assert_eq!(recovered.request.resume, 41.7);
+    assert!(recovered.request.source.subtitle_track(0).is_some());
+    assert!(
+        server
+            .prepare_original(episode.clone(), None, Some(stale.clone()))
+            .is_err()
+    );
+
+    server.save_series_tracks(&episode, &recovered.request.source, None, Some(0))?;
+    let recovered =
+        server.prepare_original_with_selection(episode, None, PlaybackSelection::Saved(stale))?;
+    assert_eq!(
+        recovered.warning,
+        Some(PlaybackWarning::SavedSubtitleUnavailable)
+    );
+    assert_eq!(recovered.choice.subtitle, None);
+    assert_eq!(recovered.request.subtitle_index, Some(0));
+    assert!(recovered.request.external_subtitle.is_some());
+    Ok(())
+}
+
+#[test]
 fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> {
     let fixture = Fixture::start()?;
     let root = tempfile::tempdir()?;
     let active = login(&fixture, root.path(), "east")?;
     let other = login(&fixture, root.path(), "west")?;
-    let collision = active.item("episode-1")?;
-    let selected = other.item("episode-1")?;
+    let collision = active.item(fixture_media::EPISODE)?;
+    let selected = other.item(fixture_media::EPISODE)?;
     assert_eq!(collision.id, selected.id);
     assert_ne!(collision.origin, selected.origin);
     let owner = active
@@ -50,16 +144,20 @@ fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> 
     let mut reports = SessionReports::new(media.request.reporter);
     let now = Instant::now();
     assert!(reports.observe(false, 0., false, now).is_none());
-    reports.observe(true, 42., false, now).unwrap().deliver()?;
+    let queue = ReportQueue::new(|| {});
+    assert!(queue.submit(reports.observe(true, 42., false, now).unwrap()));
     assert!(
         reports
             .observe(true, 43., false, now + Duration::from_secs(1))
             .is_none()
     );
-    reports
-        .observe(true, 101., false, now + Duration::from_secs(60))
-        .unwrap()
-        .deliver()?;
+    assert!(
+        queue.submit(
+            reports
+                .observe(true, 101., false, now + Duration::from_secs(60))
+                .unwrap()
+        )
+    );
     let mut rules = SessionRules::default();
     assert!(rules.offer_next_during_credits(true, false, 101., 120., &media.segments));
     assert_eq!(rules.auto_skip_target(&media.segments, 101., true), None);
@@ -70,20 +168,24 @@ fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> 
     for _ in 0..2 {
         if let Some(action) = rules.on_end(true, false, false) {
             assert_eq!(action, EndAction::Advance);
-            reports.finish(120., false).unwrap().deliver()?;
+            assert!(queue.submit(reports.finish(120., false).unwrap()));
             let next = owner.next_episode(&media.item)?.unwrap();
-            assert_eq!(next.id, "episode-2");
+            assert_eq!(next.id, fixture_media::NEXT_EPISODE);
             let next = owner.prepare_original(next, None, None)?;
-            SessionReports::new(next.request.reporter)
-                .observe(true, 0., false, now)
-                .unwrap()
-                .deliver()?;
+            assert!(
+                queue.submit(
+                    SessionReports::new(next.request.reporter)
+                        .observe(true, 0., false, now)
+                        .unwrap()
+                )
+            );
             advances += 1;
         }
     }
     assert_eq!(advances, 1);
     assert!(reports.finish(120., false).is_none());
     assert!(reports.observe(true, 120., false, now).is_none());
+    assert!(queue.finish());
     let events = fixture.reports();
     assert_eq!(
         events
@@ -163,6 +265,17 @@ fn series_downloads_use_the_profile_rule_and_checkpoint_schedule() -> Result<()>
         && c.route == "Items/ep-cut-2/Download"
         && c.byte_range == "bytes=128-"));
     assert_eq!(downloads::offline_group(&all, d, &profile).len(), 2);
+    let mut with_duplicate = all.clone();
+    with_duplicate.push(d.clone());
+    let group = rustyfin_core::jellyfin::episodes::downloaded_episode_group(
+        &profile,
+        &with_duplicate,
+        &d.item,
+        None,
+    );
+    assert_eq!(group.seasons[group.selected].number, Some(1));
+    assert_eq!(group.episodes.len(), 2);
+    assert_eq!(group.episodes[0].id, "episode-1");
     let mut coordinator = Coordinator::default();
     let now = Instant::now();
     assert!(coordinator.begin_rules(now));

@@ -1,3 +1,4 @@
+use crate::jellyfin::{AccountProfile, Item, Server};
 use anyhow::{Context, Result, ensure};
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -49,6 +50,21 @@ impl Entry {
             .or(self.name.as_deref())
             .unwrap_or("Untitled")
     }
+    pub fn library_matches(&self, servers: &[Server]) -> Vec<Item> {
+        let mut matches = Vec::new();
+        for server in servers {
+            if let Ok(mut rows) =
+                server.match_tmdb(self.name(), self.id, self.media_type == "movie")
+            {
+                for item in &mut rows {
+                    item.origin = server.identity().map(AccountProfile::key);
+                }
+                matches.extend(rows);
+            }
+        }
+        matches
+    }
+
     pub fn status(&self, uhd: bool) -> u8 {
         self.media_info
             .as_ref()

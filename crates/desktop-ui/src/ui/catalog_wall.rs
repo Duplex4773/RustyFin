@@ -1,20 +1,16 @@
 use super::*;
-use crate::jellyfin::{LIBRARY_PAGE_SIZE, catalog_initial};
+use crate::jellyfin::{LIBRARY_PAGE_SIZE, catalog_initial, catalog_pages::CatalogPages};
+use std::ops::Range;
 use std::{cell::Cell, rc::Rc};
-use std::{collections::BTreeMap, ops::Range};
 
 pub(super) struct CatalogWall {
-    items: BTreeMap<usize, Item>,
-    pub total: Option<usize>,
+    pub pages: CatalogPages,
     pub scroll: UniformListScrollHandle,
     pub rail_scroll: ScrollHandle,
     pub visible: Range<usize>,
     pub needs_prefetch: bool,
     pub columns: usize,
     pub card_width: f32,
-    pub letters: BTreeMap<char, usize>,
-    whole_result: bool,
-    scanned: usize,
     page_job: Option<Task<()>>,
     index_job: Option<Task<()>>,
     pub page_error: Option<String>,
@@ -26,17 +22,13 @@ pub(super) struct CatalogWall {
 impl Default for CatalogWall {
     fn default() -> Self {
         Self {
-            items: BTreeMap::new(),
-            total: None,
+            pages: Default::default(),
             scroll: UniformListScrollHandle::new(),
             rail_scroll: ScrollHandle::new(),
             visible: 0..0,
             needs_prefetch: true,
             columns: 1,
             card_width: 0.,
-            letters: BTreeMap::new(),
-            whole_result: false,
-            scanned: 0,
             page_job: None,
             index_job: None,
             page_error: None,
@@ -69,106 +61,48 @@ impl CatalogWall {
     pub fn invalidate(&mut self) {
         self.suspend();
         self.selected_bounds.set(None);
-        self.items.clear();
-        self.letters.clear();
-        self.scanned = 0;
-
+        self.pages.invalidate();
         self.page_error = None;
         self.index_error = None;
-        if self.whole_result || self.total == Some(0) {
-            self.total = None;
-        }
     }
 
     pub fn item(&self, index: usize) -> Option<&Item> {
-        self.items.get(&index)
+        self.pages.item(index)
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
-        self.items
-            .iter()
-            .find_map(|(&i, item)| (item.id == id).then_some(i))
+        self.pages.index_of(id)
     }
 
     pub fn near_items(&self) -> impl Iterator<Item = &Item> {
-        self.items.range(self.near_range()).map(|(_, item)| item)
-    }
-
-    fn near_range(&self) -> Range<usize> {
-        let total = self.total.unwrap_or(0);
-        self.visible
-            .start
-            .saturating_sub(self.columns * 2)
-            .min(total)..(self.visible.end + self.columns * 2).min(total)
+        self.pages.near_items(&self.visible, self.columns)
     }
 
     fn needed_offset(&self) -> Option<usize> {
-        let Some(total) = self.total else {
-            return Some(0);
-        };
-        if self.items.len() == total {
-            return None;
-        }
-        // Prioritize what is on screen after a jump, then prefetch adjacent rows.
-        let first_missing = self
-            .visible
-            .clone()
-            .chain(self.near_range())
-            .find(|i| *i < total && !self.items.contains_key(i))?;
-        let start = first_missing / LIBRARY_PAGE_SIZE * LIBRARY_PAGE_SIZE;
-        (start..=first_missing).find(|i| !self.items.contains_key(i))
-    }
-
-    fn index_letters(&mut self, letters: impl IntoIterator<Item = char>) {
-        for letter in letters {
-            self.letters.entry(letter).or_insert(self.scanned);
-            self.scanned += 1;
-        }
+        self.pages.needed_offset(&self.visible, self.columns)
     }
 
     fn receive(&mut self, offset: usize, page: Page, alphabetical: bool, selection: usize) {
         self.needs_prefetch = true;
-        let total = page.total_record_count;
-        if self.total.is_some_and(|old| old != total) {
+        if self.pages.total_changed(page.total_record_count) {
             self.invalidate();
         }
-        self.total = Some(total);
-        if page.items.is_empty() && offset < total {
+        if !self.pages.receive(
+            offset,
+            page,
+            alphabetical,
+            selection,
+            &self.visible,
+            self.columns,
+        ) {
             self.page_error =
                 Some("Jellyfin returned an empty page before the end of this library.".into());
-            return;
-        }
-        if alphabetical && offset == self.scanned {
-            self.index_letters(
-                page.items
-                    .iter()
-                    .map(|item| catalog_initial(item.sort_name.as_deref(), &item.name)),
-            );
-        }
-        self.items.extend((offset..total).zip(page.items));
-        if !self.whole_result && self.items.len() > LIBRARY_PAGE_SIZE * 6 {
-            let near = self.near_range();
-            let keep =
-                near.start.saturating_sub(2 * LIBRARY_PAGE_SIZE)..near.end + 2 * LIBRARY_PAGE_SIZE;
-            self.items
-                .retain(|index, _| *index == selection || keep.contains(index));
         }
     }
 
     pub fn update_items(&mut self, q: &CatalogQuery, update: &impl Fn(&mut Item)) {
         self.needs_prefetch = true;
-        let mut changed_membership = false;
-        for item in self.items.values_mut() {
-            let included = |i: &Item| {
-                let data = i.user_data.as_ref();
-                (!q.favorites || data.and_then(|d| d.is_favorite) == Some(true))
-                    && (!q.unwatched || data.and_then(|d| d.played) != Some(true))
-            };
-            let before = included(item);
-            update(item);
-            changed_membership |= before != included(item);
-        }
-        if changed_membership {
+        if self.pages.update_items(q, update) {
             self.invalidate();
         }
     }
@@ -210,7 +144,7 @@ impl Library {
             (q.filters.watch_later && q.library.is_none()).then(|| self.browse_servers());
         let alphabetical = self.state.screen.alphabetical();
         let wall = &mut self.state.wall;
-        wall.whole_result = q.local_filters();
+        wall.pages.whole_result = q.local_filters();
         if wall.page_job.is_none()
             && wall.page_error.is_none()
             && let Some(offset) = wall.needed_offset()
@@ -245,7 +179,7 @@ impl Library {
                             s.state.selection = s
                                 .state
                                 .selection
-                                .min(wall.total.unwrap_or(0).saturating_sub(1));
+                                .min(wall.pages.total.unwrap_or(0).saturating_sub(1));
                         }
                         Err(e) => wall.page_error = Some(format!("Could not load titles. {e:#}")),
                     }
@@ -254,12 +188,12 @@ impl Library {
             }));
         }
         if alphabetical
-            && !wall.whole_result
+            && !wall.pages.whole_result
             && wall.index_job.is_none()
             && wall.index_error.is_none()
-            && wall.scanned < wall.total.unwrap_or(0)
+            && wall.pages.scanned < wall.pages.total.unwrap_or(0)
         {
-            let offset = wall.scanned;
+            let offset = wall.pages.scanned;
             let worker = cx
                 .background_executor()
                 .spawn(async move { server.catalog_letters(&q, offset) });
@@ -268,13 +202,15 @@ impl Library {
                 let _ = view.update(cx, |s, cx| {
                     let wall = &mut s.state.wall;
                     wall.index_job = None;
-                    if wall.scanned == offset {
+                    if wall.pages.scanned == offset {
                         match result {
-                            Ok((_, total)) if Some(total) != wall.total => {
+                            Ok((_, total)) if Some(total) != wall.pages.total => {
                                 wall.invalidate();
-                                wall.total = Some(total);
+                                wall.pages.total = Some(total);
                             }
-                            Ok((letters, _)) if !letters.is_empty() => wall.index_letters(letters),
+                            Ok((letters, _)) if !letters.is_empty() => {
+                                wall.pages.index_letters(letters)
+                            }
                             Ok(_) => {
                                 wall.index_error =
                                     Some("Jellyfin returned an incomplete title index.".into())
@@ -293,7 +229,7 @@ impl Library {
 
     pub(super) fn jump_to_letter(&mut self, letter: char, w: &mut Window, cx: &mut Context<Self>) {
         let wall = &mut self.state.wall;
-        if let Some(&index) = wall.letters.get(&letter) {
+        if let Some(&index) = wall.pages.letters.get(&letter) {
             self.state.selection = index;
             wall.scroll
                 .scroll_to_item_strict(index / wall.columns, ScrollStrategy::Top);
@@ -347,9 +283,14 @@ impl Library {
                 "left" | "escape" | "backspace" => wall.rail_focus = None,
                 "up" | "down" => {
                     let next = if (key == "down") != descending {
-                        wall.letters.keys().copied().find(|c| *c > letter)
+                        wall.pages.letters.keys().copied().find(|c| *c > letter)
                     } else {
-                        wall.letters.keys().rev().copied().find(|c| *c < letter)
+                        wall.pages
+                            .letters
+                            .keys()
+                            .rev()
+                            .copied()
+                            .find(|c| *c < letter)
                     };
                     wall.rail_focus = next.or(Some(letter));
                     if let Some(c) = wall.rail_focus {
@@ -368,7 +309,7 @@ impl Library {
             self.jump_to_letter(c.to_ascii_uppercase(), w, cx);
             return true;
         }
-        let count = wall.total.unwrap_or(0);
+        let count = wall.pages.total.unwrap_or(0);
         if count == 0 {
             return false;
         }
@@ -400,14 +341,14 @@ impl Library {
         self.state.selection = match key {
             "right"
                 if alphabetical
-                    && !wall.letters.is_empty()
+                    && !wall.pages.letters.is_empty()
                     && ((selected + 1).is_multiple_of(columns) || selected + 1 == count) =>
             {
                 wall.rail_focus = wall
                     .item(selected)
                     .map(|i| catalog_initial(i.sort_name.as_deref(), &i.name))
-                    .filter(|l| wall.letters.contains_key(l))
-                    .or_else(|| wall.letters.keys().next().copied());
+                    .filter(|l| wall.pages.letters.contains_key(l))
+                    .or_else(|| wall.pages.letters.keys().next().copied());
                 if let Some(c) = wall.rail_focus {
                     wall.reveal_letter(c, descending);
                 }
@@ -500,20 +441,20 @@ mod tests {
         assert_eq!(wall.near_items().count(), 0);
         wall.visible = 0..2;
         assert_eq!(wall.needed_offset(), Some(0));
-        assert!(wall.letters.is_empty());
+        assert!(wall.pages.letters.is_empty());
     }
 
     #[test]
     fn letters_use_server_order_sort_titles_and_the_first_matching_position() {
         let mut wall = CatalogWall::default();
-        wall.index_letters(['Z', 'Z', 'T']);
-        wall.index_letters([
+        wall.pages.index_letters(['Z', 'Z', 'T']);
+        wall.pages.index_letters([
             catalog_initial(Some(" John Wick "), "The John Wick Collection"),
             catalog_initial(None, "John Wick"),
             catalog_initial(Some(""), "1917"),
         ]);
-        assert_eq!(wall.letters[&'Z'], 0);
-        assert_eq!(wall.letters[&'J'], 3);
-        assert_eq!(wall.letters[&'#'], 5);
+        assert_eq!(wall.pages.letters[&'Z'], 0);
+        assert_eq!(wall.pages.letters[&'J'], 3);
+        assert_eq!(wall.pages.letters[&'#'], 5);
     }
 }

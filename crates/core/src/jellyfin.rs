@@ -6,28 +6,41 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use url::Url;
 
+pub mod account;
+pub mod carousel;
 mod catalog;
+pub mod catalog_pages;
+pub mod detail;
 mod discover_shelves;
 pub mod discovery;
 pub mod edit;
+pub mod episodes;
+pub mod failure;
 pub mod featured;
 pub mod federation;
+pub mod feedback;
+pub mod file_info;
 pub mod formats;
+pub mod hdr;
+pub mod home_state;
+pub mod identity;
 pub mod lineup;
 pub mod live;
 mod media;
 pub mod offline;
-mod playlists;
+pub mod playlists;
 mod preparation;
-pub use preparation::{PreparedMedia, next_title};
+pub use preparation::{PlaybackSelection, PlaybackWarning, PreparedMedia, next_title};
 pub mod recommendations;
+pub mod search;
 mod series_tracks;
+pub mod title_summary;
 pub mod trickplay;
 pub use catalog::catalog_initial;
 pub use catalog::{
     Art, ArtKind, BrowseFilters, CatalogQuery, LIBRARY_PAGE_SIZE, PAGE_SIZE, Shelf, ShelfKind,
 };
-pub use media::{Chapter, ExtraKind, Lyric, MediaChoice, Segment};
+pub use media::{Chapter, ExtraKind, Lyric, MediaChoice, Segment, SelectableTrack, SubtitleChoice};
 
 /// Identity and durable per-installation storage supplied by the host.
 #[derive(Clone)]
@@ -121,7 +134,7 @@ pub struct Pairing {
     pub secret: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Page {
     pub items: Vec<Item>,
@@ -534,14 +547,12 @@ impl Server {
             .send()
             .map_err(|e| e.without_url())
             .context("Could not reach Jellyfin to sign in.")?;
-        ensure!(
-            !response.status().is_redirection(),
-            "Sign-in was redirected. Enter the final Jellyfin server address."
-        );
-        ensure!(
-            !matches!(response.status().as_u16(), 401 | 403),
-            "Jellyfin declined sign-in. Check your username and password or contact your server administrator."
-        );
+        if response.status().is_redirection() {
+            return Err(failure::AccountFailure::Redirected.into());
+        }
+        if matches!(response.status().as_u16(), 401 | 403) {
+            return Err(failure::AccountFailure::SignInDeclined.into());
+        }
         self.authenticated_account(response)
     }
 
@@ -590,15 +601,26 @@ impl Server {
     }
 
     pub(crate) fn ensure_origin(&self, item: &Item) -> Result<()> {
-        let profile = self.identity().context("Sign in first.")?;
-        ensure!(
-            item.origin.as_ref().is_none_or(|key| key == &profile.key),
-            "This title belongs to another Jellyfin profile."
-        );
+        let profile = self
+            .identity()
+            .ok_or(failure::AccountFailure::SignInRequired)?;
+        if item.origin.as_ref().is_some_and(|key| key != &profile.key) {
+            return Err(failure::AccountFailure::WrongProfile.into());
+        }
         Ok(())
     }
 
     pub fn playback(&self, item: &Item, choice: &MediaChoice) -> Result<OriginalPlayback> {
+        self.playback_with_selection(item, choice, false)
+            .map(|(request, _)| request)
+    }
+
+    fn playback_with_selection(
+        &self,
+        item: &Item,
+        choice: &MediaChoice,
+        recover_saved_subtitle: bool,
+    ) -> Result<(OriginalPlayback, Option<PlaybackWarning>)> {
         let account = self.account.as_ref().context("Sign in before playback.")?;
         self.ensure_origin(item)?;
         let mut request = self.post(&["Items", &item.id, "PlaybackInfo"]);
@@ -674,13 +696,19 @@ impl Server {
             .subtitle
             .or(source.default_subtitle_stream_index)
             .unwrap_or(-1);
-        let subtitle = source.subtitle_track(sub_index);
-        if choice.subtitle.is_some_and(|i| i >= 0) {
+        let mut subtitle = source.subtitle_track(sub_index);
+        let warning = if choice.subtitle.is_some_and(|i| i >= 0) && subtitle.is_none() {
             ensure!(
-                subtitle.is_some(),
+                recover_saved_subtitle,
                 "The selected subtitle track is unavailable."
             );
-        }
+            subtitle = source
+                .default_subtitle_stream_index
+                .and_then(|i| source.subtitle_track(i));
+            Some(PlaybackWarning::SavedSubtitleUnavailable)
+        } else {
+            None
+        };
         let external_subtitle = match subtitle {
             Some(s) if s.is_external && !s.bitmap_subtitle() => {
                 Some(self.subtitle_url(&item.id, &source.id, s)?)
@@ -695,7 +723,7 @@ impl Server {
                 .unwrap_or("no audio")
                 .to_ascii_uppercase()
         );
-        Ok(OriginalPlayback {
+        let request = OriginalPlayback {
             url,
             frame_rate: source.frame_rate(),
             seekable: !source.is_infinite_stream && item.kind != "TvChannel",
@@ -718,13 +746,9 @@ impl Server {
             subtitle_track: subtitle.cloned(),
             source,
             external_subtitle,
-            resume: item
-                .user_data
-                .as_ref()
-                .and_then(|u| u.playback_position_ticks)
-                .unwrap_or(0) as f64
-                / 10_000_000.0,
-        })
+            resume: crate::timeline::seconds_from_ticks(item.position()),
+        };
+        Ok((request, warning))
     }
 
     fn report(
@@ -740,7 +764,7 @@ impl Server {
             path.push(event);
         }
         self.post(&path).json(&json!({ "ItemId": ids.0, "MediaSourceId": ids.1, "PlaySessionId": ids.2,
-            "PositionTicks": (position * 10_000_000.0) as u64, "IsPaused": paused, "PlayMethod": "DirectPlay", "CanSeek": seekable }))
+            "PositionTicks": crate::timeline::ticks_from_seconds(position), "IsPaused": paused, "PlayMethod": "DirectPlay", "CanSeek": seekable }))
             .send().and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
         Ok(())
     }

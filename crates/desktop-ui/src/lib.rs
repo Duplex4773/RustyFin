@@ -1,4 +1,3 @@
-mod anilist;
 #[cfg_attr(windows, path = "platform/windows/credentials.rs")]
 #[cfg_attr(target_os = "linux", path = "platform/linux/credentials.rs")]
 mod credentials;
@@ -6,7 +5,7 @@ mod jellyfin;
 mod navigation_icons;
 mod player;
 mod preferences;
-mod seerr;
+use rustyfin_core::services::{anilist, seerr};
 mod services;
 mod ui;
 mod window_placement;

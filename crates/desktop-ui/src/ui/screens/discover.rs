@@ -957,7 +957,7 @@ impl Library {
                         .flex_col()
                         .gap(px(2.))
                         .child(title(removed.title().name.clone(), 14.).line_height(px(18.)))
-                        .child(label(removed.caption(), 12., BODY).line_height(px(16.))),
+                        .child(label(home::home_edit_caption(removed), 12., BODY).line_height(px(16.))),
                 )
                 .child(
                     pill("undo-continue-removal", "Undo", None, PillStyle::Primary)
@@ -992,7 +992,7 @@ impl Library {
                 .children(accessibility::status(&format!(
                     "{}. {}",
                     removed.title().name,
-                    removed.caption()
+                    home::home_edit_caption(removed)
                 )));
             body = body.child(
                 div()

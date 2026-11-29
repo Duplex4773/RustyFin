@@ -1,0 +1,29 @@
+[package]
+name = "rustyfin-android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "bindings"
+path = "src/bindings.rs"
+required-features = ["bindings"]
+
+[features]
+bindings = ["uniffi/cli"]
+
+[dependencies]
+anyhow = "1"
+rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "adc964c97cdffd9f490f69cb711919004d50afff" }
+thiserror = "2"
+uniffi = "0.29.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+libloading = "0.8"
+rustyfin-mpv = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "adc964c97cdffd9f490f69cb711919004d50afff" }

@@ -1,3 +1,4 @@
+use crate::jellyfin::{AccountProfile, CatalogQuery, Item, PAGE_SIZE, Server};
 use anyhow::{Context, Result, bail};
 use reqwest::blocking::Client;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -21,6 +22,45 @@ pub struct Media {
     pub site_url: String,
     pub media_list_entry: Option<ListEntry>,
 }
+impl Media {
+    pub fn library_matches(&self, servers: &[Server]) -> Vec<Item> {
+        let mut matches = vec![];
+        for server in servers {
+            let mut names = vec![self.title.user_preferred.as_str()];
+            names.extend(self.title.english.as_deref());
+            names.extend(self.title.romaji.as_deref());
+            names.sort();
+            names.dedup();
+            let mut seen = std::collections::HashSet::new();
+            for name in names {
+                let Ok(page) = server.catalog(&CatalogQuery::default(), Some(name), 0, PAGE_SIZE)
+                else {
+                    continue;
+                };
+                for mut item in page.items {
+                    if !matches!(item.kind.as_str(), "Movie" | "Series")
+                        || !seen.insert(item.id.clone())
+                    {
+                        continue;
+                    }
+                    if item.provider_ids.iter().flatten().any(|(k, v)| {
+                        let n = v.parse::<u64>().ok();
+                        (k.eq_ignore_ascii_case("anilist") && n == Some(self.id))
+                            || ((k.eq_ignore_ascii_case("mal")
+                                || k.eq_ignore_ascii_case("myanimelist"))
+                                && n.is_some()
+                                && n == self.id_mal)
+                    }) {
+                        item.origin = server.identity().map(AccountProfile::key);
+                        matches.push(item);
+                    }
+                }
+            }
+        }
+        matches
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Title {

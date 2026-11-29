@@ -1,26 +1,8 @@
 use super::theme::{CONTINUE_WIDTH, HOME_POSTER_WIDTH, SHELF_GAP};
 use super::*;
 
-#[derive(Default)]
-pub(super) struct DwellClock {
-    elapsed: Duration,
-    last: Option<Instant>,
-}
-impl DwellClock {
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-    pub fn advance(&mut self, running: bool, now: Instant) {
-        if let Some(last) = self.last {
-            self.elapsed += now.saturating_duration_since(last);
-        }
-        self.last = running.then_some(now);
-    }
-    pub fn fraction(&self) -> f32 {
-        let elapsed = self.elapsed + self.last.map_or(Duration::ZERO, |last| last.elapsed());
-        (elapsed.as_secs_f32() / 9.).min(1.)
-    }
-}
+pub(super) use crate::jellyfin::carousel::DwellClock;
+
 impl Library {
     pub(super) fn carousel_running(&self, w: &Window, cx: &App) -> bool {
         self.rotate
@@ -93,34 +75,16 @@ impl ShelfLayout {
     }
 }
 
-use crate::jellyfin::federation::{HomeFeed, HomePayload, home_shelves, ranked_shelves};
-use crate::preferences::{DismissedTitle, FeaturedMode, HomePreferences};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use crate::jellyfin::{federation::HomeFeed, home_state::home_feed_enabled};
+use crate::preferences::{DismissedTitle, FeaturedFeedback, FeaturedMode, HomeEdit};
 
-pub(super) use crate::preferences::RemovalScope;
+pub(super) use crate::{jellyfin::home_state::Home, preferences::RemovalScope};
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum HomeNotice {
-    Continue(DismissedTitle),
-    Hidden(DismissedTitle),
-    MoreLike(DismissedTitle),
-}
-
-impl HomeNotice {
-    pub(super) fn title(&self) -> &DismissedTitle {
-        match self {
-            Self::Continue(t) | Self::Hidden(t) | Self::MoreLike(t) => t,
-        }
-    }
-    pub(super) fn caption(&self) -> &'static str {
-        match self {
-            Self::Continue(_) => "Removed from Continue Watching",
-            Self::Hidden(_) => "Hidden from Featured",
-            Self::MoreLike(_) => "Saved for more suggestions in For You",
-        }
+pub(super) fn home_edit_caption(edit: &HomeEdit) -> &'static str {
+    match edit {
+        HomeEdit::Continue(_) => "Removed from Continue Watching",
+        HomeEdit::Hidden(_) => "Hidden from Featured",
+        HomeEdit::MoreLike(_) => "Saved for more suggestions in For You",
     }
 }
 
@@ -157,264 +121,6 @@ impl ContinueReflow {
             slot + (old.slot - slot) * (1. - t),
             old.opacity + (1. - old.opacity) * t,
         )
-    }
-}
-
-#[derive(Default)]
-enum FeedStatus {
-    #[default]
-    Idle,
-    Ready,
-    Failed(String),
-}
-
-#[derive(Default)]
-struct Feed {
-    status: FeedStatus,
-    pending: Option<u64>,
-    items: Vec<Item>,
-    rows: Vec<Shelf>,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl Drop for Feed {
-    fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-    }
-}
-
-struct Source {
-    origin: String,
-    host: String,
-    feeds: [Feed; HomeFeed::ALL.len()],
-}
-
-impl Source {
-    fn featured_settled(&self) -> bool {
-        HomeFeed::ALL
-            .iter()
-            .filter(|f| !matches!(f, HomeFeed::Discovery(_) | HomeFeed::Ranked(_)))
-            .all(|f| self.feeds[f.index()].pending.is_none())
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Home {
-    sources: Vec<Source>,
-    next_request: u64,
-    live_refresh: Option<Instant>,
-    featured_refresh: Option<(chrono::NaiveDate, Instant)>,
-    early_feature: bool,
-}
-
-impl Home {
-    fn featured_settled(&self) -> bool {
-        self.sources.iter().all(Source::featured_settled)
-    }
-
-    pub(super) fn clear(&mut self) {
-        // Keep the request sequence across account changes so late responses cannot
-        // write into a new session, even when the same account signs in again.
-        self.sources.clear();
-        self.live_refresh = None;
-        self.featured_refresh = None;
-        self.early_feature = false;
-    }
-
-    fn sync(&mut self, servers: &[Server]) {
-        self.early_feature = false;
-        let mut previous = std::mem::take(&mut self.sources);
-        for server in servers {
-            let Some(account) = server.identity() else {
-                continue;
-            };
-            let origin = account.key();
-            let source = previous
-                .iter()
-                .position(|s| s.origin == origin)
-                .map(|i| previous.swap_remove(i))
-                .unwrap_or_else(|| Source {
-                    origin,
-                    host: account.server.trim_end_matches('/').to_string(),
-                    feeds: Default::default(),
-                });
-            self.sources.push(source);
-        }
-    }
-
-    fn feed_mut(&mut self, origin: &str, feed: HomeFeed) -> Option<&mut Feed> {
-        Some(&mut self.sources.iter_mut().find(|s| s.origin == origin)?.feeds[feed.index()])
-    }
-
-    fn begin(&mut self, origin: &str, feed: HomeFeed) -> Option<u64> {
-        self.next_request += 1;
-        let request = self.next_request;
-        let slot = self.feed_mut(origin, feed)?;
-        slot.cancelled.store(true, Ordering::Relaxed);
-        slot.cancelled = Arc::default();
-        slot.pending = Some(request);
-        Some(request)
-    }
-
-    #[cfg(test)]
-    fn finish(
-        &mut self,
-        origin: &str,
-        feed: HomeFeed,
-        request: u64,
-        result: Result<Vec<Item>>,
-    ) -> bool {
-        self.finish_payload(origin, feed, request, result.map(HomePayload::Items))
-    }
-
-    fn finish_payload(
-        &mut self,
-        origin: &str,
-        feed: HomeFeed,
-        request: u64,
-        result: Result<HomePayload>,
-    ) -> bool {
-        let Some(slot) = self.feed_mut(origin, feed) else {
-            return false;
-        };
-        if slot.pending != Some(request) {
-            return false;
-        }
-        slot.pending = None;
-        match result {
-            Ok(HomePayload::Rows(rows)) => {
-                slot.rows = rows;
-                slot.status = FeedStatus::Ready;
-            }
-            Ok(HomePayload::Items(mut items)) => {
-                for item in &mut items {
-                    item.origin = Some(origin.to_string());
-                }
-                slot.items = items;
-                slot.status = FeedStatus::Ready;
-            }
-            Err(e) => slot.status = FeedStatus::Failed(e.to_string()),
-        }
-        true
-    }
-
-    fn shelves(&self, prefs: &HomePreferences) -> Vec<Shelf> {
-        let mut shelves = home_shelves(
-            self.sources
-                .iter()
-                .map(|s| s.feeds.each_ref().map(|f| f.items.as_slice())),
-            self.sources.len() > 1,
-            |item| !prefs.dismissed.iter().any(|title| title.contains(item)),
-        );
-        use crate::jellyfin::recommendations::MediaKind::{Movie, Series};
-        shelves.extend(ranked_shelves(self.sources.iter().map(|s| {
-            [Movie, Series].map(|kind| s.feeds[HomeFeed::Ranked(kind).index()].rows.as_slice())
-        })));
-        let order = prefs.layout.shelf_order();
-        if let Some(live) = shelves.iter_mut().find(|s| s.kind == ShelfKind::LiveNow) {
-            let now = chrono::Utc::now();
-            live.items.retain(|item| {
-                item.live_minutes_left(now).is_some()
-                    && (!prefs.layout.live_sport_only
-                        || item.current_program.as_ref().and_then(|p| p.is_sports) == Some(true))
-            });
-            shelves.retain(|s| !s.items.is_empty());
-        }
-        shelves.sort_by_key(|shelf| order.iter().position(|&kind| kind == shelf.kind));
-        shelves
-    }
-
-    pub(super) fn loading(&self) -> bool {
-        self.sources
-            .iter()
-            .flat_map(|s| &s.feeds)
-            .any(|f| f.pending.is_some())
-    }
-
-    pub(super) fn server_status(&self, origin: &str) -> &'static str {
-        let Some(source) = self.sources.iter().find(|s| s.origin == origin) else {
-            return "Connecting";
-        };
-        let ready = source
-            .feeds
-            .iter()
-            .any(|f| matches!(f.status, FeedStatus::Ready));
-        let failed = source
-            .feeds
-            .iter()
-            .any(|f| matches!(f.status, FeedStatus::Failed(_)));
-        match (ready, failed) {
-            (true, false) => "Connected",
-            (true, true) => "Limited",
-            _ if self.source_unavailable(source) => "Unavailable",
-            _ => "Connecting",
-        }
-    }
-
-    pub(super) fn continue_ready(&self, origin: Option<&str>) -> bool {
-        self.sources
-            .iter()
-            .find(|s| Some(s.origin.as_str()) == origin)
-            .is_some_and(|s| {
-                [HomeFeed::Resume, HomeFeed::NextUp].iter().all(|feed| {
-                    let slot = &s.feeds[feed.index()];
-                    slot.pending.is_none() && matches!(slot.status, FeedStatus::Ready)
-                })
-            })
-    }
-
-    pub(super) fn unavailable(&self) -> bool {
-        !self.sources.is_empty() && self.sources.iter().all(|s| self.source_unavailable(s))
-    }
-
-    fn source_unavailable(&self, source: &Source) -> bool {
-        HomeFeed::ALL.into_iter().all(|feed| {
-            let slot = &source.feeds[feed.index()];
-            matches!(slot.status, FeedStatus::Failed(_))
-                || matches!(
-                    feed,
-                    HomeFeed::Discovery(_) | HomeFeed::Ranked(_) | HomeFeed::Featured
-                ) && matches!(slot.status, FeedStatus::Idle)
-                    && slot.pending.is_none()
-        })
-    }
-
-    pub(super) fn failures(&self) -> impl Iterator<Item = (&str, &str, Vec<(HomeFeed, &str)>)> {
-        self.sources.iter().filter_map(|source| {
-            let failures: Vec<_> = HomeFeed::ALL
-                .into_iter()
-                .filter_map(|feed| {
-                    let slot = &source.feeds[feed.index()];
-                    if slot.pending.is_none()
-                        && let FeedStatus::Failed(error) = &slot.status
-                    {
-                        Some((feed, error.as_str()))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            (!failures.is_empty()).then_some((
-                source.origin.as_str(),
-                source.host.as_str(),
-                failures,
-            ))
-        })
-    }
-
-    pub(super) fn update_items(&mut self, update: impl Fn(&mut Item)) {
-        for item in self
-            .sources
-            .iter_mut()
-            .flat_map(|s| &mut s.feeds)
-            .flat_map(|f| {
-                f.items
-                    .iter_mut()
-                    .chain(f.rows.iter_mut().flat_map(|r| &mut r.items))
-            })
-        {
-            update(item);
-        }
     }
 }
 
@@ -457,27 +163,14 @@ impl Library {
     }
 
     pub(super) fn save_home(&mut self, cx: &mut Context<Self>) {
-        self.home.early_feature = false;
-        for feed in HomeFeed::ALL {
-            if !Self::home_feed_enabled(&self.prefs.home, feed) {
-                for source in &mut self.home.sources {
-                    let slot = &mut source.feeds[feed.index()];
-                    if slot.pending.is_some() || !matches!(slot.status, FeedStatus::Idle) {
-                        *slot = Feed::default();
-                    }
-                }
-            }
-        }
+        self.home.apply_preferences(&self.prefs.home);
         self.publish_home(true);
         self.save_preferences(cx);
     }
 
     pub(super) fn change_featured(&mut self, reload: bool, w: &Window, cx: &mut Context<Self>) {
-        self.home.early_feature = false;
+        self.home.reset_featured(reload);
         if reload {
-            for source in &mut self.home.sources {
-                source.feeds[HomeFeed::Featured.index()] = Feed::default();
-            }
             for server in self.browse_servers() {
                 self.load_home_feed(&server, HomeFeed::Featured, w, cx);
             }
@@ -487,7 +180,8 @@ impl Library {
         self.publish_home(self.home.featured_settled());
         self.save_preferences(cx);
         // When preference changes require new candidates, open on the new first pick.
-        self.home.featured_refresh = Some((chrono::Local::now().date_naive(), Instant::now()));
+        self.home
+            .mark_featured_refreshed(chrono::Local::now().date_naive(), Instant::now());
     }
 
     pub(super) fn refresh_featured_if_due(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -497,56 +191,17 @@ impl Library {
         {
             return;
         }
-        let Some((day, last)) = self.home.featured_refresh else {
+        let today = chrono::Local::now().date_naive();
+        let now = Instant::now();
+        if self.featured.is_empty()
+            && let Some(lead) = self.home.early_lineup(&self.prefs.home, today, now)
+        {
+            self.update_featured(vec![lead]);
+            cx.notify();
+        }
+        let Some(new_day) = self.home.featured_due(today, now) else {
             return;
         };
-        // Give accounts a moment to finish together. An unavailable second server
-        // must not leave the banner empty when another account already has a lineup.
-        if !self.prefs.home.featured.modes.is_empty()
-            && self.featured.is_empty()
-            && !self.home.featured_settled()
-            && last.elapsed() >= Duration::from_secs(2)
-        {
-            let ready: Vec<_> = self
-                .home
-                .sources
-                .iter()
-                .filter(|s| s.featured_settled())
-                .collect();
-            if !ready.is_empty() {
-                let shelves = home_shelves(
-                    ready
-                        .iter()
-                        .map(|s| s.feeds.each_ref().map(|f| f.items.as_slice())),
-                    ready.len() > 1,
-                    |i| !self.prefs.home.dismissed.iter().any(|t| t.contains(i)),
-                );
-                let personal = ready
-                    .iter()
-                    .flat_map(|s| &s.feeds[HomeFeed::Featured.index()].items);
-                let mut lineup = super::featured::lineup(
-                    &shelves,
-                    personal,
-                    &self.prefs.home.featured,
-                    chrono::Local::now().date_naive(),
-                    None,
-                );
-                if !lineup.is_empty() {
-                    lineup.truncate(1);
-                    self.update_featured(lineup);
-                    self.home.early_feature = true;
-                    cx.notify();
-                }
-            }
-        }
-        let today = chrono::Local::now().date_naive();
-        if today == day && last.elapsed() < Duration::from_secs(15 * 60) {
-            return;
-        }
-        if !self.home.featured_settled() {
-            return;
-        }
-        self.home.featured_refresh = Some((today, Instant::now()));
         for server in self.browse_servers() {
             for feed in [
                 HomeFeed::Resume,
@@ -556,7 +211,7 @@ impl Library {
             ] {
                 self.load_home_feed(&server, feed, w, cx);
             }
-            if today != day {
+            if new_day {
                 self.load_home_feed(&server, HomeFeed::Featured, w, cx);
             }
         }
@@ -584,18 +239,14 @@ impl Library {
         if self.prefs.home.layout.visible(ShelfKind::LiveNow)
             && matches!(self.state.screen, Screen::Discover)
             && self.player.is_none()
-            && self
-                .home
-                .live_refresh
-                .is_some_and(|last| last.elapsed() >= Duration::from_secs(60))
+            && self.home.live_due(Instant::now())
         {
             let feed = HomeFeed::Discovery(ShelfKind::LiveNow);
             for server in self.browse_servers() {
-                if server.identity().is_some_and(|a| {
-                    self.home
-                        .feed_mut(&a.key(), feed)
-                        .is_some_and(|slot| slot.pending.is_none())
-                }) {
+                if server
+                    .identity()
+                    .is_some_and(|a| self.home.feed_idle(&a.key(), feed))
+                {
                     self.load_home_feed(&server, feed, w, cx);
                 }
             }
@@ -609,13 +260,11 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dismissal = DismissedTitle::from_item(item, scope);
-        if dismissal.copies.is_empty() || self.prefs.home.dismissed.contains(&dismissal) {
+        let Some(edit) = self.prefs.home.dismiss_continue(item, scope) else {
             return;
-        }
+        };
         self.capture_continue_positions();
-        self.prefs.home.dismissed.push(dismissal.clone());
-        self.home_undo = Some(HomeNotice::Continue(dismissal));
+        self.home_undo = Some(edit);
         self.continue_hover = None;
         self.save_home(cx);
         if self.keyboard {
@@ -632,11 +281,8 @@ impl Library {
 
     pub(super) fn restore_continue(&mut self, title: &DismissedTitle, cx: &mut Context<Self>) {
         self.capture_continue_positions();
-        self.prefs
-            .home
-            .dismissed
-            .retain(|dismissed| dismissed != title);
-        if matches!(&self.home_undo, Some(HomeNotice::Continue(t)) if t == title) {
+        self.prefs.home.restore_continue(title);
+        if matches!(&self.home_undo, Some(HomeEdit::Continue(t)) if t == title) {
             self.home_undo = None;
         }
         self.save_home(cx);
@@ -649,29 +295,19 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = DismissedTitle::for_feature(
-            item,
-            self.home
-                .sources
-                .iter()
-                .flat_map(|s| &s.feeds)
-                .flat_map(|feed| &feed.items),
-        );
         let f = &mut self.prefs.home.featured;
-        let list = if hide {
-            &mut f.hidden
-        } else {
-            &mut f.more_like
-        };
-        if title.copies.is_empty() || list.iter().any(|t| t.matches_feature(item)) {
+        let Some(edit) = f.record_feedback(
+            item,
+            self.home.feedback_candidates(),
+            if hide {
+                FeaturedFeedback::Hide
+            } else {
+                FeaturedFeedback::MoreLike
+            },
+        ) else {
             return;
-        }
-        list.push(title.clone());
-        self.home_undo = Some(if hide {
-            HomeNotice::Hidden(title)
-        } else {
-            HomeNotice::MoreLike(title)
-        });
+        };
+        self.home_undo = Some(edit);
         if !hide && f.modes.contains(&FeaturedMode::ForYou) {
             for server in self.browse_servers() {
                 self.load_home_feed(&server, HomeFeed::Featured, w, cx);
@@ -692,29 +328,28 @@ impl Library {
             return;
         };
         self.focus.focus(w, cx);
-        match action {
-            HomeNotice::Continue(title) => self.restore_continue(&title, cx),
-            HomeNotice::Hidden(title) => {
-                self.prefs.home.featured.hidden.retain(|t| t != &title);
-                self.save_home(cx);
-            }
-            HomeNotice::MoreLike(title) => {
-                self.prefs.home.featured.more_like.retain(|t| t != &title);
-                self.change_featured(true, w, cx);
-                self.refresh_recommendations(w, cx);
-            }
+        if matches!(action, HomeEdit::Continue(_)) {
+            self.capture_continue_positions();
+        }
+        action.undo(&mut self.prefs.home);
+        if matches!(action, HomeEdit::MoreLike(_)) {
+            self.change_featured(true, w, cx);
+            self.refresh_recommendations(w, cx);
+        } else {
+            self.save_home(cx);
         }
     }
 
     pub(super) fn load_home(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if !self.home.sources.is_empty() && !self.home_dirty {
+        if !self.home.is_empty() && !self.home_dirty {
             cx.notify();
             return;
         }
         self.home_dirty = false;
         let servers = self.browse_servers();
         self.home.sync(&servers);
-        self.home.featured_refresh = Some((chrono::Local::now().date_naive(), Instant::now()));
+        self.home
+            .mark_featured_refreshed(chrono::Local::now().date_naive(), Instant::now());
         self.publish_home(false);
         for server in servers {
             for feed in HomeFeed::ALL {
@@ -754,25 +389,6 @@ impl Library {
         self.load_home_feed(&server, feed, w, cx);
     }
 
-    fn home_feed_enabled(prefs: &HomePreferences, feed: HomeFeed) -> bool {
-        match feed {
-            HomeFeed::Ranked(kind) => {
-                prefs.use_rustyfin()
-                    && ShelfKind::ALL.into_iter().any(|slot| {
-                        slot.ranked()
-                            && prefs.layout.visible(slot)
-                            && (!matches!(slot, ShelfKind::MoviePicks | ShelfKind::SeriesPicks)
-                                || slot == crate::jellyfin::recommendations::per_kind(kind))
-                    })
-            }
-            HomeFeed::Discovery(ShelfKind::BecauseYouWatched) => {
-                !prefs.use_rustyfin() && prefs.shelf_visible(ShelfKind::BecauseYouWatched)
-            }
-            HomeFeed::Discovery(kind) => prefs.layout.visible(kind),
-            _ => true,
-        }
-    }
-
     pub(super) fn load_home_feed(
         &mut self,
         server: &Server,
@@ -780,17 +396,7 @@ impl Library {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !Self::home_feed_enabled(&self.prefs.home, feed) {
-            return;
-        }
-        if feed == HomeFeed::Featured
-            && !self
-                .prefs
-                .home
-                .featured
-                .modes
-                .contains(&FeaturedMode::ForYou)
-        {
+        if !home_feed_enabled(&self.prefs.home, feed) {
             return;
         }
         let Some(origin) = server.identity().map(|a| a.key()) else {
@@ -800,9 +406,11 @@ impl Library {
             return;
         };
         if feed == HomeFeed::Discovery(ShelfKind::LiveNow) {
-            self.home.live_refresh = Some(Instant::now());
+            self.home.mark_live_refreshed(Instant::now());
         }
-        let cancelled = self.home.feed_mut(&origin, feed).unwrap().cancelled.clone();
+        let Some(cancelled) = self.home.cancellation(&origin, feed) else {
+            return;
+        };
         let server = server.clone();
         let sport_only = self.prefs.home.layout.live_sport_only;
         let mut prefs = self.prefs.home.clone();
@@ -852,24 +460,13 @@ impl Library {
     }
 
     fn publish_home(&mut self, update_featured: bool) {
-        let mut shelves = self.home.shelves(&self.prefs.home);
+        let mut shelves = self.home.shelves(&self.prefs.home, chrono::Utc::now());
         if update_featured {
-            let keep_lead = if std::mem::take(&mut self.home.early_feature) {
-                self.featured.first()
-            } else {
-                None
-            };
-            let personal = self
-                .home
-                .sources
-                .iter()
-                .flat_map(|s| &s.feeds[HomeFeed::Featured.index()].items);
-            let featured = super::featured::lineup(
+            let featured = self.home.featured_lineup(
                 &shelves,
-                personal,
-                &self.prefs.home.featured,
+                &self.prefs.home,
                 chrono::Local::now().date_naive(),
-                keep_lead,
+                self.featured.first(),
             );
             self.update_featured(featured);
         }
@@ -926,129 +523,13 @@ impl Library {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        DismissedTitle, Home, HomeFeed, HomePreferences, Item, RemovalScope, Server, ShelfKind,
-    };
-    use crate::preferences::Preferences;
+mod shelf_layout_tests {
+    use super::{DwellClock, ShelfKind, ShelfLayout};
+    use gpui::px;
+    use std::time::{Duration, Instant};
 
-    fn server(name: &str) -> Server {
-        crate::jellyfin::restore(serde_json::from_value(serde_json::json!({
-            "server": format!("http://{name}.example:8096"), "device":"fixture","user":name,"token":"test"
-        })).unwrap())
-        .unwrap()
-    }
-
-    fn item(id: &str) -> Item {
-        serde_json::from_value(serde_json::json!({"Id":id, "Name":id, "Type":"Movie", "UserData":{"PlaybackPositionTicks":200}})).unwrap()
-    }
-
-    #[test]
-    fn dismissing_a_series_survives_refresh_and_keeps_resume_progress() {
-        let mut home = Home::default();
-        home.sync(&[server("primary"), server("secondary")]);
-        let primary = home.sources[0].origin.clone();
-        let secondary = home.sources[1].origin.clone();
-        let episode = |id: &str, series: &str, position: u64| {
-            serde_json::from_value(serde_json::json!({
-                "Id": id,
-                "Name": "Episode",
-                "Type": "Episode",
-                "SeriesId": series,
-                "SeriesName": "Test show",
-                "ProviderIds": { "Imdb": "tt1234" },
-                "UserData": { "PlaybackPositionTicks": position }
-            }))
-            .unwrap()
-        };
-        let resume = home.begin(&primary, HomeFeed::Resume).unwrap();
-        home.finish(
-            &primary,
-            HomeFeed::Resume,
-            resume,
-            Ok(vec![episode("first", "series", 200)]),
-        );
-        let resume = home.begin(&secondary, HomeFeed::Resume).unwrap();
-        home.finish(
-            &secondary,
-            HomeFeed::Resume,
-            resume,
-            Ok(vec![episode("copy", "linked-series", 100)]),
-        );
-        let mut prefs = HomePreferences::default();
-        let shelf = home.shelves(&prefs);
-        let dismissal = DismissedTitle::from_item(&shelf[0].items[0], RemovalScope::Series);
-        assert_eq!(dismissal.copies.len(), 2);
-        prefs.dismissed.push(dismissal);
-        assert!(home.shelves(&prefs).is_empty());
-
-        let next = home.begin(&primary, HomeFeed::NextUp).unwrap();
-        home.finish(
-            &primary,
-            HomeFeed::NextUp,
-            next,
-            Ok(vec![episode("next", "series", 0)]),
-        );
-        assert!(home.shelves(&prefs).is_empty());
-        assert_eq!(
-            home.sources[0].feeds[HomeFeed::Resume.index()].items[0].position(),
-            200
-        );
-        assert_eq!(
-            home.shelves(&HomePreferences::default())[0].items[0].position(),
-            200
-        );
-        prefs.dismissed.clear();
-        assert_eq!(home.shelves(&prefs)[0].items[0].position(), 200);
-    }
-
-    #[test]
-    fn removing_one_episode_leaves_other_episodes_eligible_and_undo_keeps_progress() {
-        let mut home = Home::default();
-        home.sync(&[server("primary")]);
-        let origin = home.sources[0].origin.clone();
-        let episode = |id: &str| Item {
-            kind: "Episode".into(),
-            series_id: Some("show".into()),
-            series_name: Some("The show".into()),
-            ..item(id)
-        };
-        let resume = home.begin(&origin, HomeFeed::Resume).unwrap();
-        home.finish(
-            &origin,
-            HomeFeed::Resume,
-            resume,
-            Ok(vec![episode("first"), item("film")]),
-        );
-        let next = home.begin(&origin, HomeFeed::NextUp).unwrap();
-        home.finish(
-            &origin,
-            HomeFeed::NextUp,
-            next,
-            Ok(vec![episode("first"), episode("second")]),
-        );
-        let mut prefs = HomePreferences::default();
-        let shelf = home.shelves(&prefs);
-        for card in &shelf[0].items {
-            prefs
-                .dismissed
-                .push(DismissedTitle::from_item(card, RemovalScope::Item));
-        }
-        let restored: HomePreferences =
-            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
-        let shelf = home.shelves(&restored);
-        assert_eq!(shelf[0].items.len(), 1);
-        assert_eq!(shelf[0].items[0].id, "second");
-        prefs.dismissed.clear();
-        let shelf = home.shelves(&prefs);
-        assert_eq!(
-            shelf[0]
-                .items
-                .iter()
-                .map(|i| (i.id.as_str(), i.position()))
-                .collect::<Vec<_>>(),
-            [("first", 200), ("film", 200)]
-        );
+    fn item(id: &str) -> super::Item {
+        serde_json::from_value(serde_json::json!({"Id":id,"Name":id})).unwrap()
     }
 
     #[test]
@@ -1079,254 +560,6 @@ mod tests {
             (1., 1.)
         );
     }
-
-    #[test]
-    fn older_profiles_get_standard_home_and_new_layout_round_trips() {
-        let mut prefs: Preferences = serde_json::from_str(r#"{"rotate":false}"#).unwrap();
-        assert_eq!(prefs.home.layout.shelf_order(), ShelfKind::ALL);
-        assert!(!prefs.rotate);
-        prefs
-            .home
-            .layout
-            .move_shelf_to(ShelfKind::RecentMovies, ShelfKind::RecentTv);
-        prefs.home.layout.hidden.push(ShelfKind::RecentTv);
-        prefs.home.layout.pin_favourites = true;
-        prefs
-            .home
-            .layout
-            .pinned_libraries
-            .push("library".to_owned());
-        let loaded: Preferences =
-            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
-        let mut expected = ShelfKind::ALL;
-        expected.swap(1, 2);
-        assert_eq!(loaded.home.layout.shelf_order(), expected);
-        assert_eq!(loaded.home.layout.hidden, [ShelfKind::RecentTv]);
-        assert!(loaded.home.layout.pin_favourites);
-        assert_eq!(loaded.home.layout.pinned_libraries, ["library"]);
-    }
-
-    #[test]
-    fn switching_providers_preserves_local_settings_and_uses_only_the_selected_feed() {
-        use crate::jellyfin::recommendations::MediaKind;
-        use crate::preferences::RecommendationMode;
-        let ranked = HomeFeed::Ranked(MediaKind::Movie);
-        let native = HomeFeed::Discovery(ShelfKind::BecauseYouWatched);
-        let enabled = super::Library::home_feed_enabled;
-        let mut prefs = HomePreferences::default();
-        prefs.recommendations = RecommendationMode::PersonalAdditions;
-        prefs.layout.toggle(ShelfKind::TopPicks);
-        assert!(enabled(&prefs, ranked) && !enabled(&prefs, native));
-        prefs.set_use_rustyfin(false);
-        assert!(enabled(&prefs, native) && !enabled(&prefs, ranked));
-        assert!(!prefs.shelf_visible(ShelfKind::TopPicks));
-        prefs.toggle_shelf(ShelfKind::BecauseYouWatched);
-        let mut saved: HomePreferences =
-            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
-        assert!(!enabled(&saved, native));
-        saved.set_use_rustyfin(true);
-        assert!(saved.recommendations == RecommendationMode::PersonalAdditions);
-        assert!(saved.shelf_visible(ShelfKind::TopPicks));
-        assert!(!saved.layout.visible(ShelfKind::BecauseYouWatched));
-        saved.set_use_rustyfin(false);
-        assert!(!enabled(&saved, native));
-    }
-
-    #[test]
-    fn optional_shelves_stay_off_until_enabled_even_after_moving_an_older_layout() {
-        let mut prefs: Preferences = serde_json::from_value(serde_json::json!({"home":{"layout":{
-            "shelves":["RecentTv","Continue","RecentMovies"],"hidden":["RecentMovies"]
-        }}}))
-        .unwrap();
-        let layout = &mut prefs.home.layout;
-        for kind in ShelfKind::ALL.into_iter().filter(|k| k.optional()) {
-            assert!(!layout.visible(kind));
-            layout.move_shelf_to(kind, ShelfKind::Continue);
-            assert!(!layout.visible(kind));
-            layout.toggle(kind);
-        }
-        layout.toggle(ShelfKind::LiveNow);
-        let loaded: Preferences =
-            serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
-        assert_eq!(
-            loaded.home.layout.shelf_order(),
-            prefs.home.layout.shelf_order()
-        );
-        assert!(!loaded.home.layout.visible(ShelfKind::LiveNow));
-        assert!(!loaded.home.layout.visible(ShelfKind::RecentMovies));
-        assert!(loaded.home.layout.visible(ShelfKind::HdrShowcase));
-        assert!(
-            !Preferences::default()
-                .home
-                .layout
-                .visible(ShelfKind::HdrShowcase)
-        );
-    }
-
-    #[test]
-    fn home_keeps_ready_feeds_and_ignores_superseded_responses() {
-        let mut home = Home::default();
-        let prefs = HomePreferences::default();
-        home.sync(&[server("primary"), server("secondary")]);
-        let primary = home.sources[0].origin.clone();
-        let secondary = home.sources[1].origin.clone();
-        let slow = home.begin(&secondary, HomeFeed::RecentMovies).unwrap();
-        let resume = home.begin(&primary, HomeFeed::Resume).unwrap();
-        home.finish(
-            &primary,
-            HomeFeed::Resume,
-            resume,
-            Ok(vec![item("unfinished")]),
-        );
-        let movies = home.begin(&primary, HomeFeed::RecentMovies).unwrap();
-        home.finish(
-            &primary,
-            HomeFeed::RecentMovies,
-            movies,
-            Ok(vec![item("film")]),
-        );
-        assert_eq!(home.shelves(&prefs)[0].items[0].id, "unfinished");
-        assert_eq!(
-            home.shelves(&prefs)[1].items[0].origin.as_deref(),
-            Some(primary.as_str())
-        );
-        assert!(home.loading());
-
-        let old = home.begin(&primary, HomeFeed::RecentMovies).unwrap();
-        let new = home.begin(&primary, HomeFeed::RecentMovies).unwrap();
-        home.finish(
-            &primary,
-            HomeFeed::RecentMovies,
-            new,
-            Err(anyhow::anyhow!("unavailable")),
-        );
-        assert!(!home.finish(&primary, HomeFeed::RecentMovies, old, Ok(vec![])));
-        assert_eq!(home.shelves(&prefs)[1].items[0].id, "film");
-        assert_eq!(home.failures().count(), 1);
-        assert!(!home.unavailable());
-
-        let retry = home.begin(&primary, HomeFeed::RecentMovies).unwrap();
-        home.finish(&primary, HomeFeed::RecentMovies, retry, Ok(vec![]));
-        assert_eq!(home.shelves(&prefs).len(), 1);
-        assert_eq!(home.failures().count(), 0);
-        home.sync(&[server("primary")]);
-        assert!(!home.finish(
-            &secondary,
-            HomeFeed::RecentMovies,
-            slow,
-            Ok(vec![item("private")])
-        ));
-    }
-
-    #[test]
-    fn ranked_results_keep_their_account_and_ignore_replaced_requests() {
-        use crate::jellyfin::recommendations::MediaKind::Movie;
-        use crate::jellyfin::{Shelf, federation::HomePayload};
-        let mut home = Home::default();
-        home.sync(&[server("first"), server("second")]);
-        let a = home.sources[0].origin.clone();
-        let b = home.sources[1].origin.clone();
-        let feed = HomeFeed::Ranked(Movie);
-        let payload = |origin: &str, prefix: &str| {
-            let mut local = item("colliding-id");
-            local.name = prefix.to_owned();
-            local.origin = Some(origin.to_owned());
-            let mut edition = item(prefix);
-            edition.origin = local.origin.clone();
-            edition.provider_ids = Some([("Imdb".into(), "tt1".into())].into());
-            HomePayload::Rows(vec![
-                Shelf {
-                    kind: ShelfKind::TopPicks,
-                    custom_heading: None,
-                    items: vec![local.clone(), edition],
-                },
-                Shelf {
-                    kind: ShelfKind::BecauseYouWatched,
-                    custom_heading: Some(format!("Because You Watched {prefix}")),
-                    items: vec![local],
-                },
-            ])
-        };
-        let old = home.begin(&a, feed).unwrap();
-        let cancelled = home.feed_mut(&a, feed).unwrap().cancelled.clone();
-        let new = home.begin(&a, feed).unwrap();
-        assert!(cancelled.load(super::Ordering::Relaxed));
-        let slow = home.begin(&b, feed).unwrap();
-        assert!(home.finish_payload(&a, feed, new, Ok(payload(&a, "Primary"))));
-        assert!(!home.finish_payload(&a, feed, old, Ok(payload(&a, "Stale"))));
-        assert_eq!(
-            home.shelves(&HomePreferences::default())
-                .iter()
-                .find(|r| r.kind == ShelfKind::TopPicks)
-                .unwrap()
-                .items
-                .len(),
-            2
-        );
-        assert!(home.finish_payload(&b, feed, slow, Ok(payload(&b, "Secondary"))));
-        let rows = home.shelves(&HomePreferences::default());
-        let picks = &rows
-            .iter()
-            .find(|r| r.kind == ShelfKind::TopPicks)
-            .unwrap()
-            .items;
-        assert_eq!(picks.len(), 3);
-        assert_eq!(picks[0].origin.as_ref(), Some(&a));
-        assert_eq!(picks[1].origin.as_ref(), Some(&b));
-        assert_eq!(picks[2].id, "Primary");
-        assert_eq!(picks[2].copies[0].origin.as_ref(), Some(&b));
-        let because = rows
-            .iter()
-            .find(|r| r.kind == ShelfKind::BecauseYouWatched)
-            .unwrap();
-        assert_eq!(because.heading(), "Because You Watched Primary");
-        assert_eq!(because.items.len(), 1);
-        let old = home.begin(&a, feed).unwrap();
-        home.clear();
-        home.sync(&[server("first")]);
-        assert!(!home.finish_payload(&a, feed, old, Ok(payload(&a, "Previous login"))));
-    }
-
-    #[test]
-    fn home_distinguishes_an_empty_success_from_all_requests_failing() {
-        let mut home = Home::default();
-        let prefs = HomePreferences::default();
-        let server = server("primary");
-        home.sync(std::slice::from_ref(&server));
-        let key = home.sources[0].origin.clone();
-        for feed in HomeFeed::ALL {
-            let request = home.begin(&key, feed).unwrap();
-            home.finish(&key, feed, request, Err(anyhow::anyhow!("unreachable")));
-        }
-        assert!(home.unavailable());
-        assert!(!home.loading());
-        let retry = home.begin(&key, HomeFeed::RecentTv).unwrap();
-        // Offline downloads stay available while an explicit retry is pending.
-        assert!(home.unavailable());
-        assert!(home.loading());
-        home.finish(&key, HomeFeed::RecentTv, retry, Ok(vec![]));
-        assert!(!home.unavailable());
-        assert!(home.shelves(&prefs).is_empty());
-
-        let old = home.begin(&key, HomeFeed::Resume).unwrap();
-        home.clear();
-        home.sync(&[server]);
-        home.begin(&key, HomeFeed::Resume);
-        assert!(!home.finish(
-            &key,
-            HomeFeed::Resume,
-            old,
-            Ok(vec![item("previous-session")])
-        ));
-        assert!(home.shelves(&prefs).is_empty());
-    }
-}
-
-#[cfg(test)]
-mod shelf_layout_tests {
-    use super::{DwellClock, ShelfKind, ShelfLayout};
-    use gpui::px;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn horizontal_virtualization_keeps_the_original_stride_and_reveals_the_last_card() {

@@ -148,18 +148,7 @@ impl Library {
             cx,
             move || {
                 let title = client.detail(&item)?;
-                let mut ids = Vec::new();
-                for server in servers {
-                    if let Ok(mut rows) =
-                        server.match_tmdb(title.name(), title.id, title.media_type == "movie")
-                    {
-                        for item in &mut rows {
-                            item.origin =
-                                server.identity().map(crate::jellyfin::AccountProfile::key);
-                        }
-                        ids.extend(rows);
-                    }
-                }
+                let ids = title.library_matches(&servers);
                 let destinations = client.destinations(&title.media_type).unwrap_or_default();
                 Ok((title, ids, destinations))
             },

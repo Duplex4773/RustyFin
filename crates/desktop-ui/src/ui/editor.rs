@@ -31,10 +31,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || {
-                server.can_edit()?;
-                server.item(&item.id)
-            },
+            move || server.editable_item(&item),
             |s, item, w, cx| {
                 s.state.editor = Some(Editor {
                     title: cx.new(|cx| InputState::new(w, cx).default_value(item.name.clone())),
@@ -126,11 +123,18 @@ impl Library {
         else {
             return;
         };
-        let language = search.language.read(cx).value().trim().to_owned();
+        let Screen::Detail(item, _) = &self.state.screen else {
+            return;
+        };
+        if item.id != id {
+            return;
+        }
+        let item = *item.clone();
+        let language = search.language.read(cx).value().to_string();
         self.work(
             w,
             cx,
-            move || server.subtitles_online(&id, &language),
+            move || server.find_subtitles(&item, &language),
             |s, rows, _, _| {
                 if let Some(search) = &mut s.state.subtitle_search {
                     search.rows = Some(rows);
@@ -149,11 +153,15 @@ impl Library {
         let Some(server) = self.detail_server() else {
             return;
         };
-        if !self.busy {
+        let Screen::Detail(target, _) = &self.state.screen else {
+            return;
+        };
+        if !self.busy && target.id == item {
+            let target = *target.clone();
             self.work(
                 w,
                 cx,
-                move || server.download_subtitle(&item, &id),
+                move || server.install_subtitle(&target, &id),
                 Self::refresh_edited,
             );
         }

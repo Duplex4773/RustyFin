@@ -35,8 +35,9 @@ fn metadata(item: &Item) -> String {
     if let Some(genres) = &item.genres {
         parts.extend(genres.iter().take(2).cloned());
     }
-    if let Some(ticks) = item.run_time_ticks.filter(|&ticks| ticks > 0) {
-        let minutes = ticks.div_ceil(600_000_000);
+    if let Some(minutes) =
+        crate::jellyfin::title_summary::TitleSummary::from(item).runtime_minutes_rounded_up
+    {
         parts.push(if minutes >= 60 {
             format!("{}h {}m", minutes / 60, minutes % 60)
         } else {
@@ -104,7 +105,7 @@ impl Library {
     pub(in crate::ui) fn catalog_preview_visible(&self) -> bool {
         self.state.screen.catalog_preview()
             && !self.filters_open
-            && self.state.wall.total.unwrap_or(0) > 0
+            && self.state.wall.pages.total.unwrap_or(0) > 0
     }
 
     pub(super) fn catalog_preview_panel(&self, w: &Window, cx: &mut Context<Self>) -> Option<Div> {

@@ -1,8 +1,9 @@
 use super::*;
-use crate::jellyfin::federation::SearchGroup;
+use crate::jellyfin::{
+    federation::SearchGroup,
+    search::{ProgressiveSearch, SEARCH_BATCH, best_title, promoted_title, remember_search},
+};
 use std::ops::Range;
-
-const SEARCH_BATCH: usize = 24;
 
 pub(in crate::ui) struct ResultGroup {
     pub kind: SearchGroup,
@@ -63,8 +64,7 @@ pub(in crate::ui) struct SearchState {
     pub restore_after_playback: bool,
     request: u64,
     federated: bool,
-    pending_categories: usize,
-    failures: std::collections::BTreeMap<String, Vec<&'static str>>,
+    progress: ProgressiveSearch,
     jobs: Vec<Task<()>>,
 }
 
@@ -78,20 +78,9 @@ impl SearchState {
         w: &Window,
         cx: &App,
     ) -> bool {
-        self.pending_categories = self.pending_categories.saturating_sub(1);
-        let Ok(page) = result else {
-            let host = server
-                .identity()
-                .map_or_else(|| server.host(), |a| a.server.as_str());
-            self.failures
-                .entry(host.to_owned())
-                .or_default()
-                .push(kind.label());
+        let Some(page) = self.progress.receive(&server, kind, result) else {
             return false;
         };
-        if page.items.is_empty() {
-            return false;
-        }
         let candidate = best_title(term, page.items.iter()).cloned();
         // Append settled categories so existing rows, focus handles and pagination stay put.
         self.groups
@@ -103,11 +92,10 @@ impl SearchState {
         {
             return false;
         }
-        let best = best_title(term, self.best.iter().chain(&candidate));
-        if self.best.as_ref().map(|i| (&i.id, &i.origin)) == best.map(|i| (&i.id, &i.origin)) {
+        let Some(best) = promoted_title(term, self.best.as_ref(), candidate.as_ref()) else {
             return false;
-        }
-        self.best = best.cloned();
+        };
+        self.best = Some(best.clone());
         self.target = self.best.as_ref().filter(|item| item.playable()).cloned();
         self.needs_target = self.best.as_ref().is_some_and(|item| item.kind == "Series");
         if self.best.is_some() && self.hero.is_empty() {
@@ -152,47 +140,6 @@ pub(in crate::ui) fn search_grid(kind: SearchGroup, w: &Window) -> CatalogGrid {
     }
 }
 
-fn best_title<'a>(term: &str, items: impl Iterator<Item = &'a Item>) -> Option<&'a Item> {
-    let term = term.trim().to_lowercase();
-    items
-        .filter(|i| {
-            matches!(
-                i.kind.as_str(),
-                "Movie" | "Series" | "Episode" | "Video" | "MusicVideo"
-            )
-        })
-        .min_by_key(|i| {
-            let name = i.name.trim().to_lowercase();
-            let rank = if name == term {
-                0
-            } else if name.starts_with(&term) {
-                1
-            } else if name.contains(&term) {
-                2
-            } else {
-                3
-            };
-            (
-                rank,
-                !matches!(i.kind.as_str(), "Movie" | "Series"),
-                i.position() == 0,
-                name.len(),
-            )
-        })
-}
-
-fn remember(terms: &mut Vec<String>, term: &str) -> bool {
-    let term = term.trim();
-    if term.is_empty() || terms.first().is_some_and(|s| s == term) {
-        return false;
-    }
-    let folded = term.to_lowercase();
-    terms.retain(|s| s.to_lowercase() != folded);
-    terms.insert(0, term.to_owned());
-    terms.truncate(10);
-    true
-}
-
 impl Library {
     fn save_recent_searches(&mut self) {
         if let Some(server) = &self.server
@@ -206,7 +153,7 @@ impl Library {
 
     pub(in crate::ui) fn remember_search(&mut self) {
         if let Screen::Search(term) = &self.state.screen
-            && remember(&mut self.recent_searches, term)
+            && remember_search(&mut self.recent_searches, term)
         {
             self.save_recent_searches();
         }
@@ -220,7 +167,7 @@ impl Library {
         self.state.search = SearchState {
             request,
             federated: servers.len() > 1,
-            pending_categories: servers.len() * SearchGroup::ALL.len(),
+            progress: ProgressiveSearch::new(servers.len()),
             ..Default::default()
         };
         self.message.clear();
@@ -335,15 +282,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || {
-                let page = kind.on_server(&server, &term, start, SEARCH_BATCH)?;
-                if start > 0 && page.items.is_empty() && page.total_record_count > 0 {
-                    let last = page.total_record_count.saturating_sub(SEARCH_BATCH);
-                    let page = kind.on_server(&server, &term, last, SEARCH_BATCH)?;
-                    return Ok((last, page));
-                }
-                Ok((start, page))
-            },
+            move || kind.search_page(&server, &term, start),
             move |s, (start, page), w, cx| {
                 if page.items.is_empty() {
                     s.state.search.groups.remove(index);
@@ -419,7 +358,8 @@ impl Library {
         let state = &self.state.search;
         // Row numbers correspond to the direct children of the scroll container (including headers).
         let mut rows = Vec::new();
-        let mut y = usize::from(self.search_pending()) + usize::from(!state.failures.is_empty());
+        let mut y =
+            usize::from(self.search_pending()) + usize::from(!state.progress.failures().is_empty());
         if !state.hero.is_empty() {
             rows.push((y, &state.hero[..1 + usize::from(state.target.is_some())]));
             y += 1;
@@ -473,7 +413,7 @@ impl Library {
 
 impl Library {
     fn search_pending(&self) -> bool {
-        self.state.search.pending_categories > 0
+        self.state.search.progress.pending()
             || self.search_delay.is_some()
             || self.state.search.request == 0
     }
@@ -819,12 +759,13 @@ impl Library {
                         .py_2()
                         .children(accessibility::status(status)),
                 );
-            } else if state.groups.is_empty() && state.failures.is_empty() {
+            } else if state.groups.is_empty() && state.progress.failures().is_empty() {
                 body = body.child(self.empty("No matching titles or people."));
             }
-            if !state.failures.is_empty() {
+            if !state.progress.failures().is_empty() {
                 let message = state
-                    .failures
+                    .progress
+                    .failures()
                     .iter()
                     .map(|(host, kinds)| format!("Couldn’t search {} on {host}.", kinds.join(", ")))
                     .collect::<Vec<_>>()
@@ -920,40 +861,5 @@ impl Library {
                     .map(|keys| self.search_keypad(keys, cx)),
             )
             .child(body)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Item, best_title, remember};
-
-    fn item(id: &str, kind: &str, name: &str) -> Item {
-        serde_json::from_value(serde_json::json!({ "Id": id, "Name": name, "Type": kind })).unwrap()
-    }
-
-    #[test]
-    fn best_match_prefers_an_exact_show_over_an_episode_or_partial_title() {
-        let hits = [
-            item("episode", "Episode", "Fallout"),
-            item("movie", "Movie", "The Fallout"),
-            item("show", "Series", "Fallout"),
-        ];
-        assert_eq!(best_title("  FALLOUT ", hits.iter()).unwrap().id, "show");
-        let people = [item("person", "Person", "Fallout")];
-        assert!(best_title("fallout", people.iter()).is_none());
-    }
-
-    #[test]
-    fn recent_searches_keep_the_ten_latest_distinct_queries() {
-        let mut terms = Vec::new();
-        for number in 0..12 {
-            remember(&mut terms, &format!("Title {number}"));
-        }
-        assert!(remember(&mut terms, "  TITLE 2  "));
-        assert_eq!(terms[0], "TITLE 2");
-        assert_eq!(terms[1], "Title 11");
-        assert_eq!(terms.len(), 10);
-        assert!(!remember(&mut terms, "TITLE 2"));
-        assert!(!remember(&mut terms, "   "));
     }
 }

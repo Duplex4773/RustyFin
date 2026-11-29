@@ -10,6 +10,48 @@ pub struct MediaChoice {
     pub subtitle: Option<i32>,
 }
 
+/// A stream that can be selected in an edition. External audio is excluded from
+/// original-file playback. A host can apply renderer-specific subtitle limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectableTrack {
+    Audio(i32),
+    Subtitle(i32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubtitleChoice {
+    Default,
+    Off,
+    Track(i32),
+}
+
+impl SubtitleChoice {
+    pub fn saved_index(self) -> Option<i32> {
+        match self {
+            Self::Default => None,
+            Self::Off => Some(-1),
+            Self::Track(index) => Some(index),
+        }
+    }
+}
+
+impl Stream {
+    pub fn selection(&self) -> Option<SelectableTrack> {
+        let index = self.index?;
+        match self.kind.as_str() {
+            "Audio" if !self.is_external => Some(SelectableTrack::Audio(index)),
+            "Subtitle" => Some(SelectableTrack::Subtitle(index)),
+            _ => None,
+        }
+    }
+}
+
+impl Item {
+    pub fn editions(&self) -> &[Source] {
+        self.media_sources.as_deref().unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Chapter {
@@ -27,7 +69,7 @@ pub struct Segment {
 }
 impl Segment {
     pub fn active(&self, seconds: f64) -> bool {
-        let at = (seconds * 10_000_000.) as u64;
+        let at = crate::timeline::ticks_from_seconds(seconds);
         self.start_ticks <= at && at < self.end_ticks
     }
 }

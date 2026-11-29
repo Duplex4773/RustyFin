@@ -107,67 +107,44 @@ impl Route {
 
 #[cfg(any(windows, test))]
 fn windows_video_route(streams: &[Stream]) -> Result<Route> {
-    let video: Vec<_> = streams.iter().filter(|s| s.kind == "Video").collect();
+    let facts = hdr::VideoFacts::from_streams(streams);
     ensure!(
-        !video.is_empty(),
+        facts.track_count > 0,
         "Jellyfin has no video stream details for this source. Refresh its media information and retry."
     );
-    for s in &video {
-        if !s.is_dolby_vision() {
-            continue;
-        }
-        let range = s
-            .video_range_type
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_uppercase();
+    if let Some(dolby) = facts.dolby {
         ensure!(
-            video.len() == 1,
+            facts.track_count == 1,
             "This source contains multiple video tracks. Native Dolby Vision track selection is unavailable."
         );
         ensure!(
-            range != "DOVIINVALID" && s.rpu_present_flag != Some(0),
+            dolby.metadata_valid(),
             "Jellyfin reports invalid or missing Dolby Vision metadata."
         );
-        let profile = s.dv_profile.context("Jellyfin identified Dolby Vision but did not report a profile. Refresh this title’s media information.")?;
-        let family = match s
-            .codec
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        let profile = dolby.profile().context("Jellyfin identified Dolby Vision but did not report a profile. Refresh this title’s media information.")?;
+        let family = match dolby.codec().as_str() {
             "hevc" | "h265" => "dvhe",
             "h264" | "avc" => "dvav",
             other => bail!("Native Dolby Vision playback for the {other} codec is unsupported."),
         };
         if profile == 7 {
             ensure!(
-                family == "dvhe" && s.el_present_flag != Some(0),
+                family == "dvhe" && !dolby.explicitly_missing_enhancement(),
                 "Invalid Dolby Vision Profile 7 stream configuration."
             );
             return Ok(Route::Profile7);
         }
         ensure!(
-            s.el_present_flag != Some(1) && !range.contains("WITHEL"),
+            !dolby.has_enhancement(),
             "Dolby Vision profile {profile} with an enhancement layer is unsupported."
         );
         return Ok(Route::Dolby(format!("{family}.{profile:02}")));
     }
-    // A legacy server can return HEVC with no dynamic range analysis at all.
-    // Avoid sending an unidentified Dolby-capable stream through mpv.
-    for s in video {
-        ensure!(
-            s.video_range_type
-                .as_deref()
-                .is_some_and(|v| !v.is_empty() && !v.eq_ignore_ascii_case("Unknown"))
-                || matches!(
-                    s.codec.as_deref(),
-                    Some("mpeg2video" | "mpeg4" | "vp8" | "vp9" | "vc1")
-                ),
-            "Jellyfin has not identified the video range. Refresh this title’s media information before playback."
-        );
-    }
+    // Avoid sending an unidentified Dolby-capable stream through mpv on Windows.
+    ensure!(
+        facts.all_ranges_known,
+        "Jellyfin has not identified the video range. Refresh this title’s media information before playback."
+    );
     Ok(Route::Mpv)
 }
 
@@ -180,6 +157,13 @@ pub struct PlayRequest {
     pub allow_passthrough: bool,
     pub start_paused: bool,
 }
+impl PlayRequest {
+    pub fn restore_position(&mut self, state: rustyfin_core::session::ResumeState) {
+        self.resume = state.position;
+        self.start_paused = state.paused;
+    }
+}
+
 impl std::ops::Deref for PlayRequest {
     type Target = OriginalPlayback;
     fn deref(&self) -> &Self::Target {
@@ -215,10 +199,7 @@ impl TryFrom<OriginalPlayback> for PlayRequest {
 }
 #[cfg(target_os = "linux")]
 fn linux_mpv_route(streams: &[Stream]) -> Route {
-    if streams
-        .iter()
-        .any(|stream| stream.kind == "Video" && stream.is_dolby_vision())
-    {
+    if hdr::VideoFacts::from_streams(streams).dolby.is_some() {
         Route::MpvDolby
     } else {
         Route::Mpv
@@ -387,24 +368,7 @@ pub fn restore(account: Account) -> Result<Server> {
 
 pub fn connect(address: &str) -> Result<Server> {
     let root = crate::preferences::directory()?;
-    std::fs::create_dir_all(&root)?;
-    let lock = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(root.join("installation.lock"))?;
-    lock.lock()?;
-    let path = root.join("installation.json");
-    let id = match crate::preferences::load::<Option<String>>(&path)? {
-        Some(id) => id,
-        None => {
-            let id = uuid::Uuid::new_v4().to_string();
-            crate::preferences::save(&path, &id)?;
-            id
-        }
-    };
-    drop(lock);
+    let id = account::installation_id(&root, || uuid::Uuid::new_v4().to_string())?;
     Server::new(address, config(id)?)
 }
 

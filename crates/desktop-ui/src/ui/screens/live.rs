@@ -1,5 +1,5 @@
 use super::*;
-use crate::jellyfin::live::local_time;
+use crate::jellyfin::live::{RecordingKind, local_time};
 
 impl Library {
     pub(super) fn live_view(&self, cx: &mut Context<Self>) -> Div {
@@ -135,15 +135,9 @@ impl Library {
                             .child(title(item.name.clone(), 16.))
                             .child(label(time, 13., MUTED)),
                     );
-                    for (series, name) in [(false, "Record"), (true, "Record series")] {
-                        if series && item.is_series != Some(true) {
-                            continue;
-                        }
-                        let active = if series {
-                            item.series_timer_id.is_some()
-                        } else {
-                            item.timer_id.is_some()
-                        };
+                    for (kind, active) in item.programme().recording_options() {
+                        let series = kind == RecordingKind::Series;
+                        let name = if series { "Record series" } else { "Record" };
                         if active {
                             row = row.child(label("Scheduled", 13., TEXT));
                             continue;

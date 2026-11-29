@@ -3,6 +3,7 @@ use anyhow::{Result, ensure};
 #[path = "video/software.rs"]
 mod software;
 use libloading::Library;
+use rustyfin_mpv::render::{Framebuffer, GlInit, RenderContext};
 use software::SoftwareVideo;
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
@@ -28,9 +29,6 @@ const GL_COLOR_ATTACHMENT0: u32 = 0x8ce0;
 const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8cd5;
 const GL_RGBA8: u32 = 0x8058;
 const GL_PACK_ROW_LENGTH: u32 = 0x0d02;
-const API_TYPE: c_int = 1;
-const BLOCK_FOR_TARGET_TIME: c_int = 12;
-const FRAME_CHANGED: u64 = 1;
 const GL_RENDERER: u32 = 0x1f01;
 const GL_BGRA: u32 = 0x80e1;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
@@ -91,42 +89,6 @@ unsafe extern "C" {
     );
 }
 
-#[repr(C)]
-struct Param {
-    kind: c_int,
-    value: Pointer,
-}
-
-impl Param {
-    fn end() -> Self {
-        Self {
-            kind: 0,
-            value: ptr::null_mut(),
-        }
-    }
-
-    fn input<T>(kind: c_int, value: &mut T) -> Self {
-        Self {
-            kind,
-            value: ptr::from_mut(value).cast(),
-        }
-    }
-}
-
-#[repr(C)]
-struct GlInit {
-    get_proc_address: unsafe extern "C" fn(Pointer, *const c_char) -> Pointer,
-    context: Pointer,
-}
-
-#[repr(C)]
-struct Fbo {
-    name: c_int,
-    width: c_int,
-    height: c_int,
-    internal_format: c_int,
-}
-
 unsafe extern "C" fn gl_proc(_: Pointer, name: *const c_char) -> Pointer {
     unsafe { eglGetProcAddress(name) }
 }
@@ -140,22 +102,12 @@ pub(super) struct GlVideo {
     framebuffer: u32,
     renderer: String,
     color: u32,
-    mpv: Pointer,
-    free: unsafe extern "C" fn(Pointer),
-    update: unsafe extern "C" fn(Pointer) -> u64,
-    render: unsafe extern "C" fn(Pointer, *mut Param) -> c_int,
+    mpv: Option<RenderContext>,
 }
 
 impl GlVideo {
     pub(super) fn new(handle: Pointer, library: &Library) -> Result<Self> {
         unsafe {
-            let create = library
-                .get::<unsafe extern "C" fn(*mut Pointer, Pointer, *mut Param) -> c_int>(
-                    b"mpv_render_context_create\0",
-                )?;
-            let free = *library.get(b"mpv_render_context_free\0")?;
-            let update = *library.get(b"mpv_render_context_update\0")?;
-            let render = *library.get(b"mpv_render_context_render\0")?;
             let display =
                 eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, ptr::null_mut(), ptr::null());
             ensure!(
@@ -171,10 +123,7 @@ impl GlVideo {
                 framebuffer: 0,
                 renderer: String::new(),
                 color: 0,
-                mpv: ptr::null_mut(),
-                free,
-                update,
-                render,
+                mpv: None,
             };
             ensure!(eglBindAPI(EGL_OPENGL_API) != 0, "Could not select OpenGL.");
             let attributes = [
@@ -238,24 +187,14 @@ impl GlVideo {
             );
             glGenFramebuffers(1, &mut video.framebuffer);
             glGenRenderbuffers(1, &mut video.color);
-            let mut init = GlInit {
-                get_proc_address: gl_proc,
-                context: ptr::null_mut(),
-            };
-            let mut params = [
-                Param {
-                    kind: API_TYPE,
-                    value: c"opengl".as_ptr().cast_mut().cast(),
+            video.mpv = Some(RenderContext::opengl(
+                handle,
+                library,
+                GlInit {
+                    get_proc_address: gl_proc,
+                    context: ptr::null_mut(),
                 },
-                Param::input(2, &mut init),
-                Param::end(),
-            ];
-            let mut context = ptr::null_mut();
-            ensure!(
-                create(&mut context, handle, params.as_mut_ptr()) >= 0,
-                "Could not initialize libmpv's OpenGL renderer."
-            );
-            video.mpv = context;
+            )?);
             Ok(video)
         }
     }
@@ -287,33 +226,25 @@ impl GlVideo {
 
     pub(super) fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
         let resized = self.size != (width, height);
-        let flags = unsafe { (self.update)(self.mpv) };
-        if !resized && flags & FRAME_CHANGED == 0 {
+        let changed = self.mpv.as_mut().unwrap().frame_changed();
+        if !resized && !changed {
             return Ok(None);
         }
         if resized {
             self.resize(width, height)?;
         }
-        let mut fbo = Fbo {
+        let mut fbo = Framebuffer {
             name: self.framebuffer.try_into()?,
             width: width.try_into()?,
             height: height.try_into()?,
             internal_format: GL_RGBA8 as c_int,
         };
-        let mut flip = 1;
-        let mut wait = 0;
-        let mut params = [
-            Param::input(3, &mut fbo),
-            Param::input(4, &mut flip),
-            Param::input(BLOCK_FOR_TARGET_TIME, &mut wait),
-            Param::end(),
-        ];
         let mut frame = image::RgbaImage::new(width, height);
         unsafe {
-            ensure!(
-                (self.render)(self.mpv, params.as_mut_ptr()) >= 0,
-                "Could not render the video frame."
-            );
+            self.mpv
+                .as_mut()
+                .unwrap()
+                .render_gl(&mut fbo, true, false)?;
             glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
             glPixelStorei(GL_PACK_ROW_LENGTH, 0);
@@ -343,9 +274,7 @@ impl GlVideo {
 impl Drop for GlVideo {
     fn drop(&mut self) {
         unsafe {
-            if !self.mpv.is_null() {
-                (self.free)(self.mpv);
-            }
+            drop(self.mpv.take());
             if !self.surface.is_null() {
                 glDeleteFramebuffers(1, &self.framebuffer);
                 glDeleteRenderbuffers(1, &self.color);

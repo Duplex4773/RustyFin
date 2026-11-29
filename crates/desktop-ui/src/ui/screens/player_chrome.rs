@@ -273,20 +273,14 @@ impl Library {
         } else {
             SEEK_TRACK
         };
-        let buffered = if duration > 0. && p.status.buffered_end.is_finite() {
-            (p.status.buffered_end / duration).clamp(0., 1.) as f32
-        } else {
-            0.
-        };
+        use rustyfin_core::buffering::{fraction, range_to_duration};
+        let buffered = fraction(p.status.buffered_end, duration);
         let ranges = p.status.buffered_ranges.clone();
         let chapters = self
             .playing
             .iter()
             .flat_map(|item| item.chapters.iter().flatten())
-            .filter_map(|c| {
-                let at = c.start_position_ticks as f64 / 10_000_000.;
-                (at > 0. && at < duration).then(|| (at / duration) as f32)
-            })
+            .filter_map(|c| c.marker_fraction(duration).map(|fraction| fraction as f32))
             .collect::<Vec<_>>();
         let rail = self.controls.seek_rail.clone();
         let mut remaining = overlay_text(
@@ -354,9 +348,12 @@ impl Library {
                                 rgba(OSD_BUFFER),
                             );
                         } else {
-                            for &(a, b) in ranges.iter() {
-                                let start = (a / duration).clamp(0., 1.) as f32;
-                                let end = (b / duration).clamp(0., 1.) as f32;
+                            for (a, b) in ranges
+                                .iter()
+                                .filter_map(|&(a, b)| range_to_duration(a, b, duration))
+                            {
+                                let start = fraction(a, duration);
+                                let end = fraction(b, duration);
                                 mark(
                                     left + width * start,
                                     width * (end - start),
@@ -827,7 +824,8 @@ impl Library {
                 _ => show_bar,
             }) && g.active(p.status.position)
         })?;
-        let end = (segment.end_ticks as f64 / 10_000_000.).min(p.status.duration);
+        let end =
+            rustyfin_core::timeline::seconds_from_ticks(segment.end_ticks).min(p.status.duration);
         let start = segment.start_ticks;
         if end <= p.status.position {
             return None;

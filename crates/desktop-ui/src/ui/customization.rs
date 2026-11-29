@@ -21,10 +21,7 @@ trait ValidateShortcuts {
 }
 impl ValidateShortcuts for Preferences {
     fn validate(&self) -> Result<()> {
-        anyhow::ensure!(
-            (16..=72).contains(&self.subtitle_size),
-            "Subtitle size must be between 16 and 72."
-        );
+        self.validate_portable()?;
         let mut used = HashSet::new();
         for &(id, _, default) in SHORTCUTS {
             let key = self.binding(id, default);
@@ -91,11 +88,7 @@ impl Library {
             .as_ref()
             .and_then(Server::identity)
             .map(|a| a.key());
-        let settings = Preferences {
-            discord_app: None,
-            anime_sync: false,
-            ..self.prefs.clone()
-        };
+        let settings = self.prefs.portable_copy();
         let save = export.then(|| {
             cx.prompt_for_new_path(
                 &PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()),
@@ -137,8 +130,7 @@ impl Library {
                 }
                 match result {
                     Ok(Some(mut prefs)) => {
-                        prefs.discord_app.clone_from(&s.prefs.discord_app);
-                        prefs.anime_sync = s.prefs.anime_sync;
+                        prefs.restore_device_settings(&s.prefs);
                         s.rotate = prefs.rotate;
                         s.prefs = prefs;
                         s.reset_home_cache();

@@ -1,11 +1,11 @@
 use super::*;
-use crate::jellyfin::Stream;
+use crate::jellyfin::file_info::{FileInfo, TrackInfo};
 
 type Field = (&'static str, Option<String>);
 
-fn dimensions(stream: &Stream) -> Option<String> {
-    let (w, h) = stream.width.zip(stream.height)?;
-    (w > 0 && h > 0).then(|| format!("{w} × {h}"))
+fn dimensions(track: &TrackInfo<'_>) -> Option<String> {
+    let (w, h) = track.dimensions?;
+    Some(format!("{w} × {h}"))
 }
 
 fn number(value: f64, precision: usize) -> String {
@@ -15,9 +15,9 @@ fn number(value: f64, precision: usize) -> String {
         .to_owned()
 }
 
-fn frame_rate(stream: &Stream) -> Option<String> {
-    stream
-        .frame_rate()
+fn frame_rate(track: &TrackInfo<'_>) -> Option<String> {
+    track
+        .frame_rate
         .map(|fps| format!("{} fps", number(fps, 3)))
 }
 
@@ -50,34 +50,26 @@ fn duration(seconds: u64) -> String {
     }
 }
 
-fn detail(value: &Option<String>) -> Option<String> {
-    value
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
-        .map(str::to_owned)
-}
-
-fn codec_profile(stream: &Stream) -> Option<String> {
-    let values = [stream.codec_name(), detail(&stream.profile)];
+fn codec_profile(track: &TrackInfo<'_>) -> Option<String> {
+    let values = [track.codec.as_deref(), track.profile];
     let values: Vec<_> = values.into_iter().flatten().collect();
     (!values.is_empty()).then(|| values.join(" · "))
 }
 
-fn dynamic_range(stream: &Stream) -> Option<String> {
-    stream.range().map(|range| {
+fn dynamic_range(track: &TrackInfo<'_>) -> Option<String> {
+    track.dynamic_range.as_ref().map(|range| {
         if range == "DV" {
             "Dolby Vision".into()
         } else {
-            range
+            range.clone()
         }
     })
 }
 
-fn channels(stream: &Stream) -> Option<String> {
-    match (detail(&stream.channel_layout), stream.channels) {
+fn channels(track: &TrackInfo<'_>) -> Option<String> {
+    match (track.channel_layout, track.stream.channels) {
         (Some(layout), Some(n)) => Some(format!("{layout} ({n} ch)")),
-        (Some(layout), None) => Some(layout),
+        (Some(layout), None) => Some(layout.to_owned()),
         (None, n) => n.map(|n| format!("{n} ch")),
     }
 }
@@ -142,24 +134,25 @@ fn section(name: impl Into<SharedString>, glyph: &'static str) -> Div {
         )
 }
 
-fn track(name: String, glyph: &'static str, stream: &Stream) -> Div {
+fn track(name: String, glyph: &'static str, track: TrackInfo<'_>) -> Div {
+    let stream = track.stream;
     let mut values = vec![
-        ("Codec", stream.codec_name()),
-        ("Profile", detail(&stream.profile)),
-        ("Language", detail(&stream.language)),
-        ("Bitrate", stream.bitrate.filter(|n| *n > 0).map(bitrate)),
+        ("Codec", track.codec.clone()),
+        ("Profile", track.profile.map(str::to_owned)),
+        ("Language", track.language.map(str::to_owned)),
+        ("Bitrate", track.bitrate_bps.map(bitrate)),
     ];
     match stream.kind.as_str() {
         "Video" => values.extend([
-            ("Resolution", dimensions(stream)),
-            ("Aspect ratio", detail(&stream.aspect_ratio)),
-            ("Frame rate", frame_rate(stream)),
-            ("Dynamic range", dynamic_range(stream)),
+            ("Resolution", dimensions(&track)),
+            ("Aspect ratio", track.aspect_ratio.map(str::to_owned)),
+            ("Frame rate", frame_rate(&track)),
+            ("Dynamic range", dynamic_range(&track)),
             ("Bit depth", stream.bit_depth.map(|n| format!("{n} bit"))),
-            ("Pixel format", detail(&stream.pixel_format)),
-            ("Color space", detail(&stream.color_space)),
-            ("Color primaries", detail(&stream.color_primaries)),
-            ("Color transfer", detail(&stream.color_transfer)),
+            ("Pixel format", track.pixel_format.map(str::to_owned)),
+            ("Color space", track.color_space.map(str::to_owned)),
+            ("Color primaries", track.color_primaries.map(str::to_owned)),
+            ("Color transfer", track.color_transfer.map(str::to_owned)),
             (
                 "Scan type",
                 stream
@@ -167,24 +160,17 @@ fn track(name: String, glyph: &'static str, stream: &Stream) -> Div {
                     .map(|i| if i { "Interlaced" } else { "Progressive" }.into()),
             ),
             ("Anamorphic", stream.is_anamorphic.map(yes_no)),
-            (
-                "Level",
-                stream
-                    .level
-                    .filter(|n| n.is_finite() && *n > 0.)
-                    .map(|n| number(n, 2)),
-            ),
+            ("Level", track.level.map(|n| number(n, 2))),
         ]),
         "Audio" => values.extend([
-            ("Channels", channels(stream)),
+            ("Channels", channels(&track)),
             (
                 "Sample rate",
-                stream
-                    .sample_rate
-                    .filter(|n| *n > 0)
+                track
+                    .sample_rate_hz
                     .map(|n| format!("{} kHz", number(f64::from(n) / 1000., 3))),
             ),
-            ("Spatial audio", stream.spatial_audio()),
+            ("Spatial audio", track.spatial_audio),
         ]),
         "Subtitle" => values.extend([
             ("Text based", stream.is_text_subtitle_stream.map(yes_no)),
@@ -196,12 +182,9 @@ fn track(name: String, glyph: &'static str, stream: &Stream) -> Div {
         _ => (),
     }
     values.extend([
-        ("Track title", detail(&stream.title)),
-        (
-            "Stream index",
-            stream.index.filter(|n| *n >= 0).map(|n| n.to_string()),
-        ),
-        ("Time base", detail(&stream.time_base)),
+        ("Track title", track.title.map(str::to_owned)),
+        ("Stream index", track.index.map(|n| n.to_string())),
+        ("Time base", track.time_base.map(str::to_owned)),
     ]);
     let flags = [
         stream.is_default.then_some("Default"),
@@ -210,7 +193,7 @@ fn track(name: String, glyph: &'static str, stream: &Stream) -> Div {
         stream.is_hearing_impaired.then_some("Hearing impaired"),
     ];
     section(name, glyph)
-        .when_some(detail(&stream.display_title), |d, name| {
+        .when_some(track.display_title.map(str::to_owned), |d, name| {
             d.child(label(name, 13., SECONDARY))
         })
         .when(flags.iter().any(Option::is_some), |d| {
@@ -247,33 +230,24 @@ impl Library {
 
     pub(super) fn file_info_rows(&self, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let source = &p.opening_request.source;
-        let streams = source.media_streams.as_deref().unwrap_or_default();
-        let video = streams
-            .iter()
-            .find(|s| s.kind == "Video" && !s.is_attached_pic);
-        let audio = source
-            .selected_audio(self.controls.choice.audio)
-            .ok()
-            .flatten();
-        let runtime = source
-            .run_time_ticks
-            .or_else(|| self.playing.as_ref().and_then(|i| i.run_time_ticks))
-            .filter(|n| *n > 0)
-            .map(|n| n / 10_000_000)
-            .or_else(|| {
-                (p.status.duration.is_finite() && p.status.duration > 0.)
-                    .then(|| p.status.duration.round() as u64)
-            })
-            .map(duration);
-        let format = detail(&source.container).map(|text| text.to_uppercase());
-        let file_size = source.size.filter(|n| *n > 0).map(size);
+        let info = FileInfo::new(
+            source,
+            self.playing.as_ref().and_then(|i| i.run_time_ticks),
+            Some(p.status.duration),
+            self.controls.choice.audio,
+        );
+        let video = info.video.as_ref();
+        let audio = info.audio.as_ref();
+        let runtime = info.duration_seconds.map(duration);
+        let format = info.container.map(str::to_uppercase);
+        let file_size = info.size_bytes.map(size);
         let badges = [
             format.clone(),
             video.and_then(dimensions),
             video.and_then(dynamic_range),
-            video.and_then(Stream::codec_name),
-            audio.and_then(Stream::codec_name),
-            audio.and_then(Stream::spatial_audio),
+            video.and_then(|t| t.codec.clone()),
+            audio.and_then(|t| t.codec.clone()),
+            audio.and_then(|t| t.spatial_audio.clone()),
             file_size.clone(),
             runtime.clone(),
         ];
@@ -286,12 +260,12 @@ impl Library {
             ("Container", format.clone()),
             ("Duration", runtime.clone()),
             ("Total size", file_size.clone()),
-            (
-                "Overall bitrate",
-                source.bitrate.filter(|n| *n > 0).map(bitrate),
-            ),
+            ("Overall bitrate", info.bitrate_bps.map(bitrate)),
             ("Resolution", video.and_then(dimensions)),
-            ("Aspect ratio", video.and_then(|s| detail(&s.aspect_ratio))),
+            (
+                "Aspect ratio",
+                video.and_then(|t| t.aspect_ratio.map(str::to_owned)),
+            ),
             ("Video", video.and_then(codec_profile)),
             ("Frame rate", video.and_then(frame_rate)),
             ("Audio", audio.and_then(codec_profile)),
@@ -338,7 +312,9 @@ impl Library {
             ("File name", name),
             (
                 "Source name",
-                detail(&source.name).filter(|_| path.is_none()),
+                info.source_name
+                    .filter(|_| path.is_none())
+                    .map(str::to_owned),
             ),
             ("Size", file_size),
             ("Container", format),
@@ -372,9 +348,7 @@ impl Library {
             ("Audio", "Audio", "\u{e8d6}"),
             ("Subtitle", "Subtitles", "\u{e7f0}"),
         ] {
-            let tracks = streams
-                .iter()
-                .filter(|t| t.kind == kind && !t.is_attached_pic);
+            let tracks = info.tracks(kind);
             let numbered = kind == "Subtitle" || tracks.clone().nth(1).is_some();
             for (i, stream) in tracks.enumerate() {
                 let name = if numbered {

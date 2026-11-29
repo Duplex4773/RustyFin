@@ -148,53 +148,6 @@ impl Mpv {
     }
 }
 
-impl RenderPasses<'_> {
-    fn dither_depth(&self) -> Option<u8> {
-        // gpu-next exposes libplacebo's final quantization stage through vo-passes.
-        // Source, swapchain and intermediate texture depths can all differ from this.
-        self.fresh
-            .iter()
-            .rev()
-            .chain(self.redraw.iter().rev())
-            .find_map(|pass| {
-                let (_, args) = pass
-                    .desc
-                    .split_once("dithering (")
-                    .or_else(|| pass.desc.split_once("error diffusion ("))?;
-                let (args, _) = args.split_once(" bits)")?;
-                args.rsplit(", ")
-                    .next()?
-                    .parse::<u8>()
-                    .ok()
-                    .filter(|n| *n > 0)
-            })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reports_the_rendered_dither_pass_only() {
-        for (desc, depth) in [
-            ("color encoding, dithering (8 bits)", Some(8)),
-            ("dithering (10 bits), output", Some(10)),
-            ("error diffusion (sierra-lite, 12 bits)", Some(12)),
-            ("color encoding (10 bits)", None),
-        ] {
-            let passes = RenderPasses {
-                fresh: vec![],
-                redraw: vec![RenderPass {
-                    desc: desc.into(),
-                    last: 0,
-                }],
-            };
-            assert_eq!(passes.dither_depth(), depth);
-        }
-    }
-}
-
 impl Metrics {
     fn cache_reply(&mut self, event: &Event) {
         self.values.remove(&Metric::CacheUsed);

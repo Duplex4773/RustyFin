@@ -1,6 +1,10 @@
 //! Playback decisions for one title. Retain the rules across track and renderer changes.
 use crate::jellyfin::{PlaybackEvent, PlaybackReporter, Segment};
-use std::time::{Duration, Instant};
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 /// Keep one instance per logical title, including while its renderer is reattached.
@@ -59,6 +63,88 @@ impl SessionRules {
     }
 }
 
+/// Position and pause state to carry across renderer or track changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResumeState {
+    pub position: f64,
+    pub paused: bool,
+}
+
+impl ResumeState {
+    pub fn capture(seekable: bool, position: f64, paused: bool) -> Self {
+        let position = if seekable && position.is_finite() {
+            position.max(0.)
+        } else {
+            0.
+        };
+        Self { position, paused }
+    }
+}
+
+pub fn sleep_due(at_end: bool, deadline: Option<Instant>, now: Instant) -> bool {
+    at_end || deadline.is_some_and(|end| now >= end)
+}
+
+pub enum QueueAdvance<T, Local> {
+    Stop,
+    Online(T),
+    Offline(Local),
+    LookUpEpisode,
+}
+
+/// An explicit empty queue and an exhausted offline queue both end playback.
+pub fn advance_queue<T, Local>(
+    sleeping: bool,
+    offline: bool,
+    local: &mut std::collections::VecDeque<Local>,
+    explicit: &mut Option<std::collections::VecDeque<T>>,
+    successor: &mut Option<T>,
+    look_up_episode: bool,
+) -> QueueAdvance<T, Local> {
+    if sleeping {
+        local.clear();
+        return QueueAdvance::Stop;
+    }
+    if offline {
+        return local
+            .pop_front()
+            .map_or(QueueAdvance::Stop, QueueAdvance::Offline);
+    }
+    if let Some(queue) = explicit {
+        return queue
+            .pop_front()
+            .map_or(QueueAdvance::Stop, QueueAdvance::Online);
+    }
+    match successor.take() {
+        Some(next) => QueueAdvance::Online(next),
+        None if look_up_episode => QueueAdvance::LookUpEpisode,
+        None => QueueAdvance::Stop,
+    }
+}
+
+/// Validate command inputs before passing them to either renderer.
+pub fn seek_offset(seconds: f64) -> anyhow::Result<f64> {
+    anyhow::ensure!(seconds.is_finite(), "Enter a finite seek position.");
+    Ok(seconds)
+}
+
+pub fn seek_position(seconds: f64) -> anyhow::Result<f64> {
+    Ok(seek_offset(seconds)?.max(0.))
+}
+
+pub fn playback_speed(rate: f64) -> anyhow::Result<f64> {
+    anyhow::ensure!(
+        rate.is_finite() && rate > 0.,
+        "Enter a positive playback rate."
+    );
+    Ok(rate)
+}
+
+pub fn playback_volume(volume: f64) -> anyhow::Result<f64> {
+    anyhow::ensure!(volume.is_finite(), "Enter a finite volume.");
+    Ok(volume.clamp(0., 1.))
+}
+
 pub struct PendingReport {
     owner: PlaybackReporter,
     event: PlaybackEvent,
@@ -69,6 +155,54 @@ impl PendingReport {
     /// Deliver on a worker in emission order. The prepared media owns the reporting destination.
     pub fn deliver(self) -> anyhow::Result<()> {
         self.owner.report(self.event, self.seconds, self.paused)
+    }
+}
+
+enum Delivery {
+    Report(PendingReport),
+    Barrier(Box<dyn FnOnce() + Send>),
+}
+
+/// Deliver reports in emission order, including across consecutive titles.
+pub struct ReportQueue {
+    sender: mpsc::Sender<Delivery>,
+    worker: thread::JoinHandle<bool>,
+}
+
+impl ReportQueue {
+    pub fn new(on_failure: impl Fn() + Send + 'static) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut delivered = true;
+            for message in receiver {
+                match message {
+                    Delivery::Report(report) => {
+                        if report.deliver().is_err() {
+                            delivered = false;
+                            on_failure();
+                        }
+                    }
+                    Delivery::Barrier(done) => done(),
+                }
+            }
+            delivered
+        });
+        Self { sender, worker }
+    }
+
+    pub fn submit(&self, report: PendingReport) -> bool {
+        self.sender.send(Delivery::Report(report)).is_ok()
+    }
+
+    /// Run a completion callback on the delivery worker after all earlier reports.
+    pub fn after_pending(&self, done: impl FnOnce() + Send + 'static) -> bool {
+        self.sender.send(Delivery::Barrier(Box::new(done))).is_ok()
+    }
+
+    /// Wait for the worker to finish. Call from a host background thread.
+    pub fn finish(self) -> bool {
+        drop(self.sender);
+        self.worker.join().unwrap_or(false)
     }
 }
 
@@ -166,7 +300,7 @@ impl SessionRules {
         }
         self.skipped = Some(segment.start_ticks);
         self.outro_deadline = None;
-        Some(segment.end_ticks as f64 / 10_000_000.)
+        Some(crate::timeline::seconds_from_ticks(segment.end_ticks))
     }
 }
 
@@ -182,6 +316,55 @@ pub fn in_credits(position: f64, duration: f64, segments: &[Segment]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_and_explicit_queue_take_precedence_over_the_automatic_episode() {
+        use std::collections::VecDeque;
+        let mut local = VecDeque::from([2]);
+        let mut explicit = Some(VecDeque::new());
+        let mut successor = Some(3);
+        assert!(matches!(
+            advance_queue(
+                false,
+                false,
+                &mut local,
+                &mut explicit,
+                &mut successor,
+                true
+            ),
+            QueueAdvance::Stop
+        ));
+        assert_eq!(successor, Some(3));
+        assert!(matches!(
+            advance_queue(false, true, &mut local, &mut explicit, &mut successor, true),
+            QueueAdvance::Offline(2)
+        ));
+        assert!(matches!(
+            advance_queue(true, false, &mut local, &mut None, &mut successor, true),
+            QueueAdvance::Stop
+        ));
+        assert_eq!(successor, Some(3));
+    }
+
+    #[test]
+    fn replacement_keeps_pause_and_clears_unseekable_positions() {
+        assert_eq!(
+            ResumeState::capture(true, 41.7, true),
+            ResumeState {
+                position: 41.7,
+                paused: true
+            }
+        );
+        assert_eq!(
+            ResumeState::capture(false, 41.7, true),
+            ResumeState {
+                position: 0.,
+                paused: true
+            }
+        );
+        assert!(seek_offset(f64::INFINITY).is_err());
+        assert_eq!(seek_position(-10.).unwrap(), 0.);
+    }
 
     fn marker(kind: &str, start: u64, end: u64) -> Segment {
         Segment {

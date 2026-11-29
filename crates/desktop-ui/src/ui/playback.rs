@@ -171,8 +171,7 @@ pub(super) enum EpisodeDirection {
 pub(super) struct Retry {
     pub item: Item,
     pub choice: MediaChoice,
-    pub position: f64,
-    pub paused: bool,
+    pub resume: rustyfin_core::session::ResumeState,
     pub offline: Option<crate::jellyfin::offline::Download>,
     pub dolby: bool,
 }
@@ -183,6 +182,7 @@ pub(super) struct Prepared {
     segments: Vec<Segment>,
     lyrics: Vec<crate::jellyfin::Lyric>,
     warning: String,
+    preference_warning: Option<crate::jellyfin::PlaybackWarning>,
 }
 
 fn prepare(
@@ -190,7 +190,7 @@ fn prepare(
     item: Item,
     position: Option<f64>,
     prefs: preferences::Preferences,
-    selected: Option<MediaChoice>,
+    selected: crate::jellyfin::PlaybackSelection,
     sdr: Option<crate::player::SdrOutput>,
 ) -> Result<Prepared> {
     let crate::jellyfin::PreparedMedia {
@@ -199,7 +199,8 @@ fn prepare(
         request,
         segments,
         lyrics,
-    } = server.prepare_original(item, position, selected)?;
+        warning: preference_warning,
+    } = server.prepare_original_with_selection(item, position, selected)?;
     let mut request = PlayRequest::try_from(request)?;
     let mut prefs = prefs;
     if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
@@ -233,6 +234,7 @@ fn prepare(
         request,
         segments,
         warning,
+        preference_warning,
     })
 }
 
@@ -260,12 +262,7 @@ impl Library {
             Ok(false) => {}
         }
         let mut request = player.opening_request.clone();
-        request.resume = if player.seekable {
-            player.status.position
-        } else {
-            0.
-        };
-        request.start_paused = player.status.paused;
+        request.restore_position(player.resume_state());
         self.sync_native_subtitle_request(&mut request);
         self.release_player();
         self.prefs.audio_endpoint = id;
@@ -321,7 +318,7 @@ impl Library {
                 };
                 cx.background_executor()
                     .spawn(async move {
-                        validate_shader_file(&path)?;
+                        rustyfin_core::shader_file::validate_import(&path)?;
                         Ok(Some(Shader::Custom(path)))
                     })
                     .await
@@ -438,7 +435,8 @@ impl Library {
         let sdr = crate::player::sdr_output(w);
         let choice = (item.showcase_source.is_some() && self.state.choice.source.is_some()
             && matches!(&self.state.screen, Screen::Detail(i, _) if i.id == item.id && i.origin == item.origin))
-            .then(|| self.state.choice.clone());
+            .then(|| crate::jellyfin::PlaybackSelection::Saved(self.state.choice.clone()))
+            .unwrap_or_default();
         self.work(
             w,
             cx,
@@ -465,7 +463,18 @@ impl Library {
         let Some(item) = self.controls.episodes.items().get(index).cloned() else {
             return;
         };
-        if self.playing.as_ref().is_some_and(|i| i.id == item.id) {
+        let account = self
+            .server
+            .as_ref()
+            .and_then(Server::identity)
+            .map(|a| a.key());
+        if let Some(target) = item.reference(account.as_deref())
+            && self
+                .playing
+                .as_ref()
+                .and_then(|i| i.reference(account.as_deref()))
+                == Some(target)
+        {
             self.back_player_menu(w, cx);
             return;
         }
@@ -477,12 +486,24 @@ impl Library {
             return;
         }
         if self.downloads.playing.is_some() {
-            let ready = self.downloads.profile.as_ref().and_then(|profile| {
-                self.downloads
-                    .records
-                    .iter()
-                    .find(|d| d.item.id == item.id && d.ready(profile))
-            });
+            let account = self
+                .server
+                .as_ref()
+                .and_then(Server::identity)
+                .map(|a| a.key());
+            let ready = self
+                .downloads
+                .profile
+                .as_ref()
+                .zip(account.as_deref())
+                .and_then(|(profile, account)| {
+                    let target = item.reference(Some(account))?;
+                    self.downloads.records.iter().find(|d| {
+                        d.reference(account)
+                            .is_some_and(|edition| edition.item == target)
+                            && d.ready(profile)
+                    })
+                });
             if let Some(download) = ready.cloned() {
                 self.play_download(download, w, cx);
             } else {
@@ -501,7 +522,16 @@ impl Library {
         self.work(
             w,
             cx,
-            move || Ok(prepare(&server, item, None, prefs, None, sdr)),
+            move || {
+                Ok(prepare(
+                    &server,
+                    item,
+                    None,
+                    prefs,
+                    crate::jellyfin::PlaybackSelection::Profile,
+                    sdr,
+                ))
+            },
             move |s, prepared, w, cx| {
                 if s.generation != generation {
                     return Ok(());
@@ -545,6 +575,12 @@ impl Library {
         self.controls.subtitle_notice.clear();
         self.controls.native_subtitle_index = None;
         self.controls.warning = prepared.warning;
+        if let Some(warning) = prepared.preference_warning {
+            self.controls.profile_notice = Some((warning.message(), Instant::now()));
+            if self.controls.warning.is_empty() {
+                self.controls.warning = warning.message().into();
+            }
+        }
         self.controls.speed = 1.;
         self.controls.zoom = 1.;
         self.controls.delay = 0.;
@@ -588,14 +624,45 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(player) = self.player.as_ref() else {
-            return;
-        };
-        if player.mpv() || self.downloads.playing.is_some() {
-            self.switch_tracks(choice, w, cx);
+        if self.busy {
             return;
         }
-        if self.busy || self.downloads.playing.is_some() || !player.status.ready {
+        let Some(player) = self.player.as_ref().filter(|p| p.status.ready) else {
+            return;
+        };
+        if player.mpv() {
+            let Some(index) = choice.subtitle else { return };
+            let requested = (index >= 0).then_some(index);
+            if let Some(index) = requested {
+                let Some(track) = player.opening_request.source.subtitle_track(index) else {
+                    self.controls.warning = "The selected subtitle track is unavailable.".into();
+                    cx.notify();
+                    return;
+                };
+                if track.is_external {
+                    self.switch_tracks(choice, w, cx);
+                    return;
+                }
+            }
+            let player = self.player.as_mut().unwrap();
+            match player.select_mpv_subtitle(requested) {
+                Ok(()) => {
+                    self.controls.warning.clear();
+                    self.controls.choice = choice.clone();
+                    if self.downloads.playing.is_none()
+                        && let Some(item) = self.playing.clone()
+                        && let Some(server) = self.source_server(item.origin.as_deref())
+                    {
+                        self.save_track_choice(choice, &server, &item);
+                    }
+                }
+                Err(error) => self.controls.warning = format!("Subtitle track unchanged. {error}"),
+            }
+            cx.notify();
+            return;
+        }
+        if self.downloads.playing.is_some() {
+            self.switch_tracks(choice, w, cx);
             return;
         }
         let (Some(item), Some(index)) = (self.playing.clone(), choice.subtitle) else {
@@ -813,12 +880,12 @@ impl Library {
                 let mut prepared = prepare(
                     &server,
                     retry.item,
-                    Some(retry.position),
+                    Some(retry.resume.position),
                     prefs,
-                    Some(retry.choice),
+                    crate::jellyfin::PlaybackSelection::Saved(retry.choice),
                     sdr,
                 )?;
-                prepared.request.start_paused = retry.paused;
+                prepared.request.restore_position(retry.resume);
                 Ok(prepared)
             },
             Self::play_prepared,
@@ -896,8 +963,7 @@ impl Library {
                 }
             }
             crate::player::prepare_route(&mut request, crate::player::sdr_output(w), &prefs);
-            request.resume = player.status.position;
-            request.start_paused = player.status.paused;
+            request.restore_position(player.resume_state());
             request.allow_passthrough = prefs.passthrough;
             request.subtitle_size = prefs.subtitle_size;
             let panel = player.panel_open;
@@ -948,14 +1014,13 @@ impl Library {
         self.work(
             w,
             cx,
-            move || prepare(&server, item, None, prefs, Some(key), sdr),
+            move || prepare(&server, item, None, prefs, crate::jellyfin::PlaybackSelection::Explicit(key), sdr),
             move |s, mut prepared, w, cx| {
                 let Some(p) = &s.player else { return Ok(()) };
                 if s.generation != generation {
                     return Ok(());
                 }
-                prepared.request.resume = p.status.position;
-                prepared.request.start_paused = p.status.paused;
+                prepared.request.restore_position(p.resume_state());
                 let open = p.panel_open;
                 let menu = s.controls.menu;
                 s.release_player();
@@ -1051,9 +1116,18 @@ impl Library {
         self.controls.episode_hover = None;
         let queued = self.controls.queue.is_some()
             || self.downloads.playing.is_some() && !self.downloads.queue.is_empty();
+        let account = self
+            .server
+            .as_ref()
+            .and_then(Server::identity)
+            .map(|a| a.key());
         if direction == EpisodeDirection::Next
             && queued
-            && self.next_title().is_some_and(|next| next.id == item.id)
+            && let Some(target) = item.reference(account.as_deref())
+            && self
+                .next_title()
+                .and_then(|next| next.reference(account.as_deref()))
+                == Some(target)
         {
             self.advance(w, cx);
         } else {
@@ -1082,34 +1156,22 @@ impl Library {
                     .downloads
                     .records
                     .iter()
-                    .filter(|d| {
-                        d.item.kind == "Episode"
-                            && d.item.series_id.is_some()
-                            && d.item.series_id == item.series_id
-                            && d.item.id != item.id
-                    })
+                    .filter(|d| d.item.series_id == item.series_id)
                     .cloned()
                     .collect::<Vec<_>>();
                 (profile.clone(), candidates)
             });
         let worker = cx.background_executor().spawn(async move {
             if let Some((profile, candidates)) = offline {
-                let sort = |episode: &Item| episode.parent_index_number.zip(episode.index_number);
-                let Some(at) = sort(&item) else {
-                    return Ok((None, None));
-                };
-                let mut previous = None;
-                let mut next = None;
-                for download in candidates.into_iter().filter(|d| d.ready(&profile)) {
-                    if let Some(key) = sort(&download.item) {
-                        if key < at && previous.as_ref().is_none_or(|(then, _)| key > *then) {
-                            previous = Some((key, download.item));
-                        } else if key > at && next.as_ref().is_none_or(|(then, _)| key < *then) {
-                            next = Some((key, download.item));
-                        }
-                    }
-                }
-                Ok((previous.map(|(_, i)| i), next.map(|(_, i)| i)))
+                let (previous, next) = rustyfin_core::downloads::offline_episode_neighbors(
+                    &candidates,
+                    &item,
+                    &profile,
+                );
+                Ok((
+                    previous.map(|d| d.item.clone()),
+                    next.map(|d| d.item.clone()),
+                ))
             } else {
                 server.episode_neighbors(&item)
             }
@@ -1168,45 +1230,44 @@ impl Library {
     pub(super) fn advance(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.release_player();
         let offline = self.downloads.playing.take().is_some();
-        if self.controls.sleep_at_end
-            || self
-                .controls
-                .sleep
-                .is_some_and(|time| Instant::now() >= time)
-        {
-            self.controls = Controls::default();
-            self.downloads.queue.clear();
-            return;
-        }
-        if offline {
-            let mut queue = std::mem::take(&mut self.downloads.queue);
-            if let Some(next) = queue.pop_front() {
+        use rustyfin_core::session::{QueueAdvance, advance_queue, sleep_due};
+        let sleeping = sleep_due(
+            self.controls.sleep_at_end,
+            self.controls.sleep,
+            Instant::now(),
+        );
+        let search = self.prefs.autoplay && !self.controls.next_lookup_finished;
+        match advance_queue(
+            sleeping,
+            offline,
+            &mut self.downloads.queue,
+            &mut self.controls.queue,
+            &mut self.controls.next_episode,
+            search,
+        ) {
+            QueueAdvance::Stop => {
+                if sleeping || offline || self.controls.queue.is_some() {
+                    self.controls = Controls::default();
+                }
+                return;
+            }
+            QueueAdvance::Offline(next) => {
+                let queue = std::mem::take(&mut self.downloads.queue);
                 let mini = self.controls.mini;
                 let deadline = self.controls.sleep;
                 self.play_download(next, w, cx);
                 self.downloads.queue = queue;
                 self.controls.mini = mini && self.player.as_ref().is_some_and(|p| p.audio_only);
                 self.controls.sleep = deadline;
-            } else {
-                self.controls = Default::default();
+                return;
             }
-            return;
-        }
-        if let Some(queue) = &mut self.controls.queue {
-            if let Some(next) = queue.pop_front() {
+            QueueAdvance::Online(next) => {
                 self.begin(next, None, w, cx);
-            } else {
-                self.controls = Controls::default();
+                return;
             }
-            return;
+            QueueAdvance::LookUpEpisode => {}
         }
-        if let Some(next) = self.controls.next_episode.take() {
-            self.begin(next, None, w, cx);
-            return;
-        }
-        if self.prefs.autoplay
-            && !self.controls.next_lookup_finished
-            && let Some(item) = self.playing.clone()
+        if let Some(item) = self.playing.clone()
             && item.kind == "Episode"
             && let Some(server) = self.source_server(item.origin.as_deref())
         {
@@ -1277,32 +1338,6 @@ impl Library {
         self.controls = Controls::default();
         self.begin(item, position, w, cx);
     }
-}
-
-fn validate_shader_file(path: &std::path::Path) -> Result<()> {
-    use std::io::Read;
-    const MAX_SIZE: u64 = 32 * 1024 * 1024;
-    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
-    anyhow::ensure!(
-        path.is_absolute()
-            && (extension.eq_ignore_ascii_case("glsl") || extension.eq_ignore_ascii_case("hook")),
-        "Choose an mpv .glsl or .hook file."
-    );
-    let mut text = String::new();
-    std::fs::File::open(path)?
-        .take(MAX_SIZE + 1)
-        .read_to_string(&mut text)?;
-    anyhow::ensure!(
-        text.len() as u64 <= MAX_SIZE,
-        "The shader file exceeds 32 MB."
-    );
-    anyhow::ensure!(
-        text.trim_start_matches('\u{feff}')
-            .lines()
-            .any(|line| line.starts_with("//!HOOK ")),
-        "The file does not contain an mpv shader hook."
-    );
-    Ok(())
 }
 
 #[cfg(test)]

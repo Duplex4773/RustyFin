@@ -167,23 +167,13 @@ fn track_specs(streams: &[Stream], kind: &str, label: &str) -> Option<Div> {
 }
 
 fn technical_specs(episode: &Item) -> Option<Div> {
-    let source = episode.detail_source(None);
-    let streams = source
-        .and_then(|s| s.media_streams.as_deref())
-        .filter(|s| !s.is_empty())
-        .or(episode.media_streams.as_deref())
-        .unwrap_or_default();
-    if streams.is_empty() {
-        return None;
-    }
-    let mut video = crate::jellyfin::formats::Formats::from_streams(streams, false)
+    let specs = crate::jellyfin::title_summary::SeriesSpecs::for_episode(episode)?;
+    let mut video = specs
+        .video_formats
         .labels()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    if let Some(track) = streams
-        .iter()
-        .find(|s| s.kind == "Video" && !s.is_attached_pic)
-    {
+    if let Some(track) = specs.primary_video {
         video.extend(
             [
                 track
@@ -203,8 +193,8 @@ fn technical_specs(episode: &Item) -> Option<Div> {
             .flatten(),
         );
     }
-    let caption = match (episode.parent_index_number, episode.index_number) {
-        (Some(s), Some(e)) => format!("S{s} • E{e} · {}", episode.name),
+    let caption = match crate::jellyfin::title_summary::TitleSummary::from(episode).episode_number {
+        Some((s, e)) => format!("S{s} • E{e} · {}", episode.name),
         _ => episode.name.clone(),
     };
     Some(
@@ -212,8 +202,8 @@ fn technical_specs(episode: &Item) -> Option<Div> {
             .child(section_heading("Technical specs", 18.))
             .child(label(caption, 13., META))
             .children(spec_row("Video".into(), video))
-            .children(track_specs(streams, "Audio", "Audio"))
-            .children(track_specs(streams, "Subtitle", "Subtitles")),
+            .children(track_specs(specs.streams, "Audio", "Audio"))
+            .children(track_specs(specs.streams, "Subtitle", "Subtitles")),
     )
 }
 
