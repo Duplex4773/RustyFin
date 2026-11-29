@@ -1,17 +1,25 @@
 package org.rustyfin.app
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
+import android.os.SystemClock
 import android.view.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -31,6 +39,8 @@ import org.rustyfin.bridge.Client
 import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadKey
 import org.rustyfin.bridge.DownloadTransfer
+import org.rustyfin.bridge.PlaybackInfo
+import org.rustyfin.bridge.PlaybackOptions
 import org.rustyfin.bridge.PlaybackTracks
 import org.rustyfin.bridge.Track
 import org.rustyfin.bridge.BrowseLibrary
@@ -56,6 +66,14 @@ internal object NativeSurface {
 internal data class Output(val token: Long, val width: Int, val height: Int)
 internal data class GridAnchor(val index: Int, val offset: Int)
 
+internal enum class SleepTimer(val label: String, val minutes: Int = 0) {
+    OFF("Off"),
+    END("End of title"),
+    FIFTEEN("15 minutes", 15),
+    THIRTY("30 minutes", 30),
+    HOUR("1 hour", 60),
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class PhoneModel(private val app: Application) : AndroidViewModel(app) {
     private val io = Dispatchers.IO.limitedParallelism(1)
@@ -76,6 +94,9 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             updatePlaybackFocus()
         }.build()
     private var polling: Job? = null
+    private var episodeLoad: Job? = null
+    private var sleepJob: Job? = null
+    private var sleepDeadline = 0L
     private var pairing: Job? = null
     private val detailParents = ArrayDeque<Details>()
     private var libraryGeneration = 0
@@ -85,6 +106,23 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var maintenanceWorker: Job? = null
     private var transfer: DownloadTransfer? = null
     private var transferKey: DownloadKey? = null
+    private val mediaSession = MediaSession(app, "RustyFin").apply {
+        setCallback(object : MediaSession.Callback() {
+            override fun onPlay() = playerCommand { setPaused(false) }
+            override fun onPause() = playerCommand { setPaused(true) }
+            override fun onStop() = stop()
+            override fun onSeekTo(pos: Long) = seek(pos / 1000.0)
+            override fun onSkipToNext() = playNext()
+            override fun onSkipToPrevious() = playPrevious()
+        })
+    }
+    private val noisyOutput = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                playerCommand { setPaused(true) }
+            }
+        }
+    }
 
     var ready by mutableStateOf(false)
         private set
@@ -120,6 +158,12 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         private set
     var playbackTracks by mutableStateOf(PlaybackTracks(emptyList(), emptyList()))
         private set
+    var playbackInfo by mutableStateOf<PlaybackInfo?>(null)
+        private set
+    var playbackEpisodes by mutableStateOf<List<Title>?>(null)
+        private set
+    var sleepTimer by mutableStateOf(SleepTimer.OFF)
+        private set
     var busy by mutableStateOf(false)
         private set
     var loadingLibrary by mutableStateOf(false)
@@ -130,6 +174,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         private set
 
     init {
+        ContextCompat.registerReceiver(app, noisyOutput,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
         viewModelScope.launch {
             try {
                 profile = withContext(io) {
@@ -323,23 +369,39 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     private suspend fun startPlayer(
         prepared: Prepared, title: Title, native: Boolean, offline: Boolean,
+        transition: PlayerStatus? = null,
     ) {
+        val expected = player
         val current = try {
             withContext(playerIo) {
                 if (!NativeSurface.configure(app)) {
                     throw BridgeException.Failed("Android could not initialize the native media libraries.")
                 }
-                prepared.player(native)
+                prepared.player(native, transition?.options,
+                    app.cacheDir.resolve("mpv-shaders").path, transition?.queue.orEmpty())
             }
         } finally {
             prepared.close()
         }
+        if (player !== expected) {
+            withContext(playerIo + NonCancellable) { current.close() }
+            return
+        }
+        if (transition != null && sleepTimer == SleepTimer.END) sleepTimer = SleepTimer.OFF
         player = current
         status = null
         nativePlayback = native
         playingOffline = offline
         playingTitle = title
-        playbackTracks = withContext(playerIo) { current.tracks() }
+        playbackInfo = null
+        playbackEpisodes = null
+        episodeLoad?.cancel()
+        val (info, tracks) = withContext(playerIo) { current.info() to current.tracks() }
+        if (player !== current) return
+        playbackInfo = info
+        playbackTracks = tracks
+        mediaSession.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title.name).build())
+        mediaSession.isActive = true
         if (!hasAudioFocus) requestPlaybackFocus()
         withContext(playerIo) { current.foreground(active && hasAudioFocus) }
         attachOutputs()
@@ -353,6 +415,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                     val frame = withContext(playerIo) { current.poll() }
                     if (player !== current) break
                     status = frame
+                    updateMediaSession(frame)
                     frame.trackWarning?.let { error = it }
                     if (frame.ended) {
                         val next = frame.next
@@ -373,7 +436,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                                 prepared.close()
                                 break
                             }
-                            startPlayer(prepared, next, native, offline)
+                            startPlayer(prepared, next, native, offline, transition = frame)
                         } finally {
                             if (player !== current && player != null) current.close()
                         }
@@ -420,6 +483,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun foreground(value: Boolean) {
         active = value
         if (value) {
+            if (sleepDeadline > 0L && SystemClock.elapsedRealtime() >= sleepDeadline) stop()
             if (player != null) requestPlaybackFocus()
             scheduleDownloads()
         } else {
@@ -448,9 +512,70 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun pause() = playerCommand { togglePause() }
     fun seek(seconds: Double) = playerCommand { seek(seconds) }
     fun controls(visible: Boolean) = playerCommand { showControls(visible) }
-    fun sleepAtEnd() = playerCommand { setSleepAtEnd(status?.sleepAtEnd != true) }
     fun watchCredits() = playerCommand { watchCredits() }
     fun playNext() = playerCommand { playNext() }
+    fun playPrevious() = playerCommand { playPrevious() }
+    fun playbackOptions(change: (PlaybackOptions) -> PlaybackOptions) = playerCommand {
+        setOptions(change(options()))
+    }
+
+    fun chooseSleepTimer(timer: SleepTimer) {
+        sleepJob?.cancel()
+        sleepTimer = timer
+        sleepDeadline = 0L
+        playerCommand { setSleepAtEnd(timer == SleepTimer.END) }
+        if (timer.minutes > 0) {
+            val millis = timer.minutes * 60_000L
+            sleepDeadline = SystemClock.elapsedRealtime() + millis
+            sleepJob = viewModelScope.launch {
+                delay(millis)
+                stop()
+            }
+        }
+    }
+
+    fun sleepTimerLabel(): String = if (sleepDeadline > 0L) {
+        val minutes = (sleepDeadline - SystemClock.elapsedRealtime() + 59_999L) / 60_000L
+        "${minutes.coerceAtLeast(1)} min left"
+    } else sleepTimer.label
+
+    fun loadPlaybackEpisodes() {
+        val title = playingTitle ?: return
+        val offline = playingOffline
+        val current = player ?: return
+        if (episodeLoad?.isActive == true || playbackEpisodes != null) return
+        episodeLoad = viewModelScope.launch {
+            try {
+                val episodes = withContext(io) { client.playbackEpisodes(title.key, offline) }
+                if (player === current) playbackEpisodes = episodes
+            } catch (e: Exception) {
+                if (player === current) {
+                    playbackEpisodes = emptyList()
+                    showError(e)
+                }
+            }
+        }
+    }
+
+    fun chooseEpisode(title: Title, enqueue: Boolean = false) = playerCommand { chooseEpisode(title, enqueue) }
+    fun removeQueuedEpisode(title: Title) = playerCommand { removeQueuedEpisode(title) }
+
+    private fun updateMediaSession(frame: PlayerStatus) {
+        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP
+        if (playbackInfo?.seekable == true) actions = actions or PlaybackState.ACTION_SEEK_TO
+        if (playbackInfo?.previous != null) actions = actions or PlaybackState.ACTION_SKIP_TO_PREVIOUS
+        if (playbackInfo?.next != null || frame.queue.isNotEmpty()) actions = actions or PlaybackState.ACTION_SKIP_TO_NEXT
+        val state = when {
+            frame.ended -> PlaybackState.STATE_STOPPED
+            frame.paused -> PlaybackState.STATE_PAUSED
+            frame.playing -> PlaybackState.STATE_PLAYING
+            else -> PlaybackState.STATE_BUFFERING
+        }
+        mediaSession.setPlaybackState(PlaybackState.Builder().setActions(actions)
+            .setState(state, (frame.position * 1000).toLong(),
+                if (state == PlaybackState.STATE_PLAYING) frame.options.speed.toFloat() else 0f).build())
+    }
 
     fun chooseAudio(track: Track) = playerCommand { changeAudio(track.index) }
     fun chooseEmbeddedSubtitle(track: Track?) = playerCommand { changeEmbeddedSubtitle(track?.index) }
@@ -459,6 +584,11 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         val finished = player ?: return
         player = null
         polling?.cancel()
+        episodeLoad?.cancel()
+        sleepJob?.cancel()
+        sleepTimer = SleepTimer.OFF
+        sleepDeadline = 0L
+        mediaSession.isActive = false
         abandonPlaybackFocus()
         playingTitle = null
         status = null
@@ -619,6 +749,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         else "RustyFin could not complete the action. Try again."
 
     override fun onCleared() {
+        app.unregisterReceiver(noisyOutput)
+        mediaSession.release()
         abandonPlaybackFocus()
         transfer?.pauseTransfer()
         val remaining = player
