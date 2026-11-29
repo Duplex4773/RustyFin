@@ -1,6 +1,8 @@
 //! Profile-scoped disk storage for encoded Jellyfin artwork.
 use crate::jellyfin::{Art, Server};
 use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -149,5 +151,242 @@ mod tests {
         store(&a, b"newest", 10).unwrap();
         assert_eq!(read(&a).unwrap(), b"newest");
         assert_eq!(read(&c).unwrap(), b"cccc");
+    }
+}
+
+struct CachedImage<T> {
+    image: T,
+    bytes: usize,
+    used: Cell<u64>,
+}
+
+pub struct DecodedArtwork<T> {
+    images: HashMap<Art, CachedImage<T>>,
+    failed: HashSet<Art>,
+    bytes: usize,
+    clock: Cell<u64>,
+    checked_plan: Option<(Vec<Art>, usize)>,
+}
+
+impl<T> Default for DecodedArtwork<T> {
+    fn default() -> Self {
+        Self {
+            images: HashMap::new(),
+            failed: HashSet::new(),
+            bytes: 0,
+            clock: Cell::new(0),
+            checked_plan: None,
+        }
+    }
+}
+
+impl<T> DecodedArtwork<T> {
+    fn tick(&self) -> u64 {
+        let next = self.clock.get() + 1;
+        self.clock.set(next);
+        next
+    }
+
+    pub fn get(&self, key: &Art) -> Option<T>
+    where
+        T: Clone,
+    {
+        let entry = self.images.get(key)?;
+        entry.used.set(self.tick());
+        Some(entry.image.clone())
+    }
+
+    pub fn contains(&self, key: &Art) -> bool {
+        self.images.contains_key(key) || self.failed.contains(key)
+    }
+
+    pub fn insert(&mut self, key: Art, image: Option<(T, usize)>) {
+        debug_assert!(
+            !self.contains(&key),
+            "artwork requests are deduplicated while pending"
+        );
+        self.checked_plan = None;
+        if let Some((image, bytes)) = image {
+            let used = Cell::new(self.tick());
+            self.bytes += bytes;
+            self.images.insert(key, CachedImage { image, bytes, used });
+        } else {
+            self.failed.insert(key);
+        }
+    }
+
+    pub fn clear(&mut self) -> impl Iterator<Item = T> + use<T> {
+        std::mem::take(self)
+            .images
+            .into_values()
+            .map(|entry| entry.image)
+    }
+
+    pub fn retry(&mut self) {
+        self.failed.clear();
+    }
+
+    pub fn failed(&self, key: &Art) -> bool {
+        self.failed.contains(key)
+    }
+
+    pub fn resident(&self, key: &Art) -> bool {
+        self.images.contains_key(key)
+    }
+
+    pub fn trim(&mut self, plan: &[Art], budget: usize, mut release: impl FnMut(T)) {
+        if (self.bytes <= budget && self.failed.is_empty())
+            || self
+                .checked_plan
+                .as_ref()
+                .is_some_and(|(previous, limit)| *limit == budget && previous == plan)
+        {
+            return;
+        }
+        let active: HashSet<_> = plan.iter().collect();
+        self.failed.retain(|key| active.contains(key));
+        if self.bytes > budget {
+            let mut idle: Vec<_> = self
+                .images
+                .iter()
+                .filter(|(key, _)| !active.contains(key))
+                .map(|(key, entry)| (entry.used.get(), key.clone()))
+                .collect();
+            idle.sort_unstable_by_key(|(used, _)| *used);
+            for (_, key) in idle {
+                let entry = self.images.remove(&key).unwrap();
+                self.bytes -= entry.bytes;
+                release(entry.image);
+                if self.bytes <= budget {
+                    break;
+                }
+            }
+        }
+        // The current view can exceed the budget. Keep its images resident and
+        // recheck when the plan or cache changes, rather than evicting and decoding in a loop.
+        if self.bytes > budget || !self.failed.is_empty() {
+            self.checked_plan = Some((plan.to_vec(), budget));
+        }
+    }
+}
+
+/// Limit artwork downloads and ignore completed requests from a cleared account.
+#[derive(Default)]
+pub struct ArtworkRequests {
+    pending: HashSet<Art>,
+    generation: u64,
+}
+
+pub struct ArtworkRequest {
+    key: Art,
+    generation: u64,
+}
+
+impl ArtworkRequests {
+    pub fn has_capacity(&self) -> bool {
+        self.pending.len() < 5
+    }
+
+    pub fn contains(&self, key: &Art) -> bool {
+        self.pending.contains(key)
+    }
+
+    pub fn loading(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.generation += 1;
+    }
+
+    pub fn begin(&mut self, key: Art) -> Option<ArtworkRequest> {
+        if self.has_capacity() && self.pending.insert(key.clone()) {
+            Some(ArtworkRequest {
+                key,
+                generation: self.generation,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn complete(&mut self, request: ArtworkRequest) -> Option<Art> {
+        (request.generation == self.generation && self.pending.remove(&request.key))
+            .then_some(request.key)
+    }
+}
+
+#[cfg(test)]
+mod decoded_tests {
+    use super::*;
+    use crate::jellyfin::{ArtKind, Item};
+
+    fn poster(id: &str) -> Art {
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "Id": id, "Type": "Movie", "Name": id, "ImageTags": { "Primary": "tag" }
+        }))
+        .unwrap();
+        item.art(ArtKind::Poster).unwrap()
+    }
+
+    #[test]
+    fn navigation_retains_posters_and_evicts_by_decoded_bytes_and_last_use() {
+        let mut cache = DecodedArtwork::default();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(poster);
+        for (key, width) in [(&a, 3), (&b, 1), (&c, 1), (&d, 1)] {
+            cache.insert(key.clone(), Some((width, width * 4)));
+        }
+        assert_eq!(cache.bytes, 24);
+        cache.trim(std::slice::from_ref(&c), 24, |_| panic!("under budget"));
+        assert!(cache.get(&a).is_some());
+        cache.trim(std::slice::from_ref(&c), 20, |_| ());
+        assert!(!cache.contains(&b));
+        assert_eq!(cache.bytes, 20);
+        assert!(cache.get(&d).is_some());
+        // C is on screen, D was just accessed, and evicting A frees 12 bytes.
+        cache.trim(std::slice::from_ref(&c), 12, |_| ());
+        assert_eq!(cache.bytes, 8);
+        assert!(!cache.contains(&a));
+        // Pin C even when one image needs more than this test budget.
+        cache.trim(std::slice::from_ref(&c), 2, |_| ());
+        assert_eq!(cache.bytes, 4);
+        assert!(cache.contains(&c));
+        cache.trim(&[], 2, |_| ());
+        assert_eq!(cache.bytes, 0);
+    }
+
+    #[test]
+    fn a_late_request_cannot_complete_in_a_new_account_generation() {
+        let key = poster("shared-id");
+        let mut requests = ArtworkRequests::default();
+        let first = requests.begin(key.clone()).unwrap();
+        assert!(requests.begin(key.clone()).is_none());
+        requests.clear();
+        let second = requests.begin(key.clone()).unwrap();
+        assert!(requests.complete(first).is_none());
+        assert!(requests.loading());
+        assert_eq!(requests.complete(second), Some(key));
+        assert!(!requests.loading());
+    }
+
+    #[test]
+    fn disk_keys_distinguish_accounts_and_image_variants() {
+        let art = poster("same-item");
+        let key = art.cache_key("account-a").unwrap();
+        assert_ne!(art.cache_key("account-b").unwrap(), key);
+        let mut resized = art.clone();
+        resized.max_width += 1;
+        assert_ne!(resized.cache_key("account-a").unwrap(), key);
+        let mut chapter = art.clone();
+        chapter.kind = ArtKind::Chapter(2);
+        assert_ne!(chapter.cache_key("account-a").unwrap(), key);
+        chapter.kind = ArtKind::Chapter(3);
+        let mut other_chapter = chapter.clone();
+        other_chapter.kind = ArtKind::Chapter(4);
+        assert_ne!(
+            chapter.cache_key("account-a"),
+            other_chapter.cache_key("account-a")
+        );
     }
 }
