@@ -192,6 +192,107 @@ impl Item {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Key(Vec<(Option<String>, String, Option<String>)>);
+
+impl Key {
+    fn for_item(item: &Item) -> Self {
+        Self(
+            std::iter::once(item)
+                .chain(&item.copies)
+                .map(|i| {
+                    (
+                        i.origin.clone(),
+                        i.id.clone(),
+                        i.date_last_media_added.clone(),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+fn needs_summary(item: &Item) -> bool {
+    item.showcase_source.is_none()
+        && (item.format_group()
+            || !item.copies.is_empty()
+            || item.media_sources.as_ref().is_some_and(|v| v.len() > 1))
+}
+
+/// Deduplicate and limit requests for grouped card formats across catalog views.
+#[derive(Default)]
+pub struct FormatCatalog {
+    entries: std::collections::HashMap<Key, Option<Formats>>,
+    pending: usize,
+    generation: u64,
+}
+
+pub struct FormatRequest {
+    key: Key,
+    generation: u64,
+}
+
+impl FormatCatalog {
+    pub fn has_capacity(&self) -> bool {
+        self.pending < 2
+    }
+
+    pub fn loading(&self) -> bool {
+        self.pending > 0
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.pending = 0;
+        self.generation += 1;
+    }
+
+    pub fn for_item(&self, item: &Item) -> Option<Formats> {
+        if needs_summary(item) {
+            self.entries.get(&Key::for_item(item))?.clone()
+        } else {
+            Some(item.file_formats(item.showcase_source.as_deref()))
+        }
+    }
+
+    pub fn begin(&mut self, item: &Item) -> Option<FormatRequest> {
+        if !self.has_capacity() || !needs_summary(item) {
+            return None;
+        }
+        let key = Key::for_item(item);
+        if self.entries.contains_key(&key) {
+            return None;
+        }
+        self.entries.insert(key.clone(), None);
+        self.pending += 1;
+        Some(FormatRequest {
+            key,
+            generation: self.generation,
+        })
+    }
+
+    /// Ignore results from requests launched before a refresh.
+    pub fn complete(&mut self, request: FormatRequest, summary: Result<Formats>) -> bool {
+        if self.generation != request.generation {
+            return false;
+        }
+        self.pending -= 1;
+        self.entries
+            .insert(request.key, Some(summary.unwrap_or_default()));
+        true
+    }
+}
+
+impl Formats {
+    pub fn for_copies(copies: impl IntoIterator<Item = (Server, Item)>) -> Result<Self> {
+        let mut summary = Self::default();
+        for (server, item) in copies {
+            summary.merge(server.card_formats(&item)?);
+        }
+        Ok(summary)
+    }
+}
+
 impl Server {
     fn preferred_file_formats(&self, item: &Item) -> Result<Formats> {
         let selected = if item.media_sources.as_ref().is_some_and(|s| s.len() > 1) {

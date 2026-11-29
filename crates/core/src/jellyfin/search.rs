@@ -1,5 +1,79 @@
 //! Search result selection and profile-local query history.
-use super::Item;
+use super::{Item, Page, Server, federation::SearchGroup};
+use anyhow::Result;
+use std::collections::BTreeMap;
+
+pub const SEARCH_BATCH: usize = 24;
+
+/// Accept server/category responses independently so a slow server does not block the first results.
+#[derive(Default)]
+pub struct ProgressiveSearch {
+    pending: usize,
+    failures: BTreeMap<String, Vec<&'static str>>,
+}
+
+impl ProgressiveSearch {
+    pub fn new(server_count: usize) -> Self {
+        Self {
+            pending: server_count.saturating_mul(SearchGroup::ALL.len()),
+            ..Default::default()
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending > 0
+    }
+
+    pub fn failures(&self) -> &BTreeMap<String, Vec<&'static str>> {
+        &self.failures
+    }
+
+    pub fn receive(
+        &mut self,
+        server: &Server,
+        kind: SearchGroup,
+        result: Result<Page>,
+    ) -> Option<Page> {
+        self.pending = self.pending.saturating_sub(1);
+        match result {
+            Ok(page) => (!page.items.is_empty()).then_some(page),
+            Err(_) => {
+                let host = server
+                    .identity()
+                    .map_or_else(|| server.host(), |account| &account.server);
+                self.failures
+                    .entry(host.to_owned())
+                    .or_default()
+                    .push(kind.label());
+                None
+            }
+        }
+    }
+}
+
+/// Return the promoted title only when it differs from the one already shown.
+pub fn promoted_title<'a>(
+    term: &str,
+    current: Option<&'a Item>,
+    candidate: Option<&'a Item>,
+) -> Option<&'a Item> {
+    let best = best_title(term, current.into_iter().chain(candidate))?;
+    if current.is_some_and(|item| item.id == best.id && item.origin == best.origin) {
+        return None;
+    }
+    Some(best)
+}
+
+impl SearchGroup {
+    pub fn search_page(&self, server: &Server, term: &str, offset: usize) -> Result<(usize, Page)> {
+        let page = self.on_server(server, term, offset, SEARCH_BATCH)?;
+        if offset > 0 && page.items.is_empty() && page.total_record_count > 0 {
+            let last = page.total_record_count.saturating_sub(SEARCH_BATCH);
+            return Ok((last, self.on_server(server, term, last, SEARCH_BATCH)?));
+        }
+        Ok((offset, page))
+    }
+}
 
 /// Select the best title from results already returned by the host's searches.
 pub fn best_title<'a>(term: &str, items: impl Iterator<Item = &'a Item>) -> Option<&'a Item> {

@@ -13,7 +13,6 @@ mod downloads;
 mod editor;
 mod episodes;
 mod explore;
-mod featured;
 mod formats;
 #[cfg(target_os = "windows")]
 mod gamepad;

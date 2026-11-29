@@ -18,6 +18,7 @@ pub mod federation;
 pub mod feedback;
 pub mod file_info;
 pub mod formats;
+pub mod home_state;
 pub mod identity;
 pub mod lineup;
 pub mod live;

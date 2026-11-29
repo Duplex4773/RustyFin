@@ -1,11 +1,9 @@
 use super::*;
 use crate::jellyfin::{
     federation::SearchGroup,
-    search::{best_title, remember_search},
+    search::{ProgressiveSearch, SEARCH_BATCH, best_title, promoted_title, remember_search},
 };
 use std::ops::Range;
-
-const SEARCH_BATCH: usize = 24;
 
 pub(in crate::ui) struct ResultGroup {
     pub kind: SearchGroup,
@@ -66,8 +64,7 @@ pub(in crate::ui) struct SearchState {
     pub restore_after_playback: bool,
     request: u64,
     federated: bool,
-    pending_categories: usize,
-    failures: std::collections::BTreeMap<String, Vec<&'static str>>,
+    progress: ProgressiveSearch,
     jobs: Vec<Task<()>>,
 }
 
@@ -81,20 +78,9 @@ impl SearchState {
         w: &Window,
         cx: &App,
     ) -> bool {
-        self.pending_categories = self.pending_categories.saturating_sub(1);
-        let Ok(page) = result else {
-            let host = server
-                .identity()
-                .map_or_else(|| server.host(), |a| a.server.as_str());
-            self.failures
-                .entry(host.to_owned())
-                .or_default()
-                .push(kind.label());
+        let Some(page) = self.progress.receive(&server, kind, result) else {
             return false;
         };
-        if page.items.is_empty() {
-            return false;
-        }
         let candidate = best_title(term, page.items.iter()).cloned();
         // Append settled categories so existing rows, focus handles and pagination stay put.
         self.groups
@@ -106,11 +92,10 @@ impl SearchState {
         {
             return false;
         }
-        let best = best_title(term, self.best.iter().chain(&candidate));
-        if self.best.as_ref().map(|i| (&i.id, &i.origin)) == best.map(|i| (&i.id, &i.origin)) {
+        let Some(best) = promoted_title(term, self.best.as_ref(), candidate.as_ref()) else {
             return false;
-        }
-        self.best = best.cloned();
+        };
+        self.best = Some(best.clone());
         self.target = self.best.as_ref().filter(|item| item.playable()).cloned();
         self.needs_target = self.best.as_ref().is_some_and(|item| item.kind == "Series");
         if self.best.is_some() && self.hero.is_empty() {
@@ -182,7 +167,7 @@ impl Library {
         self.state.search = SearchState {
             request,
             federated: servers.len() > 1,
-            pending_categories: servers.len() * SearchGroup::ALL.len(),
+            progress: ProgressiveSearch::new(servers.len()),
             ..Default::default()
         };
         self.message.clear();
@@ -297,15 +282,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || {
-                let page = kind.on_server(&server, &term, start, SEARCH_BATCH)?;
-                if start > 0 && page.items.is_empty() && page.total_record_count > 0 {
-                    let last = page.total_record_count.saturating_sub(SEARCH_BATCH);
-                    let page = kind.on_server(&server, &term, last, SEARCH_BATCH)?;
-                    return Ok((last, page));
-                }
-                Ok((start, page))
-            },
+            move || kind.search_page(&server, &term, start),
             move |s, (start, page), w, cx| {
                 if page.items.is_empty() {
                     s.state.search.groups.remove(index);
@@ -381,7 +358,8 @@ impl Library {
         let state = &self.state.search;
         // Row numbers correspond to the direct children of the scroll container (including headers).
         let mut rows = Vec::new();
-        let mut y = usize::from(self.search_pending()) + usize::from(!state.failures.is_empty());
+        let mut y =
+            usize::from(self.search_pending()) + usize::from(!state.progress.failures().is_empty());
         if !state.hero.is_empty() {
             rows.push((y, &state.hero[..1 + usize::from(state.target.is_some())]));
             y += 1;
@@ -435,7 +413,7 @@ impl Library {
 
 impl Library {
     fn search_pending(&self) -> bool {
-        self.state.search.pending_categories > 0
+        self.state.search.progress.pending()
             || self.search_delay.is_some()
             || self.state.search.request == 0
     }
@@ -781,12 +759,13 @@ impl Library {
                         .py_2()
                         .children(accessibility::status(status)),
                 );
-            } else if state.groups.is_empty() && state.failures.is_empty() {
+            } else if state.groups.is_empty() && state.progress.failures().is_empty() {
                 body = body.child(self.empty("No matching titles or people."));
             }
-            if !state.failures.is_empty() {
+            if !state.progress.failures().is_empty() {
                 let message = state
-                    .failures
+                    .progress
+                    .failures()
                     .iter()
                     .map(|(host, kinds)| format!("Couldn’t search {} on {host}.", kinds.join(", ")))
                     .collect::<Vec<_>>()
