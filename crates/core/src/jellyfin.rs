@@ -19,7 +19,7 @@ mod media;
 pub mod offline;
 mod playlists;
 mod preparation;
-pub use preparation::{PreparedMedia, next_title};
+pub use preparation::{PlaybackSelection, PlaybackWarning, PreparedMedia, next_title};
 pub mod recommendations;
 mod series_tracks;
 pub mod trickplay;
@@ -599,6 +599,15 @@ impl Server {
     }
 
     pub fn playback(&self, item: &Item, choice: &MediaChoice) -> Result<OriginalPlayback> {
+        self.playback_with_selection(item, choice, false).map(|(request, _)| request)
+    }
+
+    fn playback_with_selection(
+        &self,
+        item: &Item,
+        choice: &MediaChoice,
+        recover_saved_subtitle: bool,
+    ) -> Result<(OriginalPlayback, Option<PlaybackWarning>)> {
         let account = self.account.as_ref().context("Sign in before playback.")?;
         self.ensure_origin(item)?;
         let mut request = self.post(&["Items", &item.id, "PlaybackInfo"]);
@@ -674,13 +683,14 @@ impl Server {
             .subtitle
             .or(source.default_subtitle_stream_index)
             .unwrap_or(-1);
-        let subtitle = source.subtitle_track(sub_index);
-        if choice.subtitle.is_some_and(|i| i >= 0) {
-            ensure!(
-                subtitle.is_some(),
-                "The selected subtitle track is unavailable."
-            );
-        }
+        let mut subtitle = source.subtitle_track(sub_index);
+        let warning = if choice.subtitle.is_some_and(|i| i >= 0) && subtitle.is_none() {
+            ensure!(recover_saved_subtitle, "The selected subtitle track is unavailable.");
+            subtitle = source.default_subtitle_stream_index.and_then(|i| source.subtitle_track(i));
+            Some(PlaybackWarning::SavedSubtitleUnavailable)
+        } else {
+            None
+        };
         let external_subtitle = match subtitle {
             Some(s) if s.is_external && !s.bitmap_subtitle() => {
                 Some(self.subtitle_url(&item.id, &source.id, s)?)
@@ -695,7 +705,7 @@ impl Server {
                 .unwrap_or("no audio")
                 .to_ascii_uppercase()
         );
-        Ok(OriginalPlayback {
+        let request = OriginalPlayback {
             url,
             frame_rate: source.frame_rate(),
             seekable: !source.is_infinite_stream && item.kind != "TvChannel",
@@ -724,7 +734,8 @@ impl Server {
                 .and_then(|u| u.playback_position_ticks)
                 .unwrap_or(0) as f64
                 / 10_000_000.0,
-        })
+        };
+        Ok((request, warning))
     }
 
     fn report(

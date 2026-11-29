@@ -183,6 +183,7 @@ pub(super) struct Prepared {
     segments: Vec<Segment>,
     lyrics: Vec<crate::jellyfin::Lyric>,
     warning: String,
+    preference_warning: Option<crate::jellyfin::PlaybackWarning>,
 }
 
 fn prepare(
@@ -190,7 +191,7 @@ fn prepare(
     item: Item,
     position: Option<f64>,
     prefs: preferences::Preferences,
-    selected: Option<MediaChoice>,
+    selected: crate::jellyfin::PlaybackSelection,
     sdr: Option<crate::player::SdrOutput>,
 ) -> Result<Prepared> {
     let crate::jellyfin::PreparedMedia {
@@ -199,7 +200,8 @@ fn prepare(
         request,
         segments,
         lyrics,
-    } = server.prepare_original(item, position, selected)?;
+        warning: preference_warning,
+    } = server.prepare_original_with_selection(item, position, selected)?;
     let mut request = PlayRequest::try_from(request)?;
     let mut prefs = prefs;
     if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
@@ -233,6 +235,7 @@ fn prepare(
         request,
         segments,
         warning,
+        preference_warning,
     })
 }
 
@@ -438,7 +441,8 @@ impl Library {
         let sdr = crate::player::sdr_output(w);
         let choice = (item.showcase_source.is_some() && self.state.choice.source.is_some()
             && matches!(&self.state.screen, Screen::Detail(i, _) if i.id == item.id && i.origin == item.origin))
-            .then(|| self.state.choice.clone());
+            .then(|| crate::jellyfin::PlaybackSelection::Saved(self.state.choice.clone()))
+            .unwrap_or_default();
         self.work(
             w,
             cx,
@@ -501,7 +505,16 @@ impl Library {
         self.work(
             w,
             cx,
-            move || Ok(prepare(&server, item, None, prefs, None, sdr)),
+            move || {
+                Ok(prepare(
+                    &server,
+                    item,
+                    None,
+                    prefs,
+                    crate::jellyfin::PlaybackSelection::Profile,
+                    sdr,
+                ))
+            },
             move |s, prepared, w, cx| {
                 if s.generation != generation {
                     return Ok(());
@@ -545,6 +558,12 @@ impl Library {
         self.controls.subtitle_notice.clear();
         self.controls.native_subtitle_index = None;
         self.controls.warning = prepared.warning;
+        if let Some(warning) = prepared.preference_warning {
+            self.controls.profile_notice = Some((warning.message(), Instant::now()));
+            if self.controls.warning.is_empty() {
+                self.controls.warning = warning.message().into();
+            }
+        }
         self.controls.speed = 1.;
         self.controls.zoom = 1.;
         self.controls.delay = 0.;
@@ -815,7 +834,7 @@ impl Library {
                     retry.item,
                     Some(retry.position),
                     prefs,
-                    Some(retry.choice),
+                    crate::jellyfin::PlaybackSelection::Saved(retry.choice),
                     sdr,
                 )?;
                 prepared.request.start_paused = retry.paused;
@@ -948,7 +967,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || prepare(&server, item, None, prefs, Some(key), sdr),
+            move || prepare(&server, item, None, prefs, crate::jellyfin::PlaybackSelection::Explicit(key), sdr),
             move |s, mut prepared, w, cx| {
                 let Some(p) = &s.player else { return Ok(()) };
                 if s.generation != generation {

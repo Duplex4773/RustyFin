@@ -30,6 +30,53 @@ fn login(fixture: &Fixture, root: &Path, account: &str) -> Result<Server> {
 }
 
 #[test]
+fn stale_subtitle_preferences_recover_but_explicit_selections_stay_strict() -> Result<()> {
+    use rustyfin_core::{
+        jellyfin::{MediaChoice, PlaybackSelection, PlaybackWarning},
+        preferences::{item_path, save},
+    };
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let server = login(&fixture, root.path(), "west")?;
+    let episode = server.item("episode-1")?;
+    let stale = MediaChoice {
+        source: Some("ep-cut-1".into()),
+        audio: Some(3),
+        subtitle: Some(2), // Subtitle was renumbered to index 0 by Jellyfin.
+    };
+    let path = item_path(&server.profile_path()?, &episode.id);
+    save(&path, &stale)?;
+    let recovered = server.prepare_original(episode.clone(), Some(41.7), None)?;
+    assert_eq!(
+        recovered.warning,
+        Some(PlaybackWarning::SavedSubtitleUnavailable)
+    );
+    assert_eq!(recovered.choice.subtitle, Some(-1));
+    assert_eq!(recovered.request.subtitle_index, None);
+    assert_eq!(recovered.request.source.id, "ep-cut-1");
+    assert_eq!(recovered.request.audio_index, Some(3));
+    assert_eq!(recovered.request.resume, 41.7);
+    assert!(recovered.request.source.subtitle_track(0).is_some());
+    assert!(
+        server
+            .prepare_original(episode.clone(), None, Some(stale.clone()))
+            .is_err()
+    );
+
+    server.save_series_tracks(&episode, &recovered.request.source, None, Some(0))?;
+    let recovered =
+        server.prepare_original_with_selection(episode, None, PlaybackSelection::Saved(stale))?;
+    assert_eq!(
+        recovered.warning,
+        Some(PlaybackWarning::SavedSubtitleUnavailable)
+    );
+    assert_eq!(recovered.choice.subtitle, None);
+    assert_eq!(recovered.request.subtitle_index, Some(0));
+    assert!(recovered.request.external_subtitle.is_some());
+    Ok(())
+}
+
+#[test]
 fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> {
     let fixture = Fixture::start()?;
     let root = tempfile::tempdir()?;
