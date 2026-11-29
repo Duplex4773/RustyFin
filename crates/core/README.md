@@ -4,6 +4,8 @@ A blocking Rust API for Jellyfin clients. The Windows app uses this crate for au
 
 ## Integrating a host
 
+For client ownership, shared change requests, Git pins and per-platform verification, see the [cross-platform development workflow](../../CONTRIBUTING.md).
+
 From a Cargo package at the RustyFin repository root, declare the dependency as follows. Adjust the relative path for a package in a subdirectory.
 
 ```toml

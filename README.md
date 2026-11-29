@@ -7,7 +7,7 @@
 
 RustyFin is a Windows x64 Jellyfin player built with Rust and GPUI. Sign in with Quick Connect or your Jellyfin username and password, browse video, music and live TV, and play the original media source. The client saves the session token in Windows Credential Manager and reports playback progress to Jellyfin.
 
-[Changelog](CHANGELOG.md)
+[Changelog](CHANGELOG.md) · [Windows, Linux and Android development workflow](CONTRIBUTING.md)
 
 ## Windows installer
 
