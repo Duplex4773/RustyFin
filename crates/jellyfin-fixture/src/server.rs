@@ -267,6 +267,23 @@ fn serve(
                 ])
             }
         }
+        ["Items", "episode-1", "PlaybackInfo"] if body["EnableTranscoding"] == true => {
+            if prefix != "west"
+                || body["EnableDirectPlay"] != false
+                || body["EnableDirectStream"] != false
+                || body["AllowVideoStreamCopy"] != false
+                || body["MediaSourceId"] != "ep-cut-1"
+                || body["AudioStreamIndex"] != SPANISH_AUDIO
+                || body["SubtitleStreamIndex"] != -1
+                || body["DeviceProfile"]["TranscodingProfiles"][0]["VideoCodec"] != "h264"
+            {
+                return json_response(req, 400, json!("Expected the West SDR transcode request"));
+            }
+            json!({"PlaySessionId": "west-sdr-session", "MediaSources": [{
+                "Id": "ep-cut-1", "SupportsTranscoding": true,
+                "TranscodingUrl": "/Videos/episode-1/master.m3u8?VideoCodec=h264&MediaSourceId=ep-cut-1&PlaySessionId=west-sdr-session"
+            }]})
+        }
         ["Items", id, "PlaybackInfo"] => {
             if body["EnableDirectPlay"] != true
                 || body["EnableDirectStream"] != false

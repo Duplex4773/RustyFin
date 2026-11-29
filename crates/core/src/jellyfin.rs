@@ -22,6 +22,8 @@ pub mod feedback;
 pub mod file_info;
 pub mod formats;
 pub mod hdr;
+mod sdr;
+pub use sdr::SdrPlayback;
 pub mod home_state;
 pub mod identity;
 pub mod lineup;
@@ -393,6 +395,7 @@ pub struct Stream {
     pub audio_spatial_format: Option<String>,
     pub time_base: Option<String>,
     pub dv_profile: Option<u8>,
+    pub dv_bl_signal_compatibility_id: Option<u8>,
     dv_version_major: Option<u8>,
     pub rpu_present_flag: Option<i32>,
     pub el_present_flag: Option<i32>,
@@ -425,6 +428,7 @@ pub struct PlaybackReporter {
     server: Server,
     ids: (String, String, String),
     seekable: bool,
+    transcoded: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -440,8 +444,14 @@ impl PlaybackReporter {
             PlaybackEvent::Progress => "Progress",
             PlaybackEvent::Stopped => "Stopped",
         };
-        self.server
-            .report(suffix, &self.ids, seconds, paused, self.seekable)
+        self.server.report(
+            suffix,
+            &self.ids,
+            seconds,
+            paused,
+            self.seekable,
+            self.transcoded,
+        )
     }
 }
 
@@ -738,6 +748,7 @@ impl Server {
                     info.play_session_id.clone(),
                 ),
                 seekable: !source.is_infinite_stream && item.kind != "TvChannel",
+                transcoded: false,
             }),
             _live: lease,
             format,
@@ -758,13 +769,15 @@ impl Server {
         position: f64,
         paused: bool,
         seekable: bool,
+        transcoded: bool,
     ) -> Result<()> {
         let mut path = vec!["Sessions", "Playing"];
         if !event.is_empty() {
             path.push(event);
         }
         self.post(&path).json(&json!({ "ItemId": ids.0, "MediaSourceId": ids.1, "PlaySessionId": ids.2,
-            "PositionTicks": crate::timeline::ticks_from_seconds(position), "IsPaused": paused, "PlayMethod": "DirectPlay", "CanSeek": seekable }))
+            "PositionTicks": crate::timeline::ticks_from_seconds(position), "IsPaused": paused,
+            "PlayMethod": if transcoded { "Transcode" } else { "DirectPlay" }, "CanSeek": seekable }))
             .send().and_then(|r| r.error_for_status()).map_err(|e| e.without_url())?;
         Ok(())
     }

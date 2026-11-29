@@ -631,6 +631,9 @@ impl Library {
             return;
         };
         if player.mpv() {
+            if player.opening_request.server_tone_mapped() {
+                return self.switch_tracks(choice, w, cx);
+            }
             let Some(index) = choice.subtitle else { return };
             let requested = (index >= 0).then_some(index);
             if let Some(index) = requested {
@@ -900,7 +903,7 @@ impl Library {
         let Some(player) = self.player.as_mut().filter(|p| p.status.ready) else {
             return;
         };
-        if !player.mpv() {
+        if !player.mpv() || player.opening_request.server_tone_mapped() {
             return self.switch_tracks(choice, w, cx);
         }
         let Some(index) = choice.audio else { return };
@@ -1011,10 +1014,21 @@ impl Library {
         let sdr = crate::player::sdr_output(w);
         let key = choice.clone();
         let generation = self.generation;
+        #[cfg(target_os = "linux")]
+        let server_sdr = player.opening_request.server_tone_mapped();
         self.work(
             w,
             cx,
-            move || prepare(&server, item, None, prefs, crate::jellyfin::PlaybackSelection::Explicit(key), sdr),
+            move || {
+                let prepared = prepare(&server, item, None, prefs, crate::jellyfin::PlaybackSelection::Explicit(key), sdr)?;
+                #[cfg(target_os = "linux")]
+                if server_sdr {
+                    let mut prepared = prepared;
+                    prepared.request.use_server_sdr()?;
+                    return Ok(prepared);
+                }
+                Ok(prepared)
+            },
             move |s, mut prepared, w, cx| {
                 let Some(p) = &s.player else { return Ok(()) };
                 if s.generation != generation {

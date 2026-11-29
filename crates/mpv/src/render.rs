@@ -17,6 +17,7 @@ const SW_SIZE: c_int = 17;
 const SW_FORMAT: c_int = 18;
 const SW_STRIDE: c_int = 19;
 const SW_POINTER: c_int = 20;
+const RENDERER: c_int = 23;
 const FRAME_CHANGED: u64 = 1;
 
 #[repr(C)]
@@ -81,6 +82,13 @@ pub struct RenderContext {
     update_handler: Option<Box<UpdateHandler>>,
 }
 
+/// Explicit OpenGL render backend selection, independent of the `vo` option.
+#[derive(Clone, Copy)]
+pub enum OpenGlRenderer {
+    Legacy,
+    GpuNext,
+}
+
 impl RenderContext {
     /// # Safety
     /// The initialized client and its library must outlive the returned context.
@@ -100,7 +108,7 @@ impl RenderContext {
     /// The caller must make the same GL context current for creation, rendering and destruction.
     /// The GL callback and its data must remain valid for the lifetime of the context.
     pub unsafe fn opengl(handle: Pointer, library: &Library, init: GlInit) -> Result<Self> {
-        unsafe { Self::create_opengl(handle, library, init, None) }
+        unsafe { Self::create_opengl(handle, library, init, None, None) }
     }
 
     /// Create an OpenGL context that can service render-thread requests such as `vo-passes`.
@@ -121,6 +129,29 @@ impl RenderContext {
                 handle,
                 library,
                 init,
+                None,
+                Some(UpdateHandler(Box::new(handler))),
+            )
+        }
+    }
+
+    /// Select an explicit OpenGL renderer and service render-thread updates.
+    ///
+    /// # Safety
+    /// The requirements of `opengl_with_updates` apply.
+    pub unsafe fn opengl_with_renderer(
+        handle: Pointer,
+        library: &Library,
+        init: GlInit,
+        renderer: OpenGlRenderer,
+        handler: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
+        unsafe {
+            Self::create_opengl(
+                handle,
+                library,
+                init,
+                Some(renderer),
                 Some(UpdateHandler(Box::new(handler))),
             )
         }
@@ -130,10 +161,36 @@ impl RenderContext {
         handle: Pointer,
         library: &Library,
         mut init: GlInit,
+        renderer: Option<OpenGlRenderer>,
         handler: Option<UpdateHandler>,
     ) -> Result<Self> {
         let mut advanced = c_int::from(handler.is_some());
         unsafe {
+            let mut params = vec![
+                Param::text(API_TYPE, c"opengl"),
+                Param::input(OPENGL_INIT_PARAMS, &mut init),
+                Param::input(ADVANCED_CONTROL, &mut advanced),
+            ];
+            if let Some(renderer) = renderer {
+                let version = library.get::<unsafe extern "C" fn() -> std::ffi::c_ulong>(
+                    b"mpv_client_api_version\0",
+                )?();
+                // Older libmpv accepts unknown parameters and silently creates the legacy renderer.
+                let can_select = version >> 16 == 2 && (version & 0xffff) >= 7;
+                if can_select {
+                    let name = match renderer {
+                        OpenGlRenderer::Legacy => c"gpu",
+                        OpenGlRenderer::GpuNext => c"gpu-next",
+                    };
+                    params.push(Param::text(RENDERER, name));
+                } else {
+                    ensure!(
+                        matches!(renderer, OpenGlRenderer::Legacy),
+                        "libmpv does not support selecting the gpu-next render backend."
+                    );
+                }
+            }
+            params.push(Param::end());
             let register = if advanced != 0 {
                 Some(
                     *library
@@ -145,12 +202,7 @@ impl RenderContext {
             let mut context = Self::create(
                 handle,
                 library,
-                &mut [
-                    Param::text(API_TYPE, c"opengl"),
-                    Param::input(OPENGL_INIT_PARAMS, &mut init),
-                    Param::input(ADVANCED_CONTROL, &mut advanced),
-                    Param::end(),
-                ],
+                &mut params,
                 "Could not initialize libmpv's OpenGL renderer.",
             )?;
             if let (Some(register), Some(handler)) = (register, handler) {

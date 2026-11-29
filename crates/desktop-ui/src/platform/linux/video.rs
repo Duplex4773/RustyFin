@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 #[path = "video/software.rs"]
 mod software;
 use libloading::Library;
-use rustyfin_mpv::render::{Framebuffer, GlInit, RenderContext};
+use rustyfin_mpv::render::{Framebuffer, GlInit, OpenGlRenderer, RenderContext};
 use software::SoftwareVideo;
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
@@ -103,6 +103,7 @@ pub(super) struct GlVideo {
     renderer: String,
     color: u32,
     mpv: Option<RenderContext>,
+    gpu_next: bool,
     frame_pending: bool,
 }
 
@@ -111,6 +112,7 @@ impl GlVideo {
         handle: Pointer,
         library: &Library,
         wake: async_channel::Sender<()>,
+        dolby: DolbyRendering,
     ) -> Result<Self> {
         unsafe {
             let display =
@@ -129,6 +131,7 @@ impl GlVideo {
                 renderer: String::new(),
                 color: 0,
                 mpv: None,
+                gpu_next: false,
                 frame_pending: false,
             };
             ensure!(eglBindAPI(EGL_OPENGL_API) != 0, "Could not select OpenGL.");
@@ -193,17 +196,31 @@ impl GlVideo {
             );
             glGenFramebuffers(1, &mut video.framebuffer);
             glGenRenderbuffers(1, &mut video.color);
-            video.mpv = Some(RenderContext::opengl_with_updates(
-                handle,
-                library,
-                GlInit {
-                    get_proc_address: gl_proc,
-                    context: ptr::null_mut(),
-                },
-                move || {
-                    let _ = wake.try_send(());
-                },
-            )?);
+            let attach = |renderer| {
+                let wake = wake.clone();
+                RenderContext::opengl_with_renderer(
+                    handle,
+                    library,
+                    GlInit {
+                        get_proc_address: gl_proc,
+                        context: ptr::null_mut(),
+                    },
+                    renderer,
+                    move || {
+                        let _ = wake.try_send(());
+                    },
+                )
+            };
+            if dolby != DolbyRendering::None
+                && let Ok(context) = attach(OpenGlRenderer::GpuNext)
+            {
+                video.mpv = Some(context);
+                video.gpu_next = true;
+            } else if dolby == DolbyRendering::RequiresReshaping {
+                return Err(NeedsSdrStream.into());
+            } else {
+                video.mpv = Some(attach(OpenGlRenderer::Legacy)?);
+            }
             Ok(video)
         }
     }
@@ -310,6 +327,23 @@ impl Drop for GlVideo {
 
 pub(super) struct Video(Renderer);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DolbyRendering {
+    None,
+    CompatibleBase,
+    RequiresReshaping,
+}
+
+#[derive(Debug)]
+pub(crate) struct NeedsSdrStream;
+
+impl std::fmt::Display for NeedsSdrStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The embedded renderer cannot reshape this Dolby Vision source.")
+    }
+}
+impl std::error::Error for NeedsSdrStream {}
+
 enum Renderer {
     Gl(GlVideo),
     Software(SoftwareVideo),
@@ -320,9 +354,11 @@ impl Video {
         handle: Pointer,
         library: &Library,
         wake: async_channel::Sender<()>,
+        dolby: DolbyRendering,
     ) -> Result<Self> {
-        match GlVideo::new(handle, library, wake) {
+        match GlVideo::new(handle, library, wake, dolby) {
             Ok(video) => Ok(Self(Renderer::Gl(video))),
+            Err(_) if dolby != DolbyRendering::None => Err(NeedsSdrStream.into()),
             Err(error) => {
                 eprintln!("RustyFin video uses software rendering: {error}");
                 Ok(Self(Renderer::Software(SoftwareVideo::new(
@@ -336,9 +372,17 @@ impl Video {
         matches!(self.0, Renderer::Gl(_))
     }
 
+    pub(super) fn reshapes_dolby(&self) -> bool {
+        matches!(&self.0, Renderer::Gl(video) if video.gpu_next)
+    }
+
     pub(super) fn label(&self) -> String {
         match &self.0 {
-            Renderer::Gl(video) => format!("mpv · OpenGL · {}", video.renderer),
+            Renderer::Gl(video) => format!(
+                "mpv · {} · {}",
+                if video.gpu_next { "gpu-next" } else { "OpenGL" },
+                video.renderer
+            ),
             Renderer::Software(_) => "mpv · software".into(),
         }
     }
