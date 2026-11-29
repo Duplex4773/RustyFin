@@ -652,9 +652,19 @@ impl Player {
             (get(token)?, overlay.map(get).transpose()?)
         };
         if let Some(renderer) = &session.renderer {
+            let restore_paused_frame =
+                session.user_paused && session.played && session.request.seekable;
             let rebound = resize(renderer)
                 .and_then(|()| renderer.property(c"options/wid", &window_id(&surface)))
-                .and_then(|()| renderer.property(c"vo", "gpu"));
+                .and_then(|()| renderer.property(c"vo", "gpu"))
+                .and_then(|()| {
+                    // libmpv refreshes playback when the output changes. Use the position
+                    // captured before parking so neither output's refresh can advance it.
+                    if restore_paused_frame {
+                        renderer.0.seek_to(session.position)?;
+                    }
+                    Ok(())
+                });
             if rebound.is_ok() {
                 // Keep the previous JNI reference until mpv has accepted the replacement.
                 session.surface_refs = Some((surface, overlay_surface));
