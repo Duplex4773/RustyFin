@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import org.rustyfin.bridge.AndroidVault
 import org.rustyfin.bridge.BridgeException
+import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
 import java.util.UUID
@@ -17,6 +18,7 @@ import javax.crypto.spec.GCMParameterSpec
 internal class Credentials(context: Context) : AndroidVault {
     private val storage = AtomicFile(File(context.noBackupFilesDir, "jellyfin-account"))
     private val profiles = File(context.noBackupFilesDir, "jellyfin-profiles")
+    private val services = File(context.noBackupFilesDir, "service-credentials")
     private val installation = AtomicFile(File(context.noBackupFilesDir, "installation-id"))
 
     @Synchronized
@@ -70,6 +72,36 @@ internal class Credentials(context: Context) : AndroidVault {
         storage.delete()
         profiles.listFiles().orEmpty().filter { it.name.matches(profileKey) }
             .forEach { AtomicFile(it).delete() }
+        services.listFiles().orEmpty().filter { it.name.matches(serviceFileKey) }
+            .forEach { AtomicFile(it).delete() }
+    }
+
+    @Synchronized
+    fun serviceAddress(profile: String, kind: String): String? = vaultOperation {
+        val bytes = serviceFile(profile, kind).decrypt() ?: return@vaultOperation null
+        try {
+            JSONObject(bytes.decodeToString()).getString("address")
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    @Synchronized
+    fun saveService(profile: String, kind: String, address: String, secret: String) = vaultOperation {
+        check(services.isDirectory || services.mkdir())
+        serviceFile(profile, kind).encrypt(
+            JSONObject().put("address", address).put("secret", secret).toString().encodeToByteArray(),
+        )
+    }
+
+    @Synchronized
+    fun deleteService(profile: String, kind: String) = vaultOperation {
+        serviceFile(profile, kind).delete()
+    }
+
+    private fun serviceFile(profile: String, kind: String): AtomicFile {
+        check(profile.matches(profileKey) && kind.matches(Regex("[A-Z_]+")))
+        return AtomicFile(File(services, "$profile-$kind"))
     }
 
     private fun key(): SecretKey {
@@ -106,5 +138,6 @@ internal class Credentials(context: Context) : AndroidVault {
     private companion object {
         const val KEY = "org.rustyfin.app.jellyfin.v1"
         val profileKey = Regex("[a-f0-9]{64}")
+        val serviceFileKey = Regex("[a-f0-9]{64}-[A-Z_]+")
     }
 }

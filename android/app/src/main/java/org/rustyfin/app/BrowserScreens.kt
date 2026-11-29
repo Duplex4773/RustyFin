@@ -1,0 +1,478 @@
+package org.rustyfin.app
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.rustyfin.bridge.BrowseLibrary
+import org.rustyfin.bridge.GridSize
+import org.rustyfin.bridge.HomeCard
+import org.rustyfin.bridge.HomeRow
+import org.rustyfin.bridge.LibraryFilter
+import org.rustyfin.bridge.LibrarySort
+import org.rustyfin.bridge.SearchCategory
+import org.rustyfin.bridge.SettingsChange
+import org.rustyfin.bridge.Title
+
+private fun Title.stableKey() = "${key.origin}:${key.id}"
+private fun Title.canResume() = kind == "Movie" || kind == "Episode" || kind == "Video" || kind == "MusicVideo"
+
+private fun PhoneModel.cardAccount(title: Title) =
+    profiles.takeIf { it.size > 1 }?.firstOrNull { it.key == title.key.origin }?.name
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BrowserHome(model: PhoneModel, body: @Composable (Modifier) -> Unit) {
+    var more by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        BrowserHeader(model)
+        body(Modifier.weight(1f).fillMaxWidth())
+        NavigationBar(containerColor = Panel, windowInsets = WindowInsets(0), modifier = Modifier.height(64.dp)) {
+            for (tab in HomeTab.entries) {
+                NavigationBarItem(
+                    selected = model.tab == tab,
+                    onClick = {
+                        when (tab) {
+                            HomeTab.DISCOVER -> model.openDiscover()
+                            HomeTab.MOVIES -> model.selectLibrary(BrowseLibrary.MOVIES)
+                            HomeTab.SHOWS -> model.selectLibrary(BrowseLibrary.SHOWS)
+                            HomeTab.COLLECTIONS -> model.selectLibrary(BrowseLibrary.COLLECTIONS)
+                        }
+                    },
+                    icon = {
+                        when (tab) {
+                            HomeTab.DISCOVER -> Icon(Icons.Outlined.Home, null)
+                            HomeTab.MOVIES -> Icon(Icons.Outlined.PlayArrow, null)
+                            HomeTab.SHOWS -> Icon(painterResource(R.drawable.ic_shows), null)
+                            HomeTab.COLLECTIONS -> Icon(Icons.AutoMirrored.Outlined.List, null)
+                        }
+                    },
+                    label = { Text(tab.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                    colors = NavigationBarItemDefaults.colors(
+                        indicatorColor = Coral.copy(alpha = 0.17f),
+                        selectedIconColor = Coral, selectedTextColor = Coral,
+                    ),
+                )
+            }
+            NavigationBarItem(selected = more, onClick = { more = true },
+                icon = { Icon(Icons.Outlined.MoreVert, null) }, label = { Text("More") })
+        }
+    }
+    if (more) {
+        ModalBottomSheet(onDismissRequest = { more = false }, containerColor = Panel) {
+            listOf(
+                "Search" to model::openSearch,
+                "Downloads" to model::openDownloads,
+                "Settings" to model::openSettings,
+            ).forEach { (name, action) ->
+                ListItem(
+                    headlineContent = { Text(name) },
+                    modifier = Modifier.clickable { more = false; action() },
+                    colors = ListItemDefaults.colors(containerColor = Panel),
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun BrowserHeader(model: PhoneModel) {
+    val context = LocalContext.current
+    val brand by produceState<android.graphics.Bitmap?>(null, context.assets) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { context.assets.open("waterline.png").use(BitmapFactory::decodeStream) }.getOrNull()
+        }
+    }
+    Column(Modifier.fillMaxWidth().background(Canvas)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 55.dp).padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val image = brand
+            if (image != null) {
+                Image(image.asImageBitmap(), "RustyFin", Modifier.width(124.dp).height(34.dp))
+            } else Text("RustyFin", color = Color.White, style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = model::openSearch) { Icon(Icons.Outlined.Search, "Search") }
+            IconButton(onClick = model::openDownloads) {
+                Icon(painterResource(R.drawable.ic_download), "Downloads", Modifier.size(22.dp))
+            }
+            IconButton(onClick = model::openSettings) { Icon(Icons.Outlined.Settings, "Settings") }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Active account · ${model.profile?.name.orEmpty()}", Modifier.weight(1f),
+                color = Secondary, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            var open by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { open = true }, enabled = !model.busy) {
+                    Text("Library · ${model.libraryProfile?.name.orEmpty()}", maxLines = 1)
+                    Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp))
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    for (profile in model.profiles) DropdownMenuItem(
+                        text = { Text("Browse ${profile.name}") },
+                        onClick = { open = false; model.browse(profile) },
+                    )
+                    DropdownMenuItem(text = { Text("Add account") }, onClick = { open = false; model.addAccount(true) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DiscoverScreen(model: PhoneModel) {
+    val state = model.destinations
+    val snapshot = state.discover
+    val rows = snapshot?.rows.orEmpty()
+    val featured = snapshot?.featured.orEmpty()
+    if (rows.isEmpty() && featured.isEmpty()) {
+        val failed = snapshot?.partial == true || state.discoverError != null
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (state.discoverLoading) CircularProgressIndicator()
+            else Notice(if (failed) "Discover is unavailable" else "Nothing to show on Discover", "Refresh Discover") {
+                state.loadDiscover(force = true)
+            }
+        }
+        return
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
+    ) {
+        if (featured.isNotEmpty()) item("featured") {
+            FeaturedCarousel(model, featured)
+        }
+        if (snapshot?.partial == true || state.discoverError != null) item("partial") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Some shelves are unavailable", Modifier.weight(1f), color = Secondary)
+                TextButton(onClick = { state.loadDiscover(force = true) }) { Text("Retry Discover") }
+            }
+        }
+        items(rows, key = { it.id.toInt() }) { row -> HomeShelf(model, row) }
+        if (state.discoverLoading) item("loading") {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        }
+    }
+}
+
+@Composable
+private fun FeaturedCarousel(model: PhoneModel, cards: List<HomeCard>) {
+    val pager = rememberPagerState { cards.size }
+    val rotate = model.destinations.settings?.rotateFeatured == true
+    LaunchedEffect(rotate, cards.map { it.title.key }, pager.currentPage, pager.isScrollInProgress) {
+        if (rotate && cards.size > 1 && !pager.isScrollInProgress) {
+            delay(9_000)
+            pager.animateScrollToPage((pager.currentPage + 1) % cards.size)
+        }
+    }
+    Column {
+        HorizontalPager(state = pager, key = { cards[it].title.stableKey() }) { index ->
+            val card = cards[index]
+            Box(Modifier.fillMaxWidth().heightIn(min = 400.dp)) {
+                Poster(model, card.title, true, Modifier.matchParentSize())
+                Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                    0f to Canvas.copy(alpha = 0.10f), 0.38f to Canvas.copy(alpha = 0.30f),
+                    0.76f to Canvas.copy(alpha = 0.93f), 1f to Canvas,
+                )))
+                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    card.reason?.let { Text(it, color = Coral, style = MaterialTheme.typography.labelLarge) }
+                    Text(card.title.name, color = Color.White, style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(listOfNotNull(if (card.title.kind == "Series") "TV Show" else card.title.kind,
+                        card.title.year?.toString(), model.cardAccount(card.title)).joinToString(" · "), color = Secondary,
+                        style = MaterialTheme.typography.labelLarge)
+                    card.overview?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, color = Color.White)
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val resume = card.resumeSeconds > 0 && card.title.canResume()
+                        Button(
+                            onClick = { if (resume) model.resumeFromDiscover(card.title) else model.open(card.title) },
+                            enabled = !model.busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Canvas),
+                        ) {
+                            Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (resume) "Resume" else if (card.title.kind == "Series") "View show" else "View title")
+                        }
+                        var menu by remember { mutableStateOf(false) }
+                        Box {
+                            FilledTonalIconButton(onClick = { menu = true }) {
+                                Icon(Icons.Outlined.MoreVert, "Featured actions")
+                            }
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; model.open(card.title) })
+                                DropdownMenuItem(
+                                    text = { Text(if (card.title.favourite) "Remove favourite" else "Favourite") },
+                                    onClick = { menu = false; model.favourite(card.title) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (cards.size > 1) {
+            Row(Modifier.fillMaxWidth().padding(top = 5.dp), horizontalArrangement = Arrangement.Center) {
+                repeat(cards.size) { index ->
+                    val selected = pager.currentPage == index
+                    Box(Modifier.padding(horizontal = 3.dp).size(if (selected) 15.dp else 6.dp, 6.dp)
+                        .clip(RoundedCornerShape(3.dp)).background(if (selected) Coral else Secondary.copy(alpha = 0.48f)))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeShelf(model: PhoneModel, row: HomeRow) {
+    Column {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(row.name, Modifier.weight(1f), fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            TextButton(onClick = { model.showShelf(row) }) { Text("See all") }
+        }
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(row.cards, key = { it.title.stableKey() }) { card ->
+                ShelfTile(model, card, row.landscape, Modifier.width(if (row.landscape) 218.dp else 112.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShelfTile(model: PhoneModel, card: HomeCard, landscape: Boolean, modifier: Modifier = Modifier) {
+    Column(modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !model.busy) {
+        if (landscape && card.title.canResume()) model.resumeFromDiscover(card.title) else model.open(card.title)
+    }, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Box {
+            Poster(model, card.title, landscape)
+            if (landscape && card.progress > 0f) {
+                LinearProgressIndicator(progress = { card.progress }, modifier = Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth().height(3.dp))
+            }
+        }
+        Text(card.title.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.titleSmall)
+        val caption = if (landscape && card.resumeSeconds > 0.0) {
+            card.remainingSeconds?.let { if (it >= 60) "${(it / 60).toInt()} min left" else "${it.toInt()} s left" }
+        } else card.title.year?.toString()
+        val metadata = listOfNotNull(caption, model.cardAccount(card.title)).joinToString(" · ")
+        if (metadata.isNotEmpty()) Text(metadata, color = Secondary, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+internal fun ShelfScreen(model: PhoneModel) {
+    val row = model.openShelf ?: return
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        DestinationHeader(row.name, model::closeDestination)
+        if (row.landscape) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(row.cards, key = { it.title.stableKey() }) { ShelfTile(model, it, true, Modifier.fillMaxWidth()) }
+            }
+        } else {
+            LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(row.cards, key = { it.title.stableKey() }) { ShelfTile(model, it, false) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DestinationHeader(title: String, back: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        trailing()
+    }
+    HorizontalDivider(color = Raised)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SearchScreen(model: PhoneModel) {
+    val state = model.destinations
+    val focus = LocalFocusManager.current
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        DestinationHeader("Search", model::closeDestination)
+        OutlinedTextField(
+            value = state.query,
+            onValueChange = state::changeQuery,
+            label = { Text("Search titles") }, singleLine = true,
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = {
+                if (state.query.isNotEmpty()) IconButton(onClick = { state.changeQuery("") }) {
+                    Icon(Icons.Outlined.Clear, "Clear search")
+                }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { state.submitSearch(); focus.clearFocus() }),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+        val settings = state.settings
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (settings?.searchAll == true) "Connected libraries" else model.libraryProfile?.name.orEmpty(),
+                Modifier.weight(1f), color = Secondary)
+            FilterChip(
+                selected = settings?.searchAll == true, enabled = settings != null && !state.settingsBusy,
+                onClick = { state.save(SettingsChange.SearchAll(settings?.searchAll != true)) },
+                label = { Text("All servers") },
+            )
+        }
+        if (state.searchPending) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.query.isBlank()) {
+            if (state.searchHistory.isNotEmpty()) {
+                Text("Recent searches", Modifier.padding(16.dp), fontWeight = FontWeight.Bold)
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.searchHistory) { term ->
+                        SuggestionChip(onClick = { state.changeQuery(term); state.submitSearch(); focus.clearFocus() },
+                            label = { Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    }
+                }
+            }
+            return
+        }
+        if (state.searchResults.isEmpty() && !state.searchPending) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (state.searchErrors > 0) Notice("Search is unavailable", "Retry search") { state.runSearch(false) }
+                else Text("No results", color = Secondary)
+            }
+            return
+        }
+        LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (state.searchErrors > 0) item("errors") {
+                Notice("Some search results are unavailable", "Retry search") { state.runSearch(false) }
+            }
+            for (section in state.searchResults) {
+                val key = "${section.key.origin}:${section.key.category}"
+                item("header:$key") {
+                    Text("${searchCategoryLabel(section.key.category)} · ${section.profile}",
+                        fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                }
+                items(section.titles, key = { "$key:${it.stableKey()}" }) { title ->
+                    Surface(onClick = { focus.clearFocus(); model.open(title) }, enabled = !model.busy,
+                        shape = RoundedCornerShape(12.dp), color = Panel, modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.width(48.dp)) { Poster(model, title) }
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(title.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(listOfNotNull(title.kind, title.year?.toString()).joinToString(" · "), color = Secondary)
+                            }
+                        }
+                    }
+                }
+                if (section.offset.toInt() < section.total) item("more:$key") {
+                    TextButton(enabled = section.key !in state.searchMore, onClick = { state.loadMore(section) }) {
+                        Text("Load more ${searchCategoryLabel(section.key.category).lowercase()}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun searchCategoryLabel(category: SearchCategory): String = when (category) {
+    SearchCategory.MOVIES -> "Movies"
+    SearchCategory.SHOWS -> "Shows"
+    SearchCategory.EPISODES -> "Episodes"
+    SearchCategory.PEOPLE -> "People"
+    SearchCategory.VIDEOS -> "Videos"
+}
+
+@Composable
+internal fun Notice(message: String, actionLabel: String, action: () -> Unit) {
+    Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(message, color = Secondary)
+        TextButton(onClick = action) { Text(actionLabel) }
+    }
+}
+
+@Composable
+internal fun LibraryQueryBar(model: PhoneModel) {
+    val settings = model.destinations.settings
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val filters = mapOf(LibraryFilter.ALL to "All titles", LibraryFilter.FAVOURITES to "Favourites",
+            LibraryFilter.UNWATCHED to "Unwatched")
+        QueryMenu(if (model.libraryFilter == LibraryFilter.ALL) "Filters" else filters.getValue(model.libraryFilter), filters) {
+            model.chooseLibraryQuery(filter = it)
+        }
+        QueryMenu("Sort", mapOf(LibrarySort.TITLE to "Title", LibrarySort.RECENTLY_ADDED to "Recently added",
+            LibrarySort.RELEASE_YEAR to "Release year")) { model.chooseLibraryQuery(sort = it) }
+        if (settings != null) {
+            QueryMenu("Grid", mapOf(GridSize.SMALL to "Small posters", GridSize.MEDIUM to "Medium posters",
+                GridSize.LARGE to "Large posters")) { model.destinations.save(SettingsChange.PosterGrid(it)) }
+        }
+    }
+    HorizontalDivider(color = Raised)
+}
+
+@Composable
+private fun <T> QueryMenu(label: String, options: Map<T, String>, select: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }, shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Text(label, maxLines = 1)
+            Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for ((key, option) in options) DropdownMenuItem(
+                text = { Text(option) },
+                onClick = { open = false; select(key) },
+            )
+        }
+    }
+}

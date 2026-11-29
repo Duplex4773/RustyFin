@@ -14,6 +14,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod destinations;
 mod offline;
 #[cfg(target_os = "android")]
 mod player;
@@ -103,11 +104,14 @@ pub struct Title {
     pub kind: String,
     pub year: Option<u32>,
     pub has_artwork: bool,
+    pub has_backdrop: bool,
+    pub favourite: bool,
 }
 
 impl From<Item> for Title {
     fn from(item: Item) -> Self {
         let has_artwork = item.art(ArtKind::Poster).is_some();
+        let has_backdrop = item.background_art().or_else(|| item.landscape()).is_some();
         Self {
             key: TitleKey {
                 origin: item.origin.unwrap_or_default(),
@@ -117,6 +121,8 @@ impl From<Item> for Title {
             kind: item.kind,
             year: item.production_year,
             has_artwork,
+            has_backdrop,
+            favourite: item.user_data.and_then(|data| data.is_favorite).unwrap_or(false),
         }
     }
 }
@@ -125,6 +131,7 @@ impl From<Item> for Title {
 pub enum BrowseLibrary {
     Movies,
     Shows,
+    Collections,
 }
 
 #[derive(uniffi::Record)]
@@ -189,11 +196,14 @@ pub struct Details {
     pub editions: Vec<Edition>,
     pub selection: Selection,
     pub children: Vec<Title>,
+    pub children_total: u32,
 }
 
 #[derive(uniffi::Object)]
 pub struct Prepared {
     request: OriginalPlayback,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    playback_defaults: destinations::PlaybackDefaults,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     title: Title,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -217,7 +227,7 @@ struct ClientState {
     server: Option<Server>,
     connected: Vec<Server>,
     pairing: Option<(Server, String)>,
-    artwork: HashMap<(String, String), rustyfin_core::jellyfin::Art>,
+    artwork: HashMap<(String, String, bool), rustyfin_core::jellyfin::Art>,
 }
 
 #[derive(uniffi::Object)]
@@ -243,13 +253,11 @@ impl Client {
             "This account could not be restored.",
         )?;
         let mut state = self.state.lock().unwrap();
+        let key = server.identity().map(|account| account.key());
+        state.connected.retain(|existing| existing.identity().map(|a| a.key()) != key);
         if active {
             state.server = Some(server);
-        } else {
-            let key = server.identity().map(|account| account.key());
-            state
-                .connected
-                .retain(|existing| existing.identity().map(|a| a.key()) != key);
+        } else if state.server.as_ref().and_then(Server::identity).map(AccountProfile::key) != key {
             state.connected.push(server);
         }
         Ok(profile)
@@ -297,9 +305,15 @@ impl Client {
         items
             .into_iter()
             .map(|item| {
-                if let (Some(origin), Some(art)) = (item.origin.clone(), item.art(ArtKind::Poster))
-                {
-                    state.artwork.insert((origin, item.id.clone()), art);
+                if let Some(origin) = &item.origin {
+                    for (wide, art) in [
+                        (false, item.art(ArtKind::Poster)),
+                        (true, item.background_art().or_else(|| item.landscape())),
+                    ] {
+                        if let Some(art) = art {
+                            state.artwork.insert((origin.clone(), item.id.clone(), wide), art);
+                        }
+                    }
                 }
                 item.into()
             })
@@ -417,12 +431,23 @@ impl Client {
         library: BrowseLibrary,
         offset: u32,
         origin: Option<String>,
+        filter: destinations::LibraryFilter,
+        sort: destinations::LibrarySort,
     ) -> Result<CatalogPage, BridgeError> {
         let query = CatalogQuery {
             kind: match library {
                 BrowseLibrary::Movies => "Movie",
                 BrowseLibrary::Shows => "Series",
+                BrowseLibrary::Collections => "BoxSet",
             },
+            favorites: filter == destinations::LibraryFilter::Favourites,
+            unwatched: filter == destinations::LibraryFilter::Unwatched,
+            sort: match sort {
+                destinations::LibrarySort::Title => "SortName",
+                destinations::LibrarySort::RecentlyAdded => "DateCreated",
+                destinations::LibrarySort::ReleaseYear => "ProductionYear,SortName",
+            },
+            descending: sort != destinations::LibrarySort::Title,
             ..CatalogQuery::default()
         };
         let server = self.owner(origin.as_deref())?;
@@ -439,6 +464,12 @@ impl Client {
     pub fn details(&self, key: TitleKey) -> Result<Details, BridgeError> {
         let owner = self.owner(Some(&key.origin))?;
         let item = action(owner.item(&key.id), "Could not load title details.")?;
+        let collection = if item.kind == "BoxSet" {
+            Some(action(owner.children(&item, None, 0), "Could not load this collection.")?)
+        } else {
+            None
+        };
+        let children_total = collection.as_ref().map_or(0, |page| page.total_record_count as u32);
         let children = match item.kind.as_str() {
             "Series" => match owner.seasons(&item.id) {
                 Ok(seasons) if !seasons.is_empty() => seasons,
@@ -457,6 +488,8 @@ impl Client {
                     "Could not load episodes.",
                 )?
             }
+            "BoxSet" => collection.map_or_else(Vec::new, |page| page.items),
+            "Person" => action(owner.children(&item, None, 0).map(|page| page.items), "Could not load this person's titles.")?,
             _ => vec![],
         };
         let saved: MediaChoice = action(
@@ -495,16 +528,17 @@ impl Client {
                 subtitle: saved.subtitle,
             },
             children: self.titles(children),
+            children_total,
         })
     }
 
-    pub fn artwork(&self, key: TitleKey) -> Option<Vec<u8>> {
+    pub fn artwork(&self, key: TitleKey, wide: bool) -> Option<Vec<u8>> {
         let art = self
             .state
             .lock()
             .unwrap()
             .artwork
-            .get(&(key.origin.clone(), key.id))
+            .get(&(key.origin.clone(), key.id, wide))
             .cloned()?;
         let owner = self.owner(Some(&key.origin)).ok()?;
         let dir = self.config.storage.cache.join("posters");
@@ -572,11 +606,12 @@ impl Client {
             owner.prepare_original(item, from_beginning.then_some(0.0), choice),
             "Jellyfin could not open this edition for original-file playback.",
         )?;
-        let path = action(
+        let (path, playback_defaults) = action(
             owner.profile_path().and_then(|profile| {
                 let path = preferences::item_path(&profile, &prepared.item.id);
+                let playback_defaults = destinations::load_preferences(&profile)?.into();
                 preferences::save(&path, &prepared.choice)?;
-                Ok(path)
+                Ok((path, playback_defaults))
             }),
             "Could not save the selected edition and tracks.",
         )?;
@@ -590,6 +625,7 @@ impl Client {
         let chapters = prepared.item.chapters.clone().unwrap_or_default();
         Ok(Arc::new(Prepared {
             request: prepared.request,
+            playback_defaults,
             title: prepared.item.into(),
             chapters,
             previous: previous.map(Title::from),
