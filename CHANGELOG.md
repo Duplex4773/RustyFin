@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.9 - 2026-11-29
+
+- Playback recovers when a saved subtitle track disappears after a Jellyfin library refresh. The player shows a warning and falls back to the default track or subtitles off.
+- Moved the artwork disk cache, season and episode grouping, and File Info metadata into `rustyfin-core`. Desktop keeps using its existing artwork cache files and File Info layout.
+
 ## 0.1.8 - 2026-11-29
 
 - Centered the navigation chevrons in their circular hover indicators on Settings rows.

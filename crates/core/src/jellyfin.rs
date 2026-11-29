@@ -13,6 +13,7 @@ pub mod edit;
 pub mod episodes;
 pub mod featured;
 pub mod federation;
+pub mod file_info;
 pub mod formats;
 pub mod lineup;
 pub mod live;
