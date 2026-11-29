@@ -3,6 +3,20 @@ use rustyfin_core::session::{PendingReport, SessionReports};
 #[path = "../platform/linux/platform.rs"]
 mod linux;
 pub(crate) mod reporting;
+
+/// Host integrations available to both the full Settings screen and the player menu.
+pub(crate) struct PlaybackCapabilities {
+    pub display_controls: bool,
+    pub audio_endpoints: bool,
+    pub native_dolby: bool,
+    pub rtx_vsr: bool,
+}
+pub(crate) const PLAYBACK_CAPS: PlaybackCapabilities = PlaybackCapabilities {
+    display_controls: cfg!(windows),
+    audio_endpoints: cfg!(windows),
+    native_dolby: cfg!(windows),
+    rtx_vsr: cfg!(windows),
+};
 #[cfg(target_os = "linux")]
 pub use linux::{
     HdrSettings, OutputLost, SdrOutput, audio_devices, display_label, endpoints, hdr_settings,
@@ -232,6 +246,7 @@ pub struct Player {
     pub seekable: bool,
     pub panel_open: bool,
     pub caption_height: f32,
+    subtitle_position: u8,
     pub pcm_volume: Option<f64>,
 }
 
@@ -273,7 +288,7 @@ impl Player {
             CreateWindowExW(
                 WS_EX_NOACTIVATE,
                 w!("STATIC"),
-                None,
+                w!("RustyFin Player"),
                 WS_CHILD
                     | WS_CLIPSIBLINGS
                     | WS_DISABLED
@@ -398,6 +413,7 @@ impl Player {
             seekable,
             panel_open: false,
             caption_height: 0.,
+            subtitle_position: 100,
             pcm_volume: None,
         })
     }
@@ -585,6 +601,20 @@ impl Player {
             self.pcm_volume = Some(volume);
         }
         Ok(())
+    }
+
+    /// Both dimensions are logical pixels in the video surface, so display scaling cancels.
+    pub fn position_subtitles(&mut self, clearance: f32, height: f32) {
+        if self.audio_only || height <= 0. {
+            return;
+        }
+        let position = (100. * (1. - clearance / height)).clamp(0., 100.).floor() as u8;
+        if position != self.subtitle_position
+            && let Engine::Mpv(mpv) = &self.engine
+            && mpv.set_number("sub-pos", position.into()).is_ok()
+        {
+            self.subtitle_position = position;
+        }
     }
 
     pub fn subtitle_delay(&self, seconds: f64) -> Result<()> {

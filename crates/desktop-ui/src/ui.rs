@@ -1055,7 +1055,7 @@ impl Library {
         let offset = self.state.offset;
         match self.state.screen.clone() {
             Screen::Discover => self.load_home(window, cx),
-            Screen::Settings(SettingsPage::Display | SettingsPage::Playback) => {
+            Screen::Settings(SettingsPage::Display | SettingsPage::Playback) if crate::player::PLAYBACK_CAPS.display_controls => {
                 self.read_display(window, cx)
             }
             Screen::Settings(_) => cx.notify(),

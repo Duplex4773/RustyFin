@@ -25,3 +25,11 @@ cargo run --locked -p rustyfin-jellyfin-fixture -- 48096
 In PowerShell, set `$env:RUSTYFIN_TEST_MPV` to the absolute path of your trusted `libmpv-2.dll` before running the same Cargo test.
 
 The fixture listens on loopback. Add `http://127.0.0.1:48096/east` and `http://127.0.0.1:48096/west`. Each account uses its prefix as the username and `fixture-password` as the password. For a USB-connected Android device, run `adb reverse tcp:48096 tcp:48096`. The fixture supports sign-in, catalog and episode lookup, original-file streaming, artwork, downloads and reporting. It provides two-minute synthetic clips with an outro from 100 to 120 seconds on both episodes. `GET /__fixture/reports` returns ordered playback events for assertions. Start a new fixture for an empty event history. Tests can also start an isolated server on an ephemeral port with `Fixture::start()`.
+
+### Desktop subtitle and window-caption regression
+
+Both fixture episodes have a 16:9 SDR video and an external two-line SRT track active from 00:13 to 00:50. Direct Play the first episode, select the external subtitle, seek to 00:41.700 and pause. At 125% display scaling, check windowed and maximized at 4K. Both lines must clear the top of the dock. Resume, move the pointer outside the dock and let the controls fade while the cue is still active. Both lines must return to the normal bottom position. Repeat after switching to the second episode.
+
+On Windows, inspect the native mpv child with UI Automation from startup through the switch. Its pane name must be `RustyFin Player` on both episodes. Compare names in memory and record only counts or a pass/fail result. A full accessibility dump may include sensitive media identifiers on old builds. The headless libmpv test also checks the media and window title properties on both loads.
+
+A host attaching a software render context should call `load_with_shader_support(false)` and omit GPU shader controls. GPU renderers use `load()` as before.

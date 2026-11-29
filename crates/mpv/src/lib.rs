@@ -376,7 +376,11 @@ impl Mpv {
                     request.external_subtitle.clone(),
                 )),
                 source: request.clone(), // Retain the live-stream lease until the renderer closes.
-                startup_shader: Some(settings.shader.clone()),
+                startup_shader: Some(if !cfg!(windows) && settings.shader == Shader::RtxVsr {
+                    Shader::Off
+                } else {
+                    settings.shader.clone()
+                }),
                 shaders: output.shader_directory,
                 _library: lib,
             };
@@ -446,7 +450,12 @@ impl Mpv {
                 ))
                 .with_context(|| format!("Setting mpv option {key}"))?;
             }
-            for (key, value) in output.renderer_options {
+            // Embedded native windows can publish their caption through accessibility APIs.
+            // Never let the fallback filename (an authenticated URL) become that caption.
+            for (key, value) in output.renderer_options.into_iter().chain([
+                ("force-media-title".into(), "RustyFin Player".into()),
+                ("title".into(), "RustyFin Player".into()),
+            ]) {
                 check(set(
                     handle.as_ptr(),
                     CString::new(key.as_str())?.as_ptr(),
@@ -481,11 +490,16 @@ impl Mpv {
 
     /// Load the prepared stream once, after the host has attached its render context.
     pub fn load(&mut self) -> Result<()> {
+        self.load_with_shader_support(true)
+    }
+
+    /// Software render contexts can decode video but cannot run GPU scaling or shaders.
+    pub fn load_with_shader_support(&mut self, supports_shaders: bool) -> Result<()> {
         let shader = self
             .startup_shader
             .take()
             .context("This mpv session has already loaded its source")?;
-        if !self.source.audio_only {
+        if !self.source.audio_only && supports_shaders {
             self.read_scaling_defaults()?;
             check(unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) })?;
             if cfg!(target_os = "windows") && shader == Shader::RtxVsr {

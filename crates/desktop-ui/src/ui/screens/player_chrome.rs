@@ -7,7 +7,7 @@ pub(super) const PANEL: u32 = SURFACE;
 const EDGE: f32 = 14.;
 const DOCK_PADDING: f32 = 10.;
 const DOCK_GAP: f32 = 4.;
-const CONTROLS_HEIGHT: f32 = OSD_MARGIN_BOTTOM
+pub(super) const CONTROLS_HEIGHT: f32 = OSD_MARGIN_BOTTOM
     + 2.
     + 2. * DOCK_PADDING
     + CLOCK_HEIGHT

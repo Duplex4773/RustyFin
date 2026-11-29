@@ -8,6 +8,26 @@ use rustyfin_jellyfin_fixture::Fixture;
 use rustyfin_mpv::{Mpv, OutputOptions};
 use std::time::{Duration, Instant};
 
+// Read the two identifying properties without recording their values in assertion output.
+fn safe_titles(player: &Mpv) -> Result<()> {
+    use std::ffi::{CStr, c_char, c_void};
+    let (handle, library) = player.render_context_inputs();
+    unsafe {
+        let get = library.get::<unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char>(
+            b"mpv_get_property_string\0",
+        )?;
+        let free = library.get::<unsafe extern "C" fn(*mut c_void)>(b"mpv_free\0")?;
+        for property in [c"options/title", c"media-title"] {
+            let value = get(handle, property.as_ptr());
+            ensure!(!value.is_null(), "Expected a media caption");
+            let safe = CStr::from_ptr(value).to_bytes() == b"RustyFin Player";
+            free(value.cast());
+            ensure!(safe, "Unexpected mpv caption");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
 fn watch_credits_through_libmpv() -> Result<()> {
@@ -77,6 +97,7 @@ fn watch_credits_through_libmpv() -> Result<()> {
             && s.paused
             && rules.offer_next_during_credits(true, false, s.position, s.duration, &media.segments)
         {
+            safe_titles(&player)?;
             rules.watch_credits();
             player.seek_to(118.)?;
             player.toggle()?;
@@ -105,6 +126,7 @@ fn watch_credits_through_libmpv() -> Result<()> {
                     status.paused,
                     Instant::now(),
                 ) {
+                    safe_titles(&player)?;
                     report.deliver()?;
                     break;
                 }

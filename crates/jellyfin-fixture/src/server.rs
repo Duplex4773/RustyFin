@@ -88,7 +88,14 @@ impl Drop for Fixture {
 const MEDIA: &[u8] = include_bytes!("../assets/episode.mkv");
 
 fn source(id: &str) -> Value {
-    json!({"Id":match id {"episode-1"=>"ep-cut-1","episode-2"=>"ep-cut-2",_=>"cut"},"Container":"mkv","RunTimeTicks":1200000000,"SupportsDirectPlay":true,"MediaStreams":[{"Type":"Video","Index":0,"Codec":"h264"},{"Type":"Audio","Index":1,"Codec":"aac"}]})
+    let mut source = json!({"Id":match id {"episode-1"=>"ep-cut-1","episode-2"=>"ep-cut-2",_=>"cut"},"Container":"mkv","RunTimeTicks":1200000000,"SupportsDirectPlay":true,"MediaStreams":[{"Type":"Video","Index":0,"Codec":"h264"},{"Type":"Audio","Index":1,"Codec":"aac"}]});
+    if id.starts_with("episode-") {
+        source["MediaStreams"][0] = json!({"Type":"Video","Index":0,"Codec":"h264","Width":128,"Height":72,"RealFrameRate":30,"BitDepth":8,"VideoRange":"SDR","VideoRangeType":"SDR"});
+        source["MediaStreams"].as_array_mut().unwrap().push(json!({
+            "Type":"Subtitle","Index":2,"Codec":"subrip","IsExternal":true,"IsTextSubtitleStream":true,"Language":"eng","DisplayTitle":"English (SRT)"
+        }));
+    }
+    source
 }
 fn item(prefix: &str, id: &str) -> Value {
     let mut data = json!({"Id":id,"ImageTags":{"Primary":"fixture-art"},"BackdropImageTags":["fixture-art"],"Type":"Movie","Name":prefix,"RunTimeTicks":1200000000,"UserData":{"PlaybackPositionTicks":420000000},"Chapters":[{"Name":"Opening","StartPositionTicks":0}]});
@@ -216,6 +223,21 @@ fn serve(
             "Items",
             id @ ("film" | "series" | "episode-1" | "episode-2"),
         ] => item(prefix, id),
+        [
+            "Videos",
+            "episode-1" | "episode-2",
+            _,
+            "Subtitles",
+            "2",
+            "0",
+            "Stream.srt",
+        ] => {
+            return req.respond(
+                Response::from_string(include_str!("../assets/dock.srt")).with_header(
+                    Header::from_bytes("Content-Type", "application/x-subrip").unwrap(),
+                ),
+            );
+        }
         ["MediaSegments", id] => {
             if *id == "film" {
                 page(vec![])

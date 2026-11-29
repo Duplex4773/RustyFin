@@ -1582,7 +1582,17 @@ impl Render for Library {
                     || self.controls.episode_hover.is_some()
                     || self.controls.episode_focus.is_some()
                     || exploring;
-                p.controls_opacity(interacting, self.controls.animate_chrome, w)
+                let opacity = p.controls_opacity(interacting, self.controls.animate_chrome, w);
+                let height = f32::from(w.viewport_size().height - titlebar::height(w));
+                p.position_subtitles(
+                    if opacity > 0. {
+                        player_chrome::CONTROLS_HEIGHT + 12.
+                    } else {
+                        0.
+                    },
+                    height,
+                );
+                opacity
             });
         if self.player.is_some() {
             self.load_trickplay(chrome_opacity.is_some_and(|a| a > 0.), w, cx);
@@ -1765,17 +1775,21 @@ impl Render for Library {
                     .items_center()
                     .gap_2()
                     .child(label(self.message.clone(), 14., 0xffdfdb).flex_1())
-                    .when(self.failure.as_ref().is_some_and(|f| f.dolby), |d| {
-                        d.child(
-                            pill(
-                                "hdr-settings-error",
-                                "Windows display settings",
-                                None,
-                                false,
+                    .when(
+                        crate::player::PLAYBACK_CAPS.display_controls
+                            && self.failure.as_ref().is_some_and(|f| f.dolby),
+                        |d| {
+                            d.child(
+                                pill(
+                                    "hdr-settings-error",
+                                    "Windows display settings",
+                                    None,
+                                    false,
+                                )
+                                .on_click(|_, _, cx| cx.open_url("ms-settings:display")),
                             )
-                            .on_click(|_, _, cx| cx.open_url("ms-settings:display")),
-                        )
-                    })
+                        },
+                    )
                     .when(self.server.is_some(), |d| {
                         d.child(glyph_button("Retry", REFRESH).on_click(cx.listener(
                             |s, _, w, cx| {
