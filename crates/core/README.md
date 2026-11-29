@@ -13,7 +13,7 @@ From a Cargo package at the RustyFin repository root, declare the dependency as 
 rustyfin-core = { path = "crates/core" }
 ```
 
-The [external consumer test](tests/client_handoff.rs) is a complete local example. It starts two HTTP fixtures, authenticates with Quick Connect and a password, round-trips both credential records, browses the same item ID on both servers, selects a saved edition and audio track, resumes, and reports start, progress and stop. It also reopens a legacy download and reconciles pending progress after a restart. Run it with `cargo test --locked --manifest-path crates/core/Cargo.toml --test client_handoff`.
+The [external consumer test](tests/client_handoff.rs) is a complete local example. It starts a local HTTP fixture with two account prefixes, authenticates with Quick Connect and a password, round-trips both credential records, browses the same item ID on both servers, selects a saved edition and audio track, resumes, and reports start, progress and stop. It also reopens a legacy download and reconciles pending progress after a restart. Run it with `cargo test --locked --manifest-path crates/core/Cargo.toml --test client_handoff`.
 
 | Host input | Contract |
 | --- | --- |

@@ -1,0 +1,149 @@
+use crate::jellyfin::PlayRequest;
+use crate::preferences::MpvSettings;
+use anyhow::{Context, Result};
+pub use rustyfin_mpv::{Metric, ShaderStatus};
+use rustyfin_mpv::{Mpv as Client, OutputOptions};
+
+#[cfg(target_os = "linux")]
+#[path = "../platform/linux/video.rs"]
+mod video;
+
+pub struct Mpv {
+    // libmpv requires the render context to be freed before the client.
+    #[cfg(target_os = "linux")]
+    video: Option<video::Video>,
+    client: Client,
+}
+
+impl std::ops::Deref for Mpv {
+    type Target = Client;
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+impl std::ops::DerefMut for Mpv {
+    fn deref_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
+}
+
+impl Mpv {
+    pub fn open(
+        #[cfg(windows)] hwnd: windows::Win32::Foundation::HWND,
+        #[cfg(target_os = "linux")] _: (),
+        request: &PlayRequest,
+        settings: &MpvSettings,
+        endpoint: Option<&str>,
+        buffer_seconds: Option<u32>,
+    ) -> Result<Self> {
+        let exe = std::env::current_exe()?;
+        #[cfg(windows)]
+        let path = ["libmpv-2.dll", "mpv-2.dll"].iter().map(|name| exe.with_file_name(name)).find(|p| p.is_file())
+            .context("Place the x64 libmpv DLL beside rustyfin.exe. scripts/Get-Mpv.ps1 installs it for a debug build.")?;
+        #[cfg(target_os = "linux")]
+        let path = "libmpv.so.2";
+
+        #[cfg(windows)]
+        let renderer_options = windows_options(request, hwnd);
+        #[cfg(target_os = "linux")]
+        let renderer_options = if request.audio_only {
+            vec![("vo".into(), "null".into())]
+        } else {
+            vec![
+                ("vo".into(), "libmpv".into()),
+                ("target-trc".into(), "srgb".into()),
+                ("target-prim".into(), "bt.709".into()),
+            ]
+        };
+        let output = OutputOptions {
+            renderer_options,
+            shader_directory: exe.with_file_name("shaders"),
+            audio_device: super::endpoints::mpv_name(endpoint),
+            buffer_seconds,
+            allow_passthrough: request.allow_passthrough,
+            start_paused: request.start_paused,
+            subtitle_size: request.subtitle_size,
+            profile7_fel: request.route.mpv_profile7(),
+        };
+        // The native host owns the window and loads its trusted libmpv distribution.
+        let mut client = unsafe {
+            Client::initialize(
+                libloading::Library::new(path).context("Opening libmpv")?,
+                &request.original,
+                settings,
+                output,
+            )?
+        };
+        #[cfg(target_os = "linux")]
+        let video = if request.audio_only {
+            None
+        } else {
+            let (ctx, lib) = client.render_context_inputs();
+            Some(video::Video::new(ctx, lib)?)
+        };
+        client.load()?;
+        Ok(Self {
+            #[cfg(target_os = "linux")]
+            video,
+            client,
+        })
+    }
+    pub fn audio_device(&self, id: Option<&str>) -> Result<()> {
+        self.client.audio_device(&super::endpoints::mpv_name(id))
+    }
+    #[cfg(target_os = "linux")]
+    pub fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
+        match self.video.as_mut() {
+            Some(video) => video.frame(width, height),
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_options(
+    request: &PlayRequest,
+    hwnd: windows::Win32::Foundation::HWND,
+) -> Vec<(String, String)> {
+    use crate::jellyfin::Route;
+    let mut options = vec![("wid".into(), (hwnd.0 as usize).to_string())];
+    let mut set = |key: &str, value: &str| options.push((key.into(), value.into()));
+    set("hwdec", "auto-safe");
+    set("vo", "gpu-next");
+    set("ao", "wasapi");
+    if !request.audio_only {
+        if let Ok(path) = crate::preferences::shader_cache_path()
+            && let Some(path) = path.to_str()
+        {
+            set("gpu-shader-cache-dir", &path.replace('\\', "/"));
+        }
+        let base = request.route.hdr10_base_layer();
+        let sdr = matches!(request.route, Route::Sdr { .. });
+        set("gpu-api", "auto");
+        set("dither-depth", "auto");
+        set("gpu-shader-cache", "yes");
+        set(
+            "target-colorspace-hint",
+            if base || sdr { "yes" } else { "auto" },
+        );
+        set("target-contrast", "inf");
+        set("tone-mapping", "auto");
+        set("hdr-compute-peak", "auto");
+        if base {
+            set("vf", "format=dolbyvision=no:enhancement-layer=no");
+            if request.route != Route::MelHdr10 {
+                set("lavfi-complex", "[vid1]null[vo]");
+            }
+        }
+        if sdr {
+            set("target-colorspace-hint-mode", "target");
+            set("target-trc", "srgb");
+            set("target-prim", "bt.709");
+            set("target-gamut", "bt.709");
+            set("d3d11-output-csp", "srgb");
+        } else if base {
+            set("target-colorspace-hint-mode", "source");
+        }
+    }
+    options
+}

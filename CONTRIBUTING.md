@@ -1,6 +1,6 @@
 # Developing RustyFin across three platforms
 
-Windows is the primary target. The Windows and Linux workstreams share one GPUI desktop application. Android uses Compose and shares `crates/core` with both desktop clients. Use one repository with `main` as the integration branch. Linux and Android develop in their own branches and worktrees. Platform owners decide when their change or package is ready for handoff.
+Windows is the primary target. Windows and Linux run the same GPUI application from `crates/desktop-ui`. Android uses Compose and shares `crates/core` with both desktop clients. Use one repository with `main` as the integration branch. Linux and Android develop in their own branches and worktrees. Platform owners decide when their change or package is ready for handoff.
 
 | Chat | Responsibilities |
 | --- | --- |
@@ -13,15 +13,15 @@ Assign a bug by where the behavior originates. If “Apply to this series” cho
 
 ## Sharing the desktop UI
 
-In the shared desktop checkout, implement new screens and interactions once in `crates/desktop-ui/src/ui`. A layout or glyph issue on both platforms belongs here. A Wayland surface that stays black while its player controls render belongs to Linux. The target-specific adapters live in `crates/desktop-ui/src/platform/{windows,linux}`. The shared player calls the appropriate backend. Keep Linux host changes in that boundary wherever possible. Bring a shared-screen change to Main / Windows with a screenshot, logical viewport, scale and reproduction.
+Implement new desktop screens and interactions once in `crates/desktop-ui/src/ui`. A layout or glyph issue on both platforms belongs here. A Wayland surface that stays black while its player controls render belongs to Linux. The target-specific adapters live in `crates/desktop-ui/src/platform/{windows,linux}`. The shared player calls the appropriate backend. Keep Linux host changes in that boundary wherever possible. Bring a shared-screen change to Main / Windows with a screenshot, logical viewport, scale and reproduction.
 
-When a shared desktop revision is available for adoption, merge its full commit into the Linux worktree, including its core, GPUI patches and workspace lockfile. Build using the workspace path dependencies and check desktop parity under Wayland and X11.
+In the Linux worktree, merge the full shared desktop commit, including its core, GPUI patches and workspace lockfile. Build using the workspace path dependencies. Use the [desktop integration and parity guide](crates/desktop-ui/README.md) for native setup and the Wayland and X11 checks.
 
 ## Shared player and downloads
 
-Main / Windows owns the playback rules and offline policy in `rustyfin-core`, the shared libmpv command and event client in `rustyfin-mpv`, and the development-only `rustyfin-jellyfin-fixture`. Use the same source revision when adopting these crates. Windows also owns the Media Foundation adapter. The fixture runs as a standalone loopback server or inside Rust tests.
+Main / Windows owns the playback rules and offline policy in `rustyfin-core`, the shared libmpv command and event client in `rustyfin-mpv`, and the development-only `rustyfin-jellyfin-fixture`. Use the same source revision for these crates. Windows also owns the Media Foundation adapter. The fixture runs as a standalone loopback server or inside Rust tests.
 
-Use the API contract, test commands and fixture accounts from the shared playback handoff. Run its two-account credits regression on each adoption that affects playback. For a renderer change, also run the real libmpv smoke and exercise the native surface on the target.
+The [playback and downloads handoff](crates/mpv/README.md) includes the API contract, test commands and fixture accounts. Run the two-account credits regression on each adoption that affects playback. For a renderer change, also run the real libmpv smoke and exercise the native surface on the target.
 
 ## Requesting a shared change
 

@@ -6,36 +6,24 @@ description = "A Windows Jellyfin player with mpv and native Dolby Vision playba
 repository = "https://github.com/Duplex4773/RustyFin"
 license = "MIT"
 
+[workspace]
+members = ["crates/desktop-ui", "crates/mpv", "crates/jellyfin-fixture"]
+default-members = [".", "crates/desktop-ui", "crates/mpv", "crates/jellyfin-fixture"]
+exclude = ["crates/core", "crates/recommendations", "crates/gpui-component-engine", "vendor/gpui-component", "vendor/gpui-windows", "vendor/accesskit_windows"]
+resolver = "3"
+
 [dependencies]
-rustyfin-core = { path = "crates/core" }
-accesskit = "0.24.1"
-accesskit_windows = { version = "0.34.0", path = "vendor/accesskit_windows" }
 anyhow = "1"
-async-channel = "2"
+rustyfin-desktop-ui = { path = "crates/desktop-ui" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_System_Console"] }
+
+[dev-dependencies]
 gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "848bff5841bcd87266adf68d297c18d2000e4321", default-features = false }
-gpui-component = { version = "=0.11.0", path = "vendor/gpui-component" }
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
-libloading = "0.8"
-raw-window-handle = "0.6"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-chrono = "0.4"
-tempfile = "3"
-url = "2"
-uuid = { version = "1", features = ["v4"] }
-windows-core = "0.61"
-windows = { version = "0.61", features = [
-    "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Graphics", "Win32_Devices_Display", "Media", "Devices_Display_Core", "Foundation_Collections", "Foundation_Numerics", "Win32_Foundation",
-    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition",
-    "Win32_Graphics_Dxgi", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_MediaFoundation",
-    "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
-    "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_XboxController",
-] }
-discord-rich-presence = "1.1"
-dolby_vision = "3.4.0"
-memchr = "2"
 
 [build-dependencies]
 embed-resource = "3"
@@ -66,7 +54,7 @@ debug-assertions = false
 [profile.dev.package.gpui-base]
 debug-assertions = false
 
-[profile.dev.package.rustyfin]
+[profile.dev.package.rustyfin-desktop-ui]
 opt-level = 2
 
 

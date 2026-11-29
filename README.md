@@ -46,7 +46,7 @@ Windows development builds start at `0.1.0`. Run `.\scripts\Build.ps1` for each 
 
 Tests, checks and direct Cargo builds use the recorded version. To identify a build, open Settings, check the executable’s Windows file properties, or run `rustyfin.exe --version`. Use the script’s `-Version` option for an intentional milestone such as the first stable `1.0.0`.
 
-The UI and its widgets share one renderer. Cargo locks the Sonora GPUI revision, and the vendored GPUI Component 0.11.0 preserves font letter spacing when rendering input gutters. The vendored Windows backend from that revision draws the GPUI overlay above native video child windows. [Sonora GPUI source](https://github.com/sonorahq/gpui/tree/848bff5841bcd87266adf68d297c18d2000e4321)
+The UI and widgets in the [shared GPUI desktop crate](crates/desktop-ui/README.md) use one renderer. Cargo locks the Sonora GPUI revision, and the vendored GPUI Component 0.11.0 preserves font letter spacing when rendering input gutters. The vendored Windows backend from that revision draws the GPUI overlay above native video child windows. [Sonora GPUI source](https://github.com/sonorahq/gpui/tree/848bff5841bcd87266adf68d297c18d2000e4321)
 
 Enter the server URL, including any reverse-proxy base path. Choose **Use username and password** to sign in directly. For Quick Connect, choose **Get pairing code** and enter the code in a signed-in Jellyfin client. If the server has disabled Quick Connect, RustyFin opens the password form automatically. [Jellyfin Quick Connect](https://jellyfin.org/docs/general/server/quick-connect/)
 
