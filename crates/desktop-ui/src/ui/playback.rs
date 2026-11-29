@@ -1,7 +1,7 @@
 use super::captions::Captions;
 use super::*;
 use crate::{
-    jellyfin::{MediaChoice, Segment},
+    jellyfin::{MediaChoice, PlaybackPolicy, PlaybackRequest, Segment},
     preferences::{self, Shader},
 };
 use rustyfin_core::session::SessionRules;
@@ -185,6 +185,12 @@ pub(super) struct Prepared {
     preference_warning: Option<crate::jellyfin::PlaybackWarning>,
 }
 
+const PLAYBACK_POLICY: PlaybackPolicy = if cfg!(target_os = "linux") {
+    PlaybackPolicy::PreferOriginal
+} else {
+    PlaybackPolicy::DirectPlayOnly
+};
+
 fn prepare(
     server: &Server,
     item: Item,
@@ -192,6 +198,7 @@ fn prepare(
     prefs: preferences::Preferences,
     selected: crate::jellyfin::PlaybackSelection,
     sdr: Option<crate::player::SdrOutput>,
+    policy: PlaybackPolicy,
 ) -> Result<Prepared> {
     let crate::jellyfin::PreparedMedia {
         mut choice,
@@ -200,8 +207,14 @@ fn prepare(
         segments,
         lyrics,
         warning: preference_warning,
-    } = server.prepare_original_with_selection(item, position, selected)?;
-    let mut request = PlayRequest::try_from(request)?;
+    } = server.prepare_playback(item, position, selected, policy)?;
+    let mut request = match request {
+        PlaybackRequest::Original(original) => PlayRequest::try_from(original)?,
+        #[cfg(target_os = "linux")]
+        PlaybackRequest::ServerSdr(sdr) => PlayRequest::from_server_sdr(sdr),
+        #[cfg(windows)]
+        PlaybackRequest::ServerSdr(_) => anyhow::bail!("This player requires an original stream."),
+    };
     let mut prefs = prefs;
     if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
         && request
@@ -440,7 +453,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || prepare(&server, item, position, prefs, choice, sdr),
+            move || prepare(&server, item, position, prefs, choice, sdr, PLAYBACK_POLICY),
             Self::play_prepared,
         );
     }
@@ -530,6 +543,7 @@ impl Library {
                     prefs,
                     crate::jellyfin::PlaybackSelection::Profile,
                     sdr,
+                    PLAYBACK_POLICY,
                 ))
             },
             move |s, prepared, w, cx| {
@@ -887,6 +901,7 @@ impl Library {
                     prefs,
                     crate::jellyfin::PlaybackSelection::Saved(retry.choice),
                     sdr,
+                    PLAYBACK_POLICY,
                 )?;
                 prepared.request.restore_position(retry.resume);
                 Ok(prepared)
@@ -1014,20 +1029,26 @@ impl Library {
         let sdr = crate::player::sdr_output(w);
         let key = choice.clone();
         let generation = self.generation;
-        #[cfg(target_os = "linux")]
-        let server_sdr = player.opening_request.server_tone_mapped();
+        let policy = if player.opening_request.server_tone_mapped()
+            && choice.source.as_deref() == Some(player.opening_request.source.id.as_str())
+        {
+            PlaybackPolicy::RequireServerSdr
+        } else {
+            PLAYBACK_POLICY
+        };
         self.work(
             w,
             cx,
             move || {
-                let prepared = prepare(&server, item, None, prefs, crate::jellyfin::PlaybackSelection::Explicit(key), sdr)?;
-                #[cfg(target_os = "linux")]
-                if server_sdr {
-                    let mut prepared = prepared;
-                    prepared.request.use_server_sdr()?;
-                    return Ok(prepared);
-                }
-                Ok(prepared)
+                prepare(
+                    &server,
+                    item,
+                    None,
+                    prefs,
+                    crate::jellyfin::PlaybackSelection::Explicit(key),
+                    sdr,
+                    policy,
+                )
             },
             move |s, mut prepared, w, cx| {
                 let Some(p) = &s.player else { return Ok(()) };
