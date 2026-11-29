@@ -52,9 +52,11 @@ impl Mpv {
         } else {
             vec![
                 ("vo".into(), "libmpv".into()),
+                // The embedded surface accepts CPU frames without native decoder interop.
+                ("hwdec".into(), "auto-copy".into()),
                 ("dither-depth".into(), "8".into()),
                 ("audio-fallback-to-null".into(), "yes".into()),
-                // Advanced render control is used for diagnostics. Keep the existing decoder path.
+                // Keep codec buffers independent of the advanced render thread.
                 ("vd-lavc-dr".into(), "no".into()),
             ]
         };
