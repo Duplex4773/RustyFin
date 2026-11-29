@@ -167,7 +167,7 @@ def track_switches(phone, fixture, images):
     phone.click("Play from beginning")
     phone.click("Pause")
     phone.wait("Play")
-    seek(phone, 30)
+    seek(phone, 29)
     wait_for(lambda: 27 <= phone.position() <= 33, "Seek did not reach the embedded cue")
     phone.click("Audio:", contains=True)
     phone.click("English AAC")
@@ -186,6 +186,16 @@ def track_switches(phone, fixture, images):
              "The embedded cue did not render")
     assert_decoded(phone, images / "embedded-caption.png")
 
+    def paused_positions():
+        return [
+            body["PositionTicks"]
+            for _, route, body in fixture.reports()[start:]
+            if route == PROGRESS and body["IsPaused"]
+            and 27 * 10_000_000 <= body["PositionTicks"] <= 33 * 10_000_000
+        ]
+
+    wait_for(paused_positions, "Fixture did not receive the paused position before Surface recreation")
+    before_ticks = paused_positions()[-1]
     before = phone.position()
     with recreate_surface(phone):
         phone.wait("Play")
@@ -212,7 +222,9 @@ def track_switches(phone, fixture, images):
              "Track switches, Surface recreation and Back must keep one west session")
     events = fixture.reports()[start:]
     assert len({body["PlaySessionId"] for _, _, body in events}) == 1
-    assert abs(events[-1][2]["PositionTicks"] / 10_000_000 - before) <= 1
+    stopped_ticks = events[-1][2]["PositionTicks"]
+    # The UI clock rounds to seconds. Use Jellyfin ticks and allow one frame at the fixture's 30 fps.
+    assert abs(stopped_ticks - before_ticks) <= 333_334, (before_ticks, stopped_ticks)
     print("Switched audio and embedded SRT, recreated the paused Surface, and returned with Back", flush=True)
 
 

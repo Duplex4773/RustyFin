@@ -125,12 +125,20 @@ impl Renderer {
         .map(|(key, value)| (key.into(), value.into()))
         .to_vec();
         options.push(("wid".into(), window_id(surface)));
-        if request.resume > 0.0
-            && request.format.eq_ignore_ascii_case("mkv")
-            && request.subtitle_index.is_some()
-            && request.external_subtitle.is_none()
-        {
-            // A new renderer can seek past the start of a cue while it is still visible.
+        let needs_subtitle_preroll = if native {
+            request.resume > 0.0
+                && request.subtitle_index.is_some()
+                && request.external_subtitle.is_none()
+        } else {
+            request
+                .source
+                .media_streams
+                .iter()
+                .flatten()
+                .any(|track| track.kind == "Subtitle" && !track.is_external)
+        };
+        if request.format.eq_ignore_ascii_case("mkv") && needs_subtitle_preroll {
+            // A resume or Surface replacement can seek into an active embedded cue.
             options.extend([
                 ("demuxer-mkv-subtitle-preroll".into(), "yes".into()),
                 ("demuxer-mkv-subtitle-preroll-secs".into(), "30".into()),
@@ -652,9 +660,19 @@ impl Player {
             (get(token)?, overlay.map(get).transpose()?)
         };
         if let Some(renderer) = &session.renderer {
+            let restore_paused_frame =
+                session.user_paused && session.played && session.request.seekable;
             let rebound = resize(renderer)
                 .and_then(|()| renderer.property(c"options/wid", &window_id(&surface)))
-                .and_then(|()| renderer.property(c"vo", "gpu"));
+                .and_then(|()| renderer.property(c"vo", "gpu"))
+                .and_then(|()| {
+                    // libmpv refreshes playback when the output changes. Use the position
+                    // captured before parking so neither output's refresh can advance it.
+                    if restore_paused_frame {
+                        renderer.0.seek_to(session.position)?;
+                    }
+                    Ok(())
+                });
             if rebound.is_ok() {
                 // Keep the previous JNI reference until mpv has accepted the replacement.
                 session.surface_refs = Some((surface, overlay_surface));
