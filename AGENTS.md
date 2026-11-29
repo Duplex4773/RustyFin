@@ -1,6 +1,8 @@
 # RustyFin publishing rules
 
-The GitHub publishing chat owns remote pushes, tags, releases and uploads. Follow the [publishing workflow](CONTRIBUTING.md#github-publishing) and [release privacy checks](CONTRIBUTING.md#release-builds-and-privacy).
+Main / Windows, Linux and Android can build and test binaries and packages privately using their platform development workflows. Local test builds may be unsigned where the platform allows it. Use Android debug signing for installable local APKs.
+
+Git Control owns remote pushes, tags, releases and uploads. It runs the [release privacy checks](CONTRIBUTING.md#release-builds-and-privacy) on source and packages headed to GitHub, including public previews. Follow the [publishing workflow](CONTRIBUTING.md#github-publishing).
 
 Before pushing source, check every newly reachable commit with the release tool and review the actual diff, filenames, media metadata and public Git identities. Publish only the requested refs.
 

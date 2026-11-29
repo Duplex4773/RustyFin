@@ -30,6 +30,12 @@ macro_rules! glyph {
 
 const ICONS: &[(&str, &str)] = &[
     (
+        "icons/chevron-right.svg",
+        glyph!(
+            r#"<path d="m8.5 5 7 7-7 7" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
         "window/minimize",
         glyph!(
             r#"<path d="M5 12h14" fill="none" stroke="black" stroke-width="2.15" stroke-linecap="round"/>"#
