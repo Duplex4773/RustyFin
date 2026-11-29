@@ -19,6 +19,7 @@ pub struct Call {
     pub route: String,
     pub byte_range: String,
     pub selected_source: Option<String>,
+    pub enable_transcoding: Option<bool>,
     pub progress: Option<(u64, bool)>,
     pub device: String,
     pub installation: String,
@@ -106,7 +107,9 @@ fn source(id: &str) -> Value {
 }
 fn item(prefix: &str, id: &str) -> Value {
     let mut data = json!({"Id":id,"ImageTags":{"Primary":"fixture-art"},"BackdropImageTags":["fixture-art"],"Type":"Movie","Name":prefix,"RunTimeTicks":1200000000,"UserData":{"PlaybackPositionTicks":420000000},"Chapters":[{"Name":"Opening","StartPositionTicks":0}]});
-    if id.starts_with("episode-") {
+    if id == "fallback-film" {
+        data["MediaSources"] = fallback_sources();
+    } else if id.starts_with("episode-") {
         let index = if id == "episode-1" { 1 } else { 2 };
         data["MediaSources"] = json!([source(id)]);
         data["Type"] = json!("Episode");
@@ -128,6 +131,17 @@ fn item(prefix: &str, id: &str) -> Value {
         data["Name"] = json!("Fixture series");
     }
     data
+}
+
+fn fallback_sources() -> Value {
+    json!([
+        {"Id": "unsupported-cut", "Container": "mkv", "SupportsDirectPlay": false, "MediaStreams": [
+            {"Type": "Video", "Index": 0, "Codec": "hevc", "VideoRangeType": "DOVI", "DvProfile": 5},
+            {"Type": "Audio", "Index": 1, "Codec": "aac"},
+            {"Type": "Audio", "Index": 3, "Codec": "aac", "Language": "spa"}
+        ]},
+        source("film")
+    ])
 }
 fn header(req: &Request, key: &str) -> String {
     req.headers()
@@ -190,7 +204,9 @@ fn serve(
         account: prefix.into(),
         route: route.clone(),
         byte_range: header(&req, "Range"),
-        selected_source: query("mediaSourceId"),
+        selected_source: query("mediaSourceId")
+            .or_else(|| body["MediaSourceId"].as_str().map(str::to_owned)),
+        enable_transcoding: body["EnableTranscoding"].as_bool(),
         progress: body["PlaybackPositionTicks"]
             .as_u64()
             .zip(body["Played"].as_bool()),
@@ -240,7 +256,7 @@ fn serve(
         ["Items", "Latest"] => json!([item(prefix, "film")]),
         [
             "Items",
-            id @ ("film" | "series" | "season-1" | "episode-1" | "episode-2"),
+            id @ ("film" | "fallback-film" | "series" | "season-1" | "episode-1" | "episode-2"),
         ] => item(prefix, id),
         [
             "Videos",
@@ -267,6 +283,47 @@ fn serve(
                 ])
             }
         }
+        ["Items", "fallback-film", "PlaybackInfo"] => match body["EnableTranscoding"].as_bool() {
+            Some(true)
+                if prefix == "west"
+                    && body["EnableDirectPlay"] == false
+                    && body["EnableDirectStream"] == false
+                    && body["AllowVideoStreamCopy"] == false =>
+            {
+                let edition = match (
+                    body["MediaSourceId"].as_str(),
+                    body["AudioStreamIndex"].as_i64(),
+                ) {
+                    (Some("unsupported-cut"), Some(3)) => "unsupported-cut",
+                    (Some("cut"), Some(1)) => "cut",
+                    _ => return json_response(req, 400, json!("Unexpected edition or track")),
+                };
+                json!({"PlaySessionId": "chosen-sdr-session", "MediaSources": [{
+                    "Id": edition, "SupportsTranscoding": true,
+                    "TranscodingUrl": format!("/Videos/fallback-film/master.m3u8?MediaSourceId={edition}&PlaySessionId=chosen-sdr-session&VideoCodec=h264")
+                }]})
+            }
+            Some(true) if prefix == "east" => {
+                json!({"MediaSources": [], "ErrorCode": "NoCompatibleStream"})
+            }
+            Some(false)
+                if body["EnableDirectPlay"] == true && body["EnableDirectStream"] == false =>
+            {
+                let sources = fallback_sources();
+                if query("mediaSourceId").as_deref() == Some("unsupported-cut") {
+                    json!({"MediaSources": sources})
+                } else {
+                    json!({"MediaSources": sources, "PlaySessionId": "direct-session"})
+                }
+            }
+            _ => {
+                return json_response(
+                    req,
+                    400,
+                    json!("Unexpected request for the fallback fixture"),
+                );
+            }
+        },
         ["Items", "episode-1", "PlaybackInfo"] if body["EnableTranscoding"] == true => {
             if prefix != "west"
                 || body["EnableDirectPlay"] != false
