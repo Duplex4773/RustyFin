@@ -285,12 +285,14 @@ def exercise(phone, fixture, images, method):
         phone.type("Password", "fixturepass")
         phone.shell("input", "keyevent", "4")
         phone.click("Sign in")
+    phone.click("Movies")
     phone.wait("28 titles")
     pid = phone.shell("pidof", PACKAGE)
     saved = phone.run("exec-out", "run-as", PACKAGE, "cat", "no_backup/jellyfin-account")
     assert saved[0] == 1 and TOKEN.encode() not in saved
     phone.shell("am", "force-stop", PACKAGE)
     phone.open()
+    phone.click("Movies")
     phone.wait("28 titles")
     assert phone.shell("pidof", PACKAGE) != pid
     with fixture.lock:

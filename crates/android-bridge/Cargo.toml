@@ -19,7 +19,9 @@ bindings = ["uniffi/cli"]
 
 [dependencies]
 anyhow = "1"
+chrono = "0.4"
 rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "19e9d32d70c644a17a3e30daf346c05fa4c3a759" }
+tempfile = "3"
 thiserror = "2"
 uniffi = "0.29.4"
 

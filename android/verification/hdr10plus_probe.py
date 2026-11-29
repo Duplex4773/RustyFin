@@ -204,6 +204,7 @@ def exercise(phone, fixture, folder, require_hdr_evidence):
     phone.type("Password", "fixturepass")
     phone.shell("input", "keyevent", "4")
     phone.click("Sign in")
+    phone.click("Movies")
     phone.wait("28 titles")
     width, height = screenshot(phone).size
     for _ in range(4):

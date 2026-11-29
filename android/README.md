@@ -1,10 +1,16 @@
 # RustyFin for Android
 
-The phone app uses Kotlin and Compose Material 3 with the shared Rust client and libmpv. An additional Jellyfin account can be added from the library menu and browsed independently of the active account. Playback and saved downloads follow the owning account.
+The phone app uses Kotlin and Compose Material 3 with the shared Rust client and libmpv. An additional Jellyfin account can be added from the library menu or **Settings → Profiles** and browsed independently of the active account. Playback and saved downloads follow the owning account.
 
 Android runs one libmpv instance at a time. A replacement Surface opens the same original file at the last position with the selected tracks and pause state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
 
 Downloads can be queued, paused, resumed, and played from the Downloads screen. Android schedules transfers and offline progress reconciliation while the app is in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.
+
+## Discover, Search, Collections and Settings
+
+Discover shows featured artwork and shelves from the shared Home feeds, including direct resume from **Continue Watching**. Use **See all** to open a shelf. Search covers movies, shows, episodes, people and videos. **All servers** groups hits by their library, including when servers use the same item IDs. Collections shows the selected library's Jellyfin box sets and opens their member titles.
+
+Settings apply to the browsed profile. They include playback defaults, poster density, Discover shelves and search scope. **External services** validates Seerr, AniList and MDBList connections and saves their credentials with Android Keystore encryption. **Export settings** and **Import settings** use Android's document picker and the version 1 RustyFin preferences format. Account and service credentials stay in the device's private storage.
 
 ## Landscape playback controls
 
@@ -56,6 +62,12 @@ With the same fixture running, the landscape probe exercises speed, sync, Back, 
 
 ```powershell
 python -B android/verification/player_settings.py --adb adb --serial emulator-5554 --images android/app/build/verification/player-settings
+```
+
+The destinations probe uses the two-account fixture plus local search, collection and Seerr responses. It exercises decoded Discover resume, account-scoped search and collection navigation, Home settings, profile switching and portable settings on a test emulator. Use an emulator reserved for the East and West fixture accounts.
+
+```powershell
+python -B android/verification/destinations.py --adb adb --serial emulator-5554 --images android/app/build/verification/destinations
 ```
 
 ## Native HDR10+ prototype

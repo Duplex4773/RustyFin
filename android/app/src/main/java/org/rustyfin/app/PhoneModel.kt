@@ -39,6 +39,9 @@ import org.rustyfin.bridge.Client
 import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadKey
 import org.rustyfin.bridge.DownloadTransfer
+import org.rustyfin.bridge.HomeRow
+import org.rustyfin.bridge.LibraryFilter
+import org.rustyfin.bridge.LibrarySort
 import org.rustyfin.bridge.PlaybackInfo
 import org.rustyfin.bridge.PlaybackOptions
 import org.rustyfin.bridge.PlaybackTracks
@@ -79,6 +82,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val playerIo = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private lateinit var client: Client
+    private val credentials = Credentials(app)
     @Volatile private var player: Player? = null
     private var output: Output? = null
     private var subtitleOutput: Output? = null
@@ -142,6 +146,16 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         private set
     var library by mutableStateOf(BrowseLibrary.MOVIES)
         private set
+    var tab by mutableStateOf(HomeTab.DISCOVER)
+        private set
+    var destination by mutableStateOf(BrowserDestination.HOME)
+        private set
+    var openShelf by mutableStateOf<HomeRow?>(null)
+        private set
+    var libraryFilter by mutableStateOf(LibraryFilter.ALL)
+        private set
+    var librarySort by mutableStateOf(LibrarySort.TITLE)
+        private set
     var titles by mutableStateOf<List<Title>>(emptyList())
         private set
     var total by mutableStateOf(0)
@@ -172,6 +186,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    val destinations = DestinationModel(viewModelScope, { client }, { libraryProfile }, { profiles },
+        io, credentials, app.contentResolver)
 
     init {
         ContextCompat.registerReceiver(app, noisyOutput,
@@ -179,11 +195,10 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         viewModelScope.launch {
             try {
                 profile = withContext(io) {
-                    val vault = Credentials(app)
                     val model = Build.MODEL.filter { it.code in 32..126 && it != '"' && it != '\\' }
                     client = Client(
-                        "Android ${model.trim()}".trim(), vault.installationId(), BuildConfig.VERSION_NAME,
-                        app.noBackupFilesDir.resolve("jellyfin").path, app.cacheDir.path, vault
+                        "Android ${model.trim()}".trim(), credentials.installationId(), BuildConfig.VERSION_NAME,
+                        app.noBackupFilesDir.resolve("jellyfin").path, app.cacheDir.path, credentials
                     )
                     client.restore()
                 }
@@ -194,7 +209,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                 ready = true
             }
             if (profile != null) {
-                loadLibrary()
+                destinations.profileChanged()
+                destinations.loadDiscover()
                 scheduleDownloads()
             }
         }
@@ -257,13 +273,26 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun browse(owner: Profile) {
+        val changed = libraryProfile?.key != owner.key
         libraryProfile = owner
+        if (changed) destinations.profileChanged() else destinations.invalidateHome()
         savedDownloads = emptyList()
         openedFrom = null
         restoreGrid = null
         titles = emptyList()
         total = 0
-        if (downloadsVisible) refreshDownloads() else loadLibrary()
+        when {
+            downloadsVisible -> refreshDownloads()
+            destination == BrowserDestination.HOME && tab == HomeTab.DISCOVER -> destinations.loadDiscover()
+            destination == BrowserDestination.HOME -> loadLibrary()
+            else -> Unit
+        }
+    }
+
+    fun makeActive(owner: Profile) = request {
+        profile = withContext(io) { client.makeActive(owner.key) }
+        refreshProfiles()
+        browse(owner)
     }
 
     fun signOut() {
@@ -275,6 +304,10 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             profile = null
             profiles = emptyList()
             libraryProfile = null
+            destinations.reset()
+            destination = BrowserDestination.HOME
+            tab = HomeTab.DISCOVER
+            library = BrowseLibrary.MOVIES
             downloadsVisible = false
             details = null
             titles = emptyList()
@@ -284,7 +317,15 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun selectLibrary(value: BrowseLibrary) {
-        if (library != value || downloadsVisible) {
+        val chosen = when (value) {
+            BrowseLibrary.MOVIES -> HomeTab.MOVIES
+            BrowseLibrary.SHOWS -> HomeTab.SHOWS
+            BrowseLibrary.COLLECTIONS -> HomeTab.COLLECTIONS
+        }
+        val wasLibrary = destination == BrowserDestination.HOME && tab == chosen && !downloadsVisible
+        destination = BrowserDestination.HOME
+        tab = chosen
+        if (!wasLibrary || library != value) {
             downloadsVisible = false
             library = value
             openedFrom = null
@@ -295,17 +336,65 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         }
     }
 
+    fun openDiscover() {
+        downloadsVisible = false
+        tab = HomeTab.DISCOVER
+        destination = BrowserDestination.HOME
+        destinations.loadDiscover()
+    }
+
+    fun openSearch() {
+        downloadsVisible = false
+        destination = BrowserDestination.SEARCH
+        destinations.readSearchHistory()
+    }
+
+    fun openSettings() {
+        downloadsVisible = false
+        destination = BrowserDestination.SETTINGS
+        destinations.loadSettings()
+    }
+
+    fun showShelf(row: HomeRow) {
+        openShelf = row
+        destination = BrowserDestination.SHELF
+    }
+
+    fun closeDestination() {
+        if (downloadsVisible) {
+            downloadsVisible = false
+            return
+        }
+        destination = BrowserDestination.HOME
+        openShelf = null
+        if (tab == HomeTab.DISCOVER) destinations.loadDiscover()
+        else if (titles.isEmpty()) loadLibrary()
+    }
+
+    fun chooseLibraryQuery(filter: LibraryFilter = libraryFilter, sort: LibrarySort = librarySort) {
+        if (filter == libraryFilter && sort == librarySort) return
+        libraryFilter = filter
+        librarySort = sort
+        titles = emptyList()
+        total = 0
+        openedFrom = null
+        restoreGrid = null
+        loadLibrary()
+    }
+
     fun loadLibrary(more: Boolean = false) {
         if (profile == null || more && (loadingLibrary || titles.size >= total)) return
         val generation = ++libraryGeneration
         val chosen = library
         val origin = libraryProfile?.key
+        val filter = libraryFilter
+        val sort = librarySort
         val offset = if (more) titles.size else 0
         loadingLibrary = true
         error = null
         viewModelScope.launch {
             try {
-                val page = withContext(io) { client.catalog(chosen, offset.toUInt(), origin) }
+                val page = withContext(io) { client.catalog(chosen, offset.toUInt(), origin, filter, sort) }
                 if (generation == libraryGeneration) {
                     titles = if (more) (titles + page.titles).distinctBy { it.key } else page.titles
                     total = page.total.toInt()
@@ -318,12 +407,13 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         }
     }
 
-    suspend fun poster(title: Title): Bitmap? = withContext(Dispatchers.IO) {
-        if (!title.hasArtwork) return@withContext null
-        client.artwork(title.key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    suspend fun poster(title: Title, wide: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
+        if (!title.hasArtwork && !(wide && title.hasBackdrop)) return@withContext null
+        client.artwork(title.key, wide && title.hasBackdrop)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
 
     fun open(title: Title) = request {
+        if (destination == BrowserDestination.SEARCH) destinations.rememberQuery()
         val next = withContext(io) { client.details(title.key) }
         details?.let(detailParents::addLast)
         showDetails(next)
@@ -365,6 +455,33 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         val prepared = withContext(io) { client.prepareDownload(download.key) }
         startPlayer(prepared, download.title, native = false, offline = true)
         pollPlayback()
+    }
+
+    fun resumeFromDiscover(title: Title) = request {
+        val prepared = withContext(io) { client.prepare(title.key, false, null) }
+        startPlayer(prepared, title, native = false, offline = false)
+        pollPlayback()
+    }
+
+    fun moreCollectionTitles() = request {
+        val current = details ?: return@request
+        val page = withContext(io) { client.collectionTitles(current.title.key, current.children.size.toUInt()) }
+        if (details?.title?.key == current.title.key) {
+            details = current.copy(
+                children = (current.children + page.titles).distinctBy(Title::key),
+                childrenTotal = if (page.titles.isEmpty()) current.children.size.toUInt() else page.total,
+            )
+        }
+    }
+
+    fun favourite(title: Title) = request {
+        val enabled = !title.favourite
+        withContext(io) { client.setFavourite(title.key, enabled) }
+        details?.takeIf { it.title.key == title.key }?.let {
+            details = it.copy(title = it.title.copy(favourite = enabled))
+        }
+        titles = titles.map { if (it.key == title.key) it.copy(favourite = enabled) else it }
+        destinations.favouriteChanged(title.key, enabled)
     }
 
     private suspend fun startPlayer(
@@ -600,6 +717,9 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             try {
                 disposePlayer(finished)
                 if (downloadsVisible) refreshDownloads()
+                if (tab == HomeTab.DISCOVER && destination == BrowserDestination.HOME && !downloadsVisible) {
+                    destinations.loadDiscover(force = true)
+                }
             } catch (e: Exception) {
                 showError(e)
             } finally {

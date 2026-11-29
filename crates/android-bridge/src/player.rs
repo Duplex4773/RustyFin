@@ -110,6 +110,7 @@ impl Renderer {
         overlay: Option<&GlobalRef>,
         shader_directory: &Path,
         shader: PlayerShader,
+        subtitle_size: u32,
     ) -> Result<Self> {
         let wid = |surface: &GlobalRef| (surface.as_obj().as_raw() as usize).to_string();
         let mut options = [
@@ -156,7 +157,7 @@ impl Renderer {
                     buffer_seconds: Some(12),
                     allow_passthrough: false,
                     start_paused: true,
-                    subtitle_size: 55,
+                    subtitle_size,
                     profile7_fel: None,
                 },
             )?))
@@ -369,6 +370,7 @@ struct Session {
     queue: VecDeque<Title>,
     options: PlaybackOptions,
     shader_directory: PathBuf,
+    subtitle_size: u32,
     offline: Option<LocalMedia>,
     downloads: Coordinator,
     surfaces: Option<(u64, Option<u64>)>,
@@ -566,8 +568,13 @@ impl Prepared {
             previous: self.previous.clone(),
             next: self.next.clone(),
             queue: queue.into(),
-            options: options.unwrap_or_default(),
+            options: options.unwrap_or_else(|| PlaybackOptions {
+                autoplay: self.playback_defaults.autoplay,
+                performance: self.playback_defaults.performance,
+                ..PlaybackOptions::default()
+            }),
             shader_directory: PathBuf::from(shader_directory),
+            subtitle_size: self.playback_defaults.subtitle_size,
             offline: self.offline.clone(),
             downloads: Coordinator::default(),
             position: request.resume,
@@ -651,6 +658,7 @@ impl Player {
                 overlay_surface.as_ref(),
                 &session.shader_directory,
                 shader,
+                session.subtitle_size,
             ),
             "Android could not initialize the selected libmpv output.",
         )?;
