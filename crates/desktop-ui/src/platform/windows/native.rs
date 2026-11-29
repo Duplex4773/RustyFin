@@ -1,3 +1,4 @@
+use rustyfin_core::buffering::{BufferedRange, ahead_of, buffered_range};
 use std::{
     ptr,
     sync::mpsc::{self, Receiver, Sender},
@@ -426,7 +427,7 @@ impl Native {
         }
     }
 
-    fn buffered_ranges(&self, position: f64, seeking: bool) -> std::sync::Arc<[(f64, f64)]> {
+    fn buffered_ranges(&self, position: f64, seeking: bool) -> std::sync::Arc<[BufferedRange]> {
         if seeking {
             return Default::default();
         }
@@ -439,8 +440,8 @@ impl Native {
                     } else {
                         end
                     };
-                    if end.is_finite() && end > position {
-                        return [(position, end)].into();
+                    if let Some(range) = buffered_range(position, end) {
+                        return [range].into();
                     }
                 }
                 return Default::default();
@@ -452,8 +453,7 @@ impl Native {
                     (0..r.GetLength())
                         .filter_map(|i| {
                             let (start, end) = (r.GetStart(i).ok()?, r.GetEnd(i).ok()?);
-                            (start.is_finite() && end.is_finite() && end > start.max(0.))
-                                .then_some((start.max(0.), end))
+                            buffered_range(start, end)
                         })
                         .collect::<Vec<_>>()
                 })
@@ -467,11 +467,10 @@ impl Native {
             return (None, None, None);
         }
         let position = unsafe { self.engine.GetCurrentTime() };
-        let buffered = self
-            .buffered_ranges(position, unsafe { self.engine.IsSeeking().as_bool() })
-            .iter()
-            .find(|&&(start, end)| start <= position && position <= end)
-            .map(|&(_, end)| end - position);
+        let buffered = ahead_of(
+            position,
+            &self.buffered_ranges(position, unsafe { self.engine.IsSeeking().as_bool() }),
+        );
         (
             self.frame_count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED),
             self.frame_count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED),

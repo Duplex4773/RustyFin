@@ -171,8 +171,7 @@ pub(super) enum EpisodeDirection {
 pub(super) struct Retry {
     pub item: Item,
     pub choice: MediaChoice,
-    pub position: f64,
-    pub paused: bool,
+    pub resume: rustyfin_core::session::ResumeState,
     pub offline: Option<crate::jellyfin::offline::Download>,
     pub dolby: bool,
 }
@@ -263,12 +262,7 @@ impl Library {
             Ok(false) => {}
         }
         let mut request = player.opening_request.clone();
-        request.resume = if player.seekable {
-            player.status.position
-        } else {
-            0.
-        };
-        request.start_paused = player.status.paused;
+        request.restore_position(player.resume_state());
         self.sync_native_subtitle_request(&mut request);
         self.release_player();
         self.prefs.audio_endpoint = id;
@@ -630,14 +624,45 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(player) = self.player.as_ref() else {
-            return;
-        };
-        if player.mpv() || self.downloads.playing.is_some() {
-            self.switch_tracks(choice, w, cx);
+        if self.busy {
             return;
         }
-        if self.busy || self.downloads.playing.is_some() || !player.status.ready {
+        let Some(player) = self.player.as_ref().filter(|p| p.status.ready) else {
+            return;
+        };
+        if player.mpv() {
+            let Some(index) = choice.subtitle else { return };
+            let requested = (index >= 0).then_some(index);
+            if let Some(index) = requested {
+                let Some(track) = player.opening_request.source.subtitle_track(index) else {
+                    self.controls.warning = "The selected subtitle track is unavailable.".into();
+                    cx.notify();
+                    return;
+                };
+                if track.is_external {
+                    self.switch_tracks(choice, w, cx);
+                    return;
+                }
+            }
+            let player = self.player.as_mut().unwrap();
+            match player.select_mpv_subtitle(requested) {
+                Ok(()) => {
+                    self.controls.warning.clear();
+                    self.controls.choice = choice.clone();
+                    if self.downloads.playing.is_none()
+                        && let Some(item) = self.playing.clone()
+                        && let Some(server) = self.source_server(item.origin.as_deref())
+                    {
+                        self.save_track_choice(choice, &server, &item);
+                    }
+                }
+                Err(error) => self.controls.warning = format!("Subtitle track unchanged. {error}"),
+            }
+            cx.notify();
+            return;
+        }
+        if self.downloads.playing.is_some() {
+            self.switch_tracks(choice, w, cx);
             return;
         }
         let (Some(item), Some(index)) = (self.playing.clone(), choice.subtitle) else {
@@ -855,12 +880,12 @@ impl Library {
                 let mut prepared = prepare(
                     &server,
                     retry.item,
-                    Some(retry.position),
+                    Some(retry.resume.position),
                     prefs,
                     crate::jellyfin::PlaybackSelection::Saved(retry.choice),
                     sdr,
                 )?;
-                prepared.request.start_paused = retry.paused;
+                prepared.request.restore_position(retry.resume);
                 Ok(prepared)
             },
             Self::play_prepared,
@@ -938,8 +963,7 @@ impl Library {
                 }
             }
             crate::player::prepare_route(&mut request, crate::player::sdr_output(w), &prefs);
-            request.resume = player.status.position;
-            request.start_paused = player.status.paused;
+            request.restore_position(player.resume_state());
             request.allow_passthrough = prefs.passthrough;
             request.subtitle_size = prefs.subtitle_size;
             let panel = player.panel_open;
@@ -996,8 +1020,7 @@ impl Library {
                 if s.generation != generation {
                     return Ok(());
                 }
-                prepared.request.resume = p.status.position;
-                prepared.request.start_paused = p.status.paused;
+                prepared.request.restore_position(p.resume_state());
                 let open = p.panel_open;
                 let menu = s.controls.menu;
                 s.release_player();
@@ -1207,45 +1230,44 @@ impl Library {
     pub(super) fn advance(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.release_player();
         let offline = self.downloads.playing.take().is_some();
-        if self.controls.sleep_at_end
-            || self
-                .controls
-                .sleep
-                .is_some_and(|time| Instant::now() >= time)
-        {
-            self.controls = Controls::default();
-            self.downloads.queue.clear();
-            return;
-        }
-        if offline {
-            let mut queue = std::mem::take(&mut self.downloads.queue);
-            if let Some(next) = queue.pop_front() {
+        use rustyfin_core::session::{QueueAdvance, advance_queue, sleep_due};
+        let sleeping = sleep_due(
+            self.controls.sleep_at_end,
+            self.controls.sleep,
+            Instant::now(),
+        );
+        let search = self.prefs.autoplay && !self.controls.next_lookup_finished;
+        match advance_queue(
+            sleeping,
+            offline,
+            &mut self.downloads.queue,
+            &mut self.controls.queue,
+            &mut self.controls.next_episode,
+            search,
+        ) {
+            QueueAdvance::Stop => {
+                if sleeping || offline || self.controls.queue.is_some() {
+                    self.controls = Controls::default();
+                }
+                return;
+            }
+            QueueAdvance::Offline(next) => {
+                let queue = std::mem::take(&mut self.downloads.queue);
                 let mini = self.controls.mini;
                 let deadline = self.controls.sleep;
                 self.play_download(next, w, cx);
                 self.downloads.queue = queue;
                 self.controls.mini = mini && self.player.as_ref().is_some_and(|p| p.audio_only);
                 self.controls.sleep = deadline;
-            } else {
-                self.controls = Default::default();
+                return;
             }
-            return;
-        }
-        if let Some(queue) = &mut self.controls.queue {
-            if let Some(next) = queue.pop_front() {
+            QueueAdvance::Online(next) => {
                 self.begin(next, None, w, cx);
-            } else {
-                self.controls = Controls::default();
+                return;
             }
-            return;
+            QueueAdvance::LookUpEpisode => {}
         }
-        if let Some(next) = self.controls.next_episode.take() {
-            self.begin(next, None, w, cx);
-            return;
-        }
-        if self.prefs.autoplay
-            && !self.controls.next_lookup_finished
-            && let Some(item) = self.playing.clone()
+        if let Some(item) = self.playing.clone()
             && item.kind == "Episode"
             && let Some(server) = self.source_server(item.origin.as_deref())
         {

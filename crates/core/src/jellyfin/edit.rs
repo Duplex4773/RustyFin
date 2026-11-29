@@ -14,6 +14,22 @@ pub struct RemoteSubtitle {
 }
 
 impl Server {
+    pub fn editable_item(&self, item: &Item) -> Result<Item> {
+        self.ensure_origin(item)?;
+        self.can_edit()?;
+        self.item(&item.id)
+    }
+
+    pub fn find_subtitles(&self, item: &Item, language: &str) -> Result<Vec<RemoteSubtitle>> {
+        self.ensure_origin(item)?;
+        self.subtitles_online(&item.id, language.trim())
+    }
+
+    pub fn install_subtitle(&self, item: &Item, subtitle: &str) -> Result<()> {
+        self.ensure_origin(item)?;
+        self.download_subtitle(&item.id, subtitle)
+    }
+
     pub fn subtitles_online(&self, item: &str, language: &str) -> Result<Vec<RemoteSubtitle>> {
         ensure!(
             language.len() == 3 && language.bytes().all(|c| c.is_ascii_alphabetic()),
@@ -45,6 +61,7 @@ impl Server {
         Ok(())
     }
     pub fn edit_text(&self, before: &Item, title: &str, overview: &str) -> Result<()> {
+        self.ensure_origin(before)?;
         ensure!(!title.trim().is_empty(), "Enter a title.");
         // This endpoint replaces the full DTO. Preserve the fresh server-provided fields
         // and check the two editable values against the version visible when editing began.

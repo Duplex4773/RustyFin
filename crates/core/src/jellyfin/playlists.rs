@@ -2,7 +2,54 @@ use super::*;
 use crate::preferences;
 use std::collections::BTreeSet;
 
+pub struct TitleOrganization {
+    pub watch_later: bool,
+    pub playlists: Result<Vec<Item>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaylistAction {
+    MoveUp(usize),
+    MoveDown(usize),
+    Remove,
+}
+
+impl PlaylistAction {
+    pub fn for_entry(index: usize, total: usize) -> impl Iterator<Item = Self> {
+        [
+            index.checked_sub(1).map(Self::MoveUp),
+            index
+                .checked_add(1)
+                .filter(|next| *next < total)
+                .map(Self::MoveDown),
+            Some(Self::Remove),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    pub fn destination(self) -> Option<usize> {
+        match self {
+            Self::MoveUp(index) | Self::MoveDown(index) => Some(index),
+            Self::Remove => None,
+        }
+    }
+}
+
 impl Server {
+    pub fn title_organization(&self, item: &Item) -> Result<TitleOrganization> {
+        self.ensure_origin(item)?;
+        Ok(TitleOrganization {
+            watch_later: self.watch_later()?.contains(&item.id),
+            playlists: self.playlists(),
+        })
+    }
+
+    pub fn set_title_watch_later(&self, item: &Item, add: bool) -> Result<()> {
+        self.ensure_origin(item)?;
+        self.set_watch_later(&item.id, add)
+    }
+
     pub fn watch_later(&self) -> Result<BTreeSet<String>> {
         preferences::load(&self.profile_path()?.join("watch-later.json"))
     }
@@ -39,6 +86,7 @@ impl Server {
         }
     }
     pub fn add_to_playlist(&self, list: Option<&str>, name: &str, item: &Item) -> Result<()> {
+        self.ensure_origin(item)?;
         let request = match list {
             Some(id) => self
                 .post(&["Playlists", id, "Items"])

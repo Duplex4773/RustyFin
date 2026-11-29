@@ -34,6 +34,19 @@ pub struct Transfer {
     pub total: AtomicU64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalIntegrity {
+    Missing,
+    Ready { bytes: u64 },
+    SizeMismatch { bytes: u64, expected: Option<u64> },
+}
+
+fn expected_bytes(received: u64, response_total: Option<u64>, source_size: Option<u64>) -> bool {
+    received > 0
+        && response_total.is_none_or(|total| total == received)
+        && source_size.is_none_or(|size| size == received)
+}
+
 impl Download {
     pub fn dir(&self, profile: &Path) -> PathBuf {
         profile
@@ -43,6 +56,34 @@ impl Download {
     pub fn ready(&self, profile: &Path) -> bool {
         self.dir(profile).join("original").is_file()
     }
+    /// Inspect an existing file without deleting or rewriting downloaded media.
+    pub fn integrity(&self, profile: &Path) -> Result<LocalIntegrity> {
+        let file = self.dir(profile).join("original");
+        let meta = match fs::metadata(file) {
+            Ok(meta) if meta.is_file() => meta,
+            Ok(_) => return Ok(LocalIntegrity::Missing),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(LocalIntegrity::Missing),
+            Err(err) => return Err(err.into()),
+        };
+        let bytes = meta.len();
+        Ok(if expected_bytes(bytes, None, self.source.size) {
+            LocalIntegrity::Ready { bytes }
+        } else {
+            LocalIntegrity::SizeMismatch {
+                bytes,
+                expected: self.source.size,
+            }
+        })
+    }
+
+    /// Legacy metadata omitted the account. Resolve it from the load directory.
+    pub fn restore_owner(&mut self, profile: &Path) {
+        self.item.origin = profile
+            .file_name()
+            .and_then(|key| key.to_str())
+            .map(str::to_owned);
+    }
+
     pub fn paused(&self, profile: &Path) -> bool {
         self.dir(profile).join("paused").exists()
     }
@@ -100,11 +141,7 @@ impl Download {
             let path = entry?.path().join("metadata.json");
             if path.is_file() {
                 let mut record: Self = serde_json::from_reader(File::open(path)?)?;
-                // Older metadata omits the origin. Its containing directory is the account key.
-                record.item.origin = profile
-                    .file_name()
-                    .and_then(|key| key.to_str())
-                    .map(str::to_owned);
+                record.restore_owner(profile);
                 all.push(record);
             }
         }
@@ -398,9 +435,7 @@ impl Server {
             return Ok(());
         }
         ensure!(
-            received > 0
-                && total.is_none_or(|n| n == received)
-                && d.source.size.is_none_or(|n| n == received),
+            expected_bytes(received, total, d.source.size),
             "Download is incomplete or its size differs from the selected file."
         );
         if let Some(index) = d.subtitle

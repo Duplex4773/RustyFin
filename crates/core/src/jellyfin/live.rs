@@ -36,6 +36,57 @@ pub fn local_time(value: Option<&str>) -> String {
         })
         .unwrap_or_default()
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingKind {
+    Program,
+    Series,
+}
+
+pub struct Programme<'a> {
+    pub title: &'a str,
+    pub start: Option<DateTime<Utc>>,
+    pub end: Option<DateTime<Utc>>,
+    pub sports: bool,
+    pub scheduled: bool,
+    pub series_scheduled: Option<bool>,
+}
+
+impl Programme<'_> {
+    pub fn minutes_left(&self, now: DateTime<Utc>) -> Option<i64> {
+        let (start, end) = (self.start?, self.end?);
+        (start <= now && end > now).then(|| ((end.timestamp() - now.timestamp() + 59) / 60).max(1))
+    }
+
+    pub fn recording_options(&self) -> impl Iterator<Item = (RecordingKind, bool)> {
+        [
+            Some((RecordingKind::Program, self.scheduled)),
+            self.series_scheduled
+                .map(|active| (RecordingKind::Series, active)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+impl Item {
+    pub fn programme(&self) -> Programme<'_> {
+        let date = |value: Option<&str>| {
+            value
+                .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+                .map(|date| date.with_timezone(&Utc))
+        };
+        Programme {
+            title: &self.name,
+            start: date(self.start_date.as_deref()),
+            end: date(self.end_date.as_deref()),
+            sports: self.is_sports == Some(true),
+            scheduled: self.timer_id.is_some(),
+            series_scheduled: (self.is_series == Some(true))
+                .then_some(self.series_timer_id.is_some()),
+        }
+    }
+}
+
 impl Server {
     pub fn channels(&self, favorites: bool, offset: usize) -> Result<Page> {
         let mut req = self.get(&["LiveTv", "Channels"]).query(&[

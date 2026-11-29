@@ -128,7 +128,7 @@ struct ViewState {
     series_target: Option<Item>,
     reload_series_target: bool,
     series_target_error: bool,
-    extras: [screens::ExtraFeed; 2],
+    optional_details: crate::jellyfin::detail::DetailExtras,
     timers: Vec<crate::jellyfin::live::Timer>,
     choice: MediaChoice,
     info_open: bool,
@@ -139,7 +139,6 @@ struct ViewState {
     hovered_episode: Option<(String, Instant)>,
     cast_start: usize,
     extra_start: usize,
-    similar: Option<Result<Vec<Item>, String>>,
     similar_start: usize,
     similar_focus: Vec<FocusHandle>,
     return_to_similar: Option<usize>,
@@ -179,7 +178,7 @@ impl ViewState {
             series_target: None,
             reload_series_target: false,
             series_target_error: false,
-            extras: Default::default(),
+            optional_details: Default::default(),
             timers: vec![],
             choice: Default::default(),
             info_open: false,
@@ -190,7 +189,6 @@ impl ViewState {
             hovered_episode: None,
             cast_start: 0,
             extra_start: 0,
-            similar: None,
             similar_start: 0,
             similar_focus: Vec::new(),
             return_to_similar: None,
@@ -597,10 +595,12 @@ impl Library {
             this.code = Some(pair.code);
             this.focus.focus(window, cx);
             this.job = Some(cx.spawn_in(window, async move |view, cx| {
-                let started = Instant::now();
+                let clock = crate::jellyfin::account::PairingClock::new(Instant::now());
                 let signed_in = loop {
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
-                    if started.elapsed() >= Duration::from_secs(300) { break Err(anyhow::anyhow!("The pairing code expired. Request a new code.")); }
+                    cx.background_executor().timer(crate::jellyfin::account::PairingClock::POLL_INTERVAL).await;
+                    if let Err(error) = clock.check(Instant::now()) {
+                        break Err(error);
+                    }
                     let server = server.clone();
                     let secret = pair.secret.clone();
                     match cx.background_executor().spawn(async move { server.claim(&secret) }).await {
@@ -713,10 +713,7 @@ impl Library {
             cx,
             move || {
                 let server = crate::jellyfin::restore(account.clone())?;
-                let new_profile = !known
-                    && server.profile_path().is_ok_and(|path| {
-                        matches!(path.join("preferences.json").try_exists(), Ok(false))
-                    });
+                let new_profile = server.needs_new_profile_defaults(known);
                 let saved = credentials::DesktopCredentials.save(&account);
                 Ok((server, account, new_profile, saved))
             },
@@ -1331,9 +1328,8 @@ impl Library {
             return;
         }
         self.similar_job = None;
-        self.state.similar = None;
         self.extras_jobs = Default::default();
-        self.state.extras = Default::default();
+        self.state.optional_details = Default::default();
         self.state.extra_start = 0;
         if matches!(self.state.screen, Screen::Library(..)) {
             self.state.wall.invalidate();
@@ -1394,12 +1390,7 @@ impl Library {
     }
 
     fn owns_download_scope(&self, item: &Item) -> bool {
-        item.origin.as_ref().is_none_or(|origin| {
-            self.server
-                .as_ref()
-                .and_then(Server::identity)
-                .is_some_and(|a| a.key() == *origin)
-        })
+        item.may_download_for(self.server.as_ref())
     }
     fn activate_profile(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self
@@ -1443,14 +1434,10 @@ impl Library {
     fn open_item(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
         self.state.return_to_similar = self
             .state
-            .similar
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .and_then(|titles| {
-                titles
-                    .iter()
-                    .position(|i| i.id == item.id && i.origin == item.origin)
-            });
+            .optional_details
+            .related_items()
+            .iter()
+            .position(|i| i.id == item.id && i.origin == item.origin);
         let cover = self.catalog_cover_for(&item, w);
         if matches!(self.state.screen, Screen::Library(..))
             && let Some(index) = self.state.wall.index_of(&item.id)
@@ -1574,8 +1561,7 @@ impl Library {
                     match player.poll(window) {
                         Err(error) => {
                             if player.status.ready && player.status.position.is_finite() {
-                                request.resume = player.status.position;
-                                request.start_paused = player.status.paused;
+                                request.restore_position(player.resume_state());
                             }
                             this.sync_native_subtitle_request(&mut request);
                             this.release_player();
@@ -1584,8 +1570,11 @@ impl Library {
                         Ok(()) if player.status.ended => {
                             let queued =
                                 this.controls.queue.is_some() || !this.downloads.queue.is_empty();
-                            let sleeping = this.controls.sleep_at_end
-                                || this.controls.sleep.is_some_and(|t| Instant::now() >= t);
+                            let sleeping = rustyfin_core::session::sleep_due(
+                                this.controls.sleep_at_end,
+                                this.controls.sleep,
+                                Instant::now(),
+                            );
                             if let Some(action) =
                                 this.controls
                                     .session
@@ -1806,8 +1795,11 @@ impl Library {
                     audio: request.audio_index,
                     subtitle: Some(request.subtitle_index.unwrap_or(-1)),
                 },
-                position: request.resume,
-                paused: request.start_paused,
+                resume: rustyfin_core::session::ResumeState::capture(
+                    request.seekable,
+                    request.resume,
+                    request.start_paused,
+                ),
                 offline: self.downloads.playing.clone(),
                 dolby: request.route.native_profile().is_some(),
             });

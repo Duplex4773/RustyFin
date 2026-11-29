@@ -2,6 +2,13 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.11 - 2026-11-29
+
+- Shared Browse paging, Discover refreshes, artwork cache policy, title actions and metadata across clients through `rustyfin-core`.
+- Shared playback queue and resume rules, ordered Jellyfin reporting, buffered ranges, HDR source facts and offline integrity checks. Windows continues to use its existing output and Dolby Vision policy.
+- Embedded subtitles can switch in place during mpv playback. A missing track leaves playback running. Shared libmpv bindings cover render contexts, playback controls and shader diagnostics.
+- Extended the two-account fixture to exercise embedded and external subtitle choices, audio switches, and playback reports across episode changes.
+
 ## 0.1.10 - 2026-11-29
 
 - Moved Best Match ranking, recent-search history, Discover edits and Undo, and previous and next downloaded episodes into `rustyfin-core`.

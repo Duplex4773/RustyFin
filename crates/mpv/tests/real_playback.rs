@@ -4,7 +4,7 @@ use rustyfin_core::{
     preferences::{MpvSettings, StorageRoots},
     session::{EndAction, SessionReports, SessionRules},
 };
-use rustyfin_jellyfin_fixture::Fixture;
+use rustyfin_jellyfin_fixture::{Fixture, playback as fixture_media};
 use rustyfin_mpv::{Mpv, OutputOptions};
 use std::time::{Duration, Instant};
 
@@ -50,8 +50,8 @@ fn watch_credits_through_libmpv() -> Result<()> {
         let s = Server::new(&fixture.url(name), config.clone())?;
         Server::restore(s.authenticate_by_name(name, "fixture-password")?, config)
     };
-    let east = login("east")?;
-    let west = login("west")?;
+    let east = login(fixture_media::OTHER_ACCOUNT)?;
+    let west = login(fixture_media::ACCOUNT)?;
     let seasons = west.seasons("series")?;
     assert_eq!(seasons.len(), 1);
     let episodes = west.season_episodes("series", Some(&seasons[0].id))?;
@@ -61,11 +61,14 @@ fn watch_credits_through_libmpv() -> Result<()> {
         .source_server(std::slice::from_ref(&west), &[], ep.origin.as_deref())
         .unwrap();
     let choice = rustyfin_core::jellyfin::MediaChoice {
-        audio: Some(3),
+        audio: Some(fixture_media::SPANISH_AUDIO),
         ..Default::default()
     };
     let media = owner.prepare_original(ep, Some(110.), Some(choice))?;
-    assert_eq!(media.request.audio_index, Some(3));
+    assert_eq!(
+        media.request.audio_index,
+        Some(fixture_media::SPANISH_AUDIO)
+    );
     let open = |request: &rustyfin_core::jellyfin::OriginalPlayback, paused| -> Result<Mpv> {
         let output = OutputOptions {
             renderer_options: vec![("vo".into(), "null".into()), ("ao".into(), "null".into())],
@@ -111,11 +114,21 @@ fn watch_credits_through_libmpv() -> Result<()> {
         {
             safe_titles(&player)?;
             expect_property(&player, c"aid", b"2")?;
-            player.select_audio(2)?;
+            player.select_audio(fixture_media::ENGLISH_AUDIO)?;
             expect_property(&player, c"aid", b"1")?;
-            player.select_audio(3)?;
+            player.select_audio(fixture_media::SPANISH_AUDIO)?;
             assert!(player.select_audio(99).is_err());
             expect_property(&player, c"aid", b"2")?;
+            player.select_subtitle(Some(fixture_media::EMBEDDED_SUBTITLE))?;
+            expect_property(&player, c"sid", b"1")?;
+            assert!(
+                player
+                    .select_subtitle(Some(fixture_media::EXTERNAL_SUBTITLE))
+                    .is_err()
+            );
+            expect_property(&player, c"sid", b"1")?;
+            player.select_subtitle(None)?;
+            expect_property(&player, c"sid", b"no")?;
             rules.watch_credits();
             player.seek_to(118.)?;
             player.toggle()?;
@@ -187,5 +200,87 @@ fn watch_credits_through_libmpv() -> Result<()> {
             .count(),
         1
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
+fn shared_software_render_context_produces_pixels() -> Result<()> {
+    use rustyfin_mpv::render::RenderContext;
+
+    let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::start()?;
+    let config = ClientConfig {
+        device_name: "Software renderer test".into(),
+        installation_id: "fixture-host".into(),
+        app_version: "1".into(),
+        storage: StorageRoots {
+            data: root.path().join("data"),
+            cache: root.path().join("cache"),
+        },
+    };
+    let address = fixture_media::ACCOUNT;
+    let server = Server::new(&fixture.url(address), config.clone())?;
+    let server = Server::restore(
+        server.authenticate_by_name(address, "fixture-password")?,
+        config,
+    )?;
+    let item = server.item(fixture_media::EPISODE)?;
+    let media = server.prepare_original(item, Some(fixture_media::SUBTITLE_SEEK_SECONDS), None)?;
+    let mut player = unsafe {
+        Mpv::initialize(
+            libloading::Library::new(&library)?,
+            &media.request,
+            &MpvSettings::default(),
+            OutputOptions {
+                renderer_options: vec![
+                    ("vo".into(), "libmpv".into()),
+                    ("ao".into(), "null".into()),
+                ],
+                shader_directory: root.path().into(),
+                audio_device: "auto".into(),
+                buffer_seconds: Some(10),
+                allow_passthrough: false,
+                start_paused: true,
+                subtitle_size: 40,
+                profile7_fel: None,
+            },
+        )?
+    };
+    let mut render = {
+        let (handle, library) = player.render_context_inputs();
+        unsafe { RenderContext::software(handle, library)? }
+    };
+    player.load_with_shader_support(false)?;
+    const STRIDE: usize = 512;
+    const HEIGHT: usize = 72;
+    #[repr(align(64))]
+    struct Frame([u8; STRIDE * HEIGHT]);
+    let mut image = Frame([0; STRIDE * HEIGHT]);
+    let time = Instant::now();
+    loop {
+        let status = player.poll(false)?;
+        if render.frame_changed() {
+            unsafe {
+                render.render_software(
+                    [128, HEIGHT as i32],
+                    STRIDE,
+                    c"bgr0",
+                    image.0.as_mut_ptr().cast(),
+                    false,
+                )?;
+            }
+            if status.ready && image.0.chunks_exact(4).any(|pixel| pixel[..3] != [0, 0, 0]) {
+                break;
+            }
+        }
+        ensure!(
+            time.elapsed() < Duration::from_secs(5),
+            "No software-rendered video frame"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(render);
     Ok(())
 }

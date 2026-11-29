@@ -1,4 +1,5 @@
 use super::*;
+use crate::jellyfin::playlists::PlaylistAction;
 
 pub(in crate::ui) struct Organizer {
     item: Item,
@@ -21,19 +22,19 @@ impl Library {
         let Some(server) = self.source_server(item.origin.as_deref()) else {
             return;
         };
-        let id = item.id.clone();
+        let target = item.clone();
         self.work(
             w,
             cx,
-            move || Ok((server.watch_later()?.contains(&id), server.playlists())),
-            move |s, (later, result), w, cx| {
-                let playlists = result.unwrap_or_else(|e| {
+            move || server.title_organization(&target),
+            move |s, organization, w, cx| {
+                let playlists = organization.playlists.unwrap_or_else(|e| {
                     s.message = format!("Could not load playlists. {e}");
                     vec![]
                 });
                 s.state.organizer = Some(Organizer {
                     item,
-                    later,
+                    later: organization.watch_later,
                     playlists,
                     name: cx.new(|cx| InputState::new(w, cx).placeholder("New playlist name")),
                 });
@@ -100,12 +101,12 @@ impl Library {
         let Some(server) = self.source_server(panel.item.origin.as_deref()) else {
             return;
         };
-        let id = panel.item.id.clone();
+        let item = panel.item.clone();
         let add = !panel.later;
         self.work(
             w,
             cx,
-            move || server.set_watch_later(&id, add),
+            move || server.set_title_watch_later(&item, add),
             move |s, _, _, _| {
                 s.state.organizer = None;
                 for state in std::iter::once(&mut s.state).chain(s.history.iter_mut()) {
@@ -159,14 +160,13 @@ impl Library {
         let index = self.state.offset + i;
         let mut buttons = div().flex().gap_1();
         let server = self.source_server(list.origin.as_deref())?;
-        for (name, dest) in [
-            ("Move up", index.checked_sub(1)),
-            ("Move down", (index + 1 < total).then_some(index + 1)),
-            ("Remove", None),
-        ] {
-            if name != "Remove" && dest.is_none() {
-                continue;
-            }
+        for action in PlaylistAction::for_entry(index, total) {
+            let name = match action {
+                PlaylistAction::MoveUp(_) => "Move up",
+                PlaylistAction::MoveDown(_) => "Move down",
+                PlaylistAction::Remove => "Remove",
+            };
+            let dest = action.destination();
             let id = list.id.clone();
             let key = entry.clone();
             let server = server.clone();

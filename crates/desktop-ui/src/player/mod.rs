@@ -1,4 +1,5 @@
 use rustyfin_core::session::{PendingReport, SessionReports};
+use rustyfin_mpv::NumericProperty;
 #[cfg(target_os = "linux")]
 #[path = "../platform/linux/platform.rs"]
 mod linux;
@@ -185,11 +186,16 @@ pub fn prepare_route(
 ) {
     match request.route {
         Route::Profile7 => {
-            request.route = match local::profile7_is_fel(request.url.as_str()) {
-                Ok(true) => Route::MpvProfile7 { fel: true },
-                Ok(false) if !prefs.mel_to_81 => Route::MelHdr10,
-                Ok(false) if prefs.windows_dolby && sdr.is_none() => Route::Mel81,
-                Ok(false) | Err(_) => Route::MpvProfile7 { fel: false },
+            use crate::jellyfin::hdr::{Profile7Playback, profile7_playback};
+            request.route = match profile7_playback(
+                local::profile7_is_fel(request.url.as_str()).ok(),
+                !prefs.mel_to_81,
+                prefs.windows_dolby && sdr.is_none(),
+            ) {
+                Profile7Playback::ReconstructFel => Route::MpvProfile7 { fel: true },
+                Profile7Playback::Hdr10Base => Route::MelHdr10,
+                Profile7Playback::NativeMel81 => Route::Mel81,
+                Profile7Playback::DynamicMetadata => Route::MpvProfile7 { fel: false },
             };
         }
         Route::Dolby(_) if !prefs.windows_dolby => request.route = Route::MpvDolby,
@@ -587,8 +593,17 @@ impl Player {
     fn send(&self, report: PendingReport) {
         reporting::report(report);
     }
+    pub fn resume_state(&self) -> rustyfin_core::session::ResumeState {
+        rustyfin_core::session::ResumeState::capture(
+            self.seekable,
+            self.status.position,
+            self.status.paused,
+        )
+    }
+
     pub fn set_volume(&mut self, volume: f64) -> Result<()> {
         if self.pcm_volume.is_some() {
+            let volume = rustyfin_core::session::playback_volume(volume)?;
             match &self.engine {
                 Engine::Mpv(p) => p.set_volume(volume)?,
                 #[cfg(target_os = "windows")]
@@ -607,7 +622,9 @@ impl Player {
         let position = (100. * (1. - clearance / height)).clamp(0., 100.).floor() as u8;
         if position != self.subtitle_position
             && let Engine::Mpv(mpv) = &self.engine
-            && mpv.set_number("sub-pos", position.into()).is_ok()
+            && mpv
+                .set_numeric(NumericProperty::SubtitlePosition, position.into())
+                .is_ok()
         {
             self.subtitle_position = position;
         }
@@ -615,7 +632,7 @@ impl Player {
 
     pub fn subtitle_delay(&self, seconds: f64) -> Result<()> {
         if let Engine::Mpv(p) = &self.engine {
-            p.set_number("sub-delay", seconds)?;
+            p.set_numeric(NumericProperty::SubtitleDelay, seconds)?;
         }
         Ok(())
     }
@@ -658,6 +675,20 @@ impl Player {
             }
         }
         self.opening_request.audio_index = Some(index);
+        Ok(())
+    }
+
+    pub fn select_mpv_subtitle(&mut self, index: Option<i32>) -> Result<()> {
+        match &self.engine {
+            Engine::Mpv(player) => player.select_subtitle(index)?,
+            #[cfg(windows)]
+            Engine::Native(_) => anyhow::bail!("This renderer uses native subtitles."),
+        }
+        self.opening_request.subtitle_index = index;
+        self.opening_request.subtitle_track = index
+            .and_then(|index| self.opening_request.source.subtitle_track(index))
+            .cloned();
+        self.opening_request.external_subtitle = None;
         Ok(())
     }
 
@@ -726,21 +757,22 @@ impl Player {
         }
     }
     pub fn speed(&self, rate: f64) -> Result<()> {
+        let rate = rustyfin_core::session::playback_speed(rate)?;
         match &self.engine {
-            Engine::Mpv(p) => p.set_number("speed", rate),
+            Engine::Mpv(p) => p.set_numeric(NumericProperty::Speed, rate),
             #[cfg(target_os = "windows")]
             Engine::Native(p) => p.speed(rate),
         }
     }
     pub fn audio_delay(&self, seconds: f64) -> Result<()> {
         match &self.engine {
-            Engine::Mpv(p) => p.set_number("audio-delay", seconds),
+            Engine::Mpv(p) => p.set_numeric(NumericProperty::AudioDelay, seconds),
             _ => anyhow::bail!("Audio offset requires mpv."),
         }
     }
     pub fn zoom(&self, scale: f64) -> Result<()> {
         match &self.engine {
-            Engine::Mpv(p) => p.set_number("video-zoom", scale.log2()),
+            Engine::Mpv(p) => p.set_numeric(NumericProperty::VideoZoom, scale.log2()),
             _ => anyhow::bail!("Zoom requires mpv."),
         }
     }
@@ -755,6 +787,7 @@ impl Player {
         if !self.seekable {
             return Ok(());
         }
+        let seconds = rustyfin_core::session::seek_offset(seconds)?;
         self.status.buffered_ranges = Default::default();
         self.status.buffered_end = 0.;
         match &self.engine {
@@ -768,10 +801,11 @@ impl Player {
         if !self.seekable {
             return Ok(());
         }
+        let seconds = rustyfin_core::session::seek_position(seconds)?;
         self.status.buffered_ranges = Default::default();
         self.status.buffered_end = 0.;
         match &self.engine {
-            Engine::Mpv(p) => p.seek_to(seconds.max(0.)),
+            Engine::Mpv(p) => p.seek_to(seconds),
             #[cfg(target_os = "windows")]
             Engine::Native(p) => p.seek_to(seconds),
         }

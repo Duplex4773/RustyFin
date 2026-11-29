@@ -67,6 +67,37 @@ impl Coordinator {
         Ok(())
     }
 }
+pub fn load_rules(profile: &Path) -> Result<Vec<SyncRule>> {
+    preferences::load(&profile.join("sync-rules.json"))
+}
+
+impl Coordinator {
+    /// Only schedule progress reconciliation when the previous job is complete.
+    pub fn progress_to_sync(
+        &mut self,
+        active: bool,
+        now: Instant,
+        records: &[Download],
+        profile: &Path,
+    ) -> Vec<Download> {
+        if !active && self.begin_sync(now) {
+            pending(records, profile)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+impl Item {
+    pub fn may_download_for(&self, active: Option<&Server>) -> bool {
+        self.origin.as_ref().is_none_or(|origin| {
+            active
+                .and_then(Server::identity)
+                .is_some_and(|account| account.key() == *origin)
+        })
+    }
+}
+
 pub fn pending(records: &[Download], profile: &Path) -> Vec<Download> {
     records
         .iter()

@@ -19,6 +19,8 @@ RustyFin is a Jellyfin player with Windows x64 as its primary target. Sign in wi
 
 Each platform releases on its own schedule. The implementation chats hand the GitHub publishing chat the exact commit and verification results. A release handoff also includes the versioned package and build instructions. See the [publishing handoff](CONTRIBUTING.md#github-publishing) for the required details.
 
+Windows and Linux share the [GPUI desktop UI](crates/desktop-ui/README.md). The [Rust core](crates/core/README.md) provides the catalog, Discover feed state, account routing, offline state and playback session rules. The [shared libmpv client](crates/mpv/README.md) handles embedded track selection, render bindings and shader diagnostics. Each host owns its display, audio devices, credentials and playback surface.
+
 ## Windows installer
 
 Run `RustyFin-<version>-windows-x64-setup.exe` to install RustyFin for your Windows account. Setup adds a Start menu shortcut and offers a desktop shortcut. Run a newer installer to upgrade in place. Uninstall through **Settings → Apps → Installed apps**. Your profiles, artwork cache and sign-in data are stored separately from the installed files.

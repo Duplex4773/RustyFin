@@ -264,10 +264,7 @@ impl Item {
         }
     }
     pub fn live_minutes_left(&self, now: DateTime<Utc>) -> Option<i64> {
-        let program = self.current_program.as_deref()?;
-        let start = DateTime::parse_from_rfc3339(program.start_date.as_deref()?).ok()?;
-        let end = DateTime::parse_from_rfc3339(program.end_date.as_deref()?).ok()?;
-        (start <= now && end > now).then(|| ((end.timestamp() - now.timestamp() + 59) / 60).max(1))
+        self.current_program.as_ref()?.programme().minutes_left(now)
     }
 }
 

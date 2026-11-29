@@ -12,72 +12,14 @@ const SECONDARY: u32 = BODY;
 const SHADER_READOUT: f32 = 62.;
 
 pub(super) fn shader_status_details(status: ShaderStatus) -> (&'static str, String, u32) {
-    match status {
-        ShaderStatus::Off => (
-            "Off",
-            "Using the scaling preset from Playback settings.".into(),
-            TEXT,
-        ),
-        ShaderStatus::Checking => (
-            "Checking",
-            "Waiting for mpv to render the selected shader.".into(),
-            SECONDARY,
-        ),
-        ShaderStatus::Running {
-            passes,
-            milliseconds,
-        } => {
-            let unit = if passes == 1 { "pass" } else { "passes" };
-            let mut detail = format!("mpv reported {passes} shader {unit}");
-            if let Some(ms) = milliseconds {
-                let time = if ms < 0.01 {
-                    "<0.01".into()
-                } else {
-                    format!("{ms:.2}")
-                };
-                detail.push_str(&format!(" · {time} ms GPU time"));
-            }
-            ("Running", detail, TEXT)
-        }
-        ShaderStatus::BelowScale { scale, required } => (
-            "Skipped",
-            format!("Scaling at {scale:.2}×. This preset needs more than {required:.2}×."),
-            SECONDARY,
-        ),
-        ShaderStatus::RtxRunning {
-            scale,
-            driver_accepted,
-        } => (
-            "RTX filter running",
-            if driver_accepted {
-                format!("{scale:.2}× output. The NVIDIA driver accepted the VSR request.")
-            } else {
-                format!("{scale:.2}× output. See the NVIDIA App for AI enhancement status.")
-            },
-            TEXT,
-        ),
-        ShaderStatus::RtxUnavailable(reason) => ("RTX unavailable", reason.into(), 0xffd9b3),
-        ShaderStatus::RtxAtUhd => (
-            "Skipped",
-            "The source already reaches the 4K RTX output limit.".into(),
-            SECONDARY,
-        ),
-        ShaderStatus::NoPasses => (
-            "Unconfirmed",
-            "mpv has reported no matching render passes yet.".into(),
-            SECONDARY,
-        ),
-        ShaderStatus::Unavailable => (
-            "Unconfirmed",
-            "Render statistics are unavailable from mpv.".into(),
-            SECONDARY,
-        ),
-        ShaderStatus::Failed => (
-            "Shader error",
-            "Choose another shader or select Off.".into(),
-            0xffd9b3,
-        ),
-    }
+    use rustyfin_mpv::diagnostics::ShaderTone;
+    let (state, detail, tone) = status.readout();
+    let color = match tone {
+        ShaderTone::Normal => TEXT,
+        ShaderTone::Muted => SECONDARY,
+        ShaderTone::Warning => 0xffd9b3,
+    };
+    (state, detail, color)
 }
 
 fn shader_readout(status: ShaderStatus) -> Div {

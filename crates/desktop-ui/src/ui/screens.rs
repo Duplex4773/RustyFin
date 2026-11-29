@@ -7,7 +7,7 @@ mod catalog_preview;
 pub(super) use catalog_preview::{CatalogCover, preview_art};
 mod catalog_poster;
 mod credits;
-pub(super) use credits::{ExtraFeed, credit_ranges};
+pub(super) use credits::credit_ranges;
 mod detail;
 use detail::detail_tool;
 mod discover;

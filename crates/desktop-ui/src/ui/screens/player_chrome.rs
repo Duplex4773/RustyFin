@@ -273,11 +273,8 @@ impl Library {
         } else {
             SEEK_TRACK
         };
-        let buffered = if duration > 0. && p.status.buffered_end.is_finite() {
-            (p.status.buffered_end / duration).clamp(0., 1.) as f32
-        } else {
-            0.
-        };
+        use rustyfin_core::buffering::{fraction, range_to_duration};
+        let buffered = fraction(p.status.buffered_end, duration);
         let ranges = p.status.buffered_ranges.clone();
         let chapters = self
             .playing
@@ -351,9 +348,12 @@ impl Library {
                                 rgba(OSD_BUFFER),
                             );
                         } else {
-                            for &(a, b) in ranges.iter() {
-                                let start = (a / duration).clamp(0., 1.) as f32;
-                                let end = (b / duration).clamp(0., 1.) as f32;
+                            for (a, b) in ranges
+                                .iter()
+                                .filter_map(|&(a, b)| range_to_duration(a, b, duration))
+                            {
+                                let start = fraction(a, duration);
+                                let end = fraction(b, duration);
                                 mark(
                                     left + width * start,
                                     width * (end - start),

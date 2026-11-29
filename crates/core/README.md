@@ -20,16 +20,27 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 | Client identity | Pass the device name, durable installation ID and application version in `jellyfin::ClientConfig`. Pass the full server URL, including any reverse-proxy prefix. |
 | Directories | Supply writable, app-private `preferences::StorageRoots { data, cache }`. Keep the data root across restarts. Use `Server::profile_path()` for preferences, track rules and downloads. |
 | Credentials | Implement `jellyfin::CredentialStore` using the platform vault. Persist the bytes from `Account::encode_for_vault` there and decode them on restore. Give views `Server::identity()` or `Account::profile()`. Both return token-free profile data. |
-| Execution | Run network calls, disk I/O and progress reports on worker threads. Sequence Started, Progress and Stopped for each play session. |
-| Playback | Supply the renderer, track switching, output/display policy and surface lifecycle. The request's stream indices are Jellyfin source indices. Hosts map those to their player's track IDs. |
+| Execution | Run network calls, disk I/O and progress reports on worker threads. Use `session::ReportQueue` to deliver Started, Progress and Stopped in order. |
+| Playback | Supply the renderer, output/display policy and surface lifecycle. The request's stream indices are Jellyfin source indices. `rustyfin-mpv` matches embedded track choices to libmpv track IDs. |
 
 ## Browsing and playback
 
 1. Construct a `Server`. Use `pair` and `claim` for Quick Connect or `authenticate_by_name` for password sign-in. Pass the returned credential record and the host configuration to `Server::restore`.
-2. Browse with `Server::catalog`. For Discover, call `home_items` with each desired `federation::HomeFeed`, then use `home_shelves`, `ranked_shelves` and `lineup::lineup` to combine results. The profile's recommendation preference selects RustyFin or Jellyfin.
+2. Browse with `Server::catalog`. For Discover, use `home_state::Home` with the desired `federation::HomeFeed` requests. Submit each result independently so slower accounts can finish after the first shelves appear. The profile's recommendation preference selects RustyFin or Jellyfin.
 3. Keep the item's `origin` when passing it between screens. Resolve it with `Server::source_server` before opening the title. An item ID alone is only meaningful within its server. `Item` JSON omits the transient origin, so retain the account key separately if caching a federated result.
 4. Call `prepare_original(item, position, selected)` on the owner. Passing `None` for the last two arguments uses saved playback position and track/edition preferences. The result includes refreshed item details and chapters when available, optional segments and lyrics, the selected source, tracks and the original-file URL. Keep the request alive through playback for live tuner leases. Hand credential-bearing stream and subtitle URLs only to the playback transport.
 5. Use the returned `PlaybackReporter` for online sessions. Positions are seconds. The reporter retains the original account, edition and session across UI profile switches. For offline playback, use `Download::progress` with Jellyfin ticks and reconcile with the owning server's `sync_downloads`.
+
+## Shared policies
+
+| Area | API |
+| --- | --- |
+| Accounts and catalog | `account` for installation identity and pairing, `failure` for recovery categories, `identity` for account-scoped items and editions, `catalog_pages` for Browse paging and the alphabet index, and `search::ProgressiveSearch` for partial results. |
+| Discover and artwork | `home_state::Home` for shelf state and refreshes, `carousel::DwellClock` for featured rotation, `FormatCatalog` for format requests, and `DecodedArtwork` with `ArtworkRequests` for host-owned decoded images. |
+| Title details | `Item::related_id`, `DetailExtras`, `TitleFeedback`, `Server::title_organization`, metadata edit and subtitle workflows, and Seerr and AniList library matching. |
+| Playback and offline | `ResumeState`, `advance_queue`, `ReportQueue`, buffered-range and read-ahead helpers, chapter and subtitle cues, HDR source facts, `downloads::Coordinator` and `Download::integrity`. |
+
+These APIs can be adopted one flow at a time. Each host owns scheduling, focus, rendering and permission prompts.
 
 ## Platform boundaries
 

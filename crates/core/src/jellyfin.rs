@@ -6,25 +6,29 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use url::Url;
 
+pub mod account;
 pub mod carousel;
 mod catalog;
 pub mod catalog_pages;
+pub mod detail;
 mod discover_shelves;
 pub mod discovery;
 pub mod edit;
 pub mod episodes;
+pub mod failure;
 pub mod featured;
 pub mod federation;
 pub mod feedback;
 pub mod file_info;
 pub mod formats;
+pub mod hdr;
 pub mod home_state;
 pub mod identity;
 pub mod lineup;
 pub mod live;
 mod media;
 pub mod offline;
-mod playlists;
+pub mod playlists;
 mod preparation;
 pub use preparation::{PlaybackSelection, PlaybackWarning, PreparedMedia, next_title};
 pub mod recommendations;
@@ -543,14 +547,12 @@ impl Server {
             .send()
             .map_err(|e| e.without_url())
             .context("Could not reach Jellyfin to sign in.")?;
-        ensure!(
-            !response.status().is_redirection(),
-            "Sign-in was redirected. Enter the final Jellyfin server address."
-        );
-        ensure!(
-            !matches!(response.status().as_u16(), 401 | 403),
-            "Jellyfin declined sign-in. Check your username and password or contact your server administrator."
-        );
+        if response.status().is_redirection() {
+            return Err(failure::AccountFailure::Redirected.into());
+        }
+        if matches!(response.status().as_u16(), 401 | 403) {
+            return Err(failure::AccountFailure::SignInDeclined.into());
+        }
         self.authenticated_account(response)
     }
 
@@ -599,11 +601,12 @@ impl Server {
     }
 
     pub(crate) fn ensure_origin(&self, item: &Item) -> Result<()> {
-        let profile = self.identity().context("Sign in first.")?;
-        ensure!(
-            item.origin.as_ref().is_none_or(|key| key == &profile.key),
-            "This title belongs to another Jellyfin profile."
-        );
+        let profile = self
+            .identity()
+            .ok_or(failure::AccountFailure::SignInRequired)?;
+        if item.origin.as_ref().is_some_and(|key| key != &profile.key) {
+            return Err(failure::AccountFailure::WrongProfile.into());
+        }
         Ok(())
     }
 

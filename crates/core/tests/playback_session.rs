@@ -5,7 +5,7 @@ use rustyfin_core::{
     preferences::StorageRoots,
     session::{EndAction, ReportQueue, SessionReports, SessionRules},
 };
-use rustyfin_jellyfin_fixture::Fixture;
+use rustyfin_jellyfin_fixture::{Fixture, playback as fixture_media};
 use std::{
     path::Path,
     sync::atomic::AtomicBool,
@@ -129,8 +129,8 @@ fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> 
     let root = tempfile::tempdir()?;
     let active = login(&fixture, root.path(), "east")?;
     let other = login(&fixture, root.path(), "west")?;
-    let collision = active.item("episode-1")?;
-    let selected = other.item("episode-1")?;
+    let collision = active.item(fixture_media::EPISODE)?;
+    let selected = other.item(fixture_media::EPISODE)?;
     assert_eq!(collision.id, selected.id);
     assert_ne!(collision.origin, selected.origin);
     let owner = active
@@ -170,7 +170,7 @@ fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> 
             assert_eq!(action, EndAction::Advance);
             assert!(queue.submit(reports.finish(120., false).unwrap()));
             let next = owner.next_episode(&media.item)?.unwrap();
-            assert_eq!(next.id, "episode-2");
+            assert_eq!(next.id, fixture_media::NEXT_EPISODE);
             let next = owner.prepare_original(next, None, None)?;
             assert!(
                 queue.submit(

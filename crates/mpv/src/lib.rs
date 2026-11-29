@@ -1,3 +1,4 @@
+use rustyfin_core::buffering::{BufferedRange, MpvBufferBudget, buffered_range};
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     io::Read,
@@ -17,14 +18,20 @@ pub struct Status {
     pub position: f64,
     pub duration: f64,
     pub buffered_end: f64,
-    pub buffered_ranges: std::sync::Arc<[(f64, f64)]>,
+    pub buffered_ranges: std::sync::Arc<[BufferedRange]>,
 }
 
 use rustyfin_core::preferences::{Channels, MpvSettings, ScalingQuality, Shader, SubtitleStyle};
 
+mod commands;
+pub mod diagnostics;
 mod metrics;
 mod rtx;
 mod scaling;
+use diagnostics::RenderPasses;
+pub use diagnostics::ShaderStatus;
+pub mod render;
+pub use commands::NumericProperty;
 pub use metrics::Metric;
 use metrics::Metrics;
 use rtx::RtxVsr;
@@ -144,99 +151,6 @@ struct FelProbe {
     last_request: Option<Instant>,
     pending: bool,
     confirmed: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ShaderStatus {
-    Off,
-    Checking,
-    Running {
-        passes: usize,
-        milliseconds: Option<f64>,
-    },
-    BelowScale {
-        scale: f64,
-        required: f64,
-    },
-    NoPasses,
-    Unavailable,
-    Failed,
-    RtxRunning {
-        scale: f64,
-        driver_accepted: bool,
-    },
-    RtxAtUhd,
-    RtxUnavailable(&'static str),
-}
-
-#[derive(serde::Deserialize)]
-struct RenderPasses<'a> {
-    #[serde(borrow)]
-    fresh: Vec<RenderPass<'a>>,
-    #[serde(borrow)]
-    redraw: Vec<RenderPass<'a>>,
-}
-
-#[derive(serde::Deserialize)]
-struct RenderPass<'a> {
-    desc: std::borrow::Cow<'a, str>,
-    last: u64,
-}
-
-impl RenderPass<'_> {
-    fn contains_shader_stage(&self, name: &str) -> bool {
-        // gpu-next reports the description directly. The OpenGL renderer labels
-        // each hooked plane and can combine several stages in one timed pass.
-        self.desc.split(" + ").any(|stage| {
-            stage == name
-                || stage
-                    .strip_prefix("user shader: ")
-                    .and_then(|text| text.strip_suffix(')')?.rsplit_once(" ("))
-                    .is_some_and(|(description, _plane)| description == name)
-        })
-    }
-}
-
-impl RenderPasses<'_> {
-    fn has_enhancement_layer(&self) -> bool {
-        self.fresh.iter().chain(&self.redraw).any(|pass| {
-            pass.desc
-                .split(", ")
-                .any(|stage| stage == "enhancement layer")
-        })
-    }
-
-    fn shader_status(&self, shader: &Shader, names: &[String]) -> Option<ShaderStatus> {
-        for passes in [&self.fresh, &self.redraw] {
-            // The 16-feature FSRCNNX shader shares many descriptions with the
-            // 8-feature variant. Ignore the previous preset's cached frame.
-            if matches!(shader, Shader::Fsrcnnx8 | Shader::Fsrcnnx16)
-                && passes
-                    .iter()
-                    .any(|p| p.contains_shader_stage("feature map 3"))
-                    != (*shader == Shader::Fsrcnnx16)
-            {
-                continue;
-            }
-            let mut count = 0;
-            let mut nanoseconds = 0f64;
-            let mut has_timings = true;
-            for pass in passes {
-                if names.iter().any(|name| pass.contains_shader_stage(name)) {
-                    count += 1;
-                    nanoseconds += pass.last as f64;
-                    has_timings &= pass.last > 0;
-                }
-            }
-            if count > 0 {
-                return Some(ShaderStatus::Running {
-                    passes: count,
-                    milliseconds: has_timings.then_some(nanoseconds / 1_000_000.),
-                });
-            }
-        }
-        None
-    }
 }
 
 fn shader_pass_names(path: &Path) -> Result<Vec<String>> {
@@ -404,30 +318,24 @@ impl Mpv {
             };
             // The demuxer uses the larger of the local and network read-ahead targets.
             // Keep either target independent of initial playback and underrun recovery.
-            let local = request.url.scheme() == "file";
-            let seconds = buffer_seconds.unwrap_or(if local { 1 } else { i32::MAX as u32 });
-            let ahead = seconds.to_string();
-            let bitrate = request.source.bitrate.unwrap_or(64_000_000);
-            let estimated_bytes = bitrate.saturating_mul(seconds.into()) / 8;
-            let disk_cache = !local
-                && request.seekable
-                && (buffer_seconds.is_none() || estimated_bytes > 256 * 1024 * 1024);
-            let byte_limit = if disk_cache {
-                // mpv counts only packet metadata against this limit with disk caching.
-                1024 * 1024 * 1024
-            } else {
-                estimated_bytes
-                    .saturating_mul(2)
-                    .clamp(128 * 1024 * 1024, 1024 * 1024 * 1024)
-            };
+            let budget = MpvBufferBudget::new(
+                buffer_seconds,
+                request.url.scheme() == "file",
+                request.seekable,
+                request.source.bitrate,
+            );
+            let ahead = budget.seconds.to_string();
             for (key, value) in [
-                ("cache", if disk_cache { "yes" } else { "auto" }.into()),
+                (
+                    "cache",
+                    if budget.disk_cache { "yes" } else { "auto" }.into(),
+                ),
                 ("cache-secs", ahead.clone()),
                 ("demuxer-readahead-secs", ahead),
-                ("demuxer-max-bytes", byte_limit.to_string()),
+                ("demuxer-max-bytes", budget.max_bytes.to_string()),
                 (
                     "cache-on-disk",
-                    if disk_cache { "yes" } else { "no" }.into(),
+                    if budget.disk_cache { "yes" } else { "no" }.into(),
                 ),
                 ("cache-pause-initial", "no".into()),
                 ("cache-pause-wait", "1".into()),
@@ -853,12 +761,8 @@ impl Mpv {
                     self.track_warning =
                         Some("The selected external subtitle could not be loaded.".into());
                 }
-            } else if let Some(index) = sub {
-                if let Err(error) = self.select_embedded("Subtitle", "sub", "sid", index) {
-                    self.track_warning = Some(error.to_string());
-                }
-            } else {
-                self.run(&["set", "sid", "no"])?;
+            } else if let Err(error) = self.select_subtitle(sub) {
+                self.track_warning = Some(error.to_string());
             }
         }
         if self.loaded && !ended {
@@ -924,7 +828,7 @@ impl Mpv {
         Ok(())
     }
 
-    fn buffered_ranges(&self) -> Vec<(f64, f64)> {
+    fn buffered_ranges(&self) -> Vec<BufferedRange> {
         let mut node = Node {
             format: 0,
             value: NodeValue { integer: 0 },
@@ -951,11 +855,9 @@ impl Mpv {
                         .field(b"start")
                         .and_then(Node::number)
                         .zip(entry.field(b"end").and_then(Node::number))
+                        && let Some(range) = buffered_range(start, end)
                     {
-                        let start = start.max(0.);
-                        if end > start {
-                            ranges.push((start, end));
-                        }
+                        ranges.push(range);
                     }
                 }
             }

@@ -1,3 +1,4 @@
+use crate::playback::{EMBEDDED_SUBTITLE, ENGLISH_AUDIO, EXTERNAL_SUBTITLE, SPANISH_AUDIO};
 use serde_json::{Value, json};
 use std::{
     io,
@@ -91,13 +92,14 @@ fn source(id: &str) -> Value {
     let mut source = json!({"Id":match id {"episode-1"=>"ep-cut-1","episode-2"=>"ep-cut-2",_=>"cut"},"Container":"mkv","RunTimeTicks":1200000000,"SupportsDirectPlay":true,"MediaStreams":[{"Type":"Video","Index":0,"Codec":"h264"},{"Type":"Audio","Index":1,"Codec":"aac"}]});
     if id.starts_with("episode-") {
         // Sidecar-first numbering as returned by Jellyfin 10.11. Inside the MKV the
-        // video, English audio and Spanish audio have file indices 0, 1 and 2.
-        source["DefaultAudioStreamIndex"] = json!(2);
+        // video, English audio, Spanish audio and embedded SRT have indices 0–3.
+        source["DefaultAudioStreamIndex"] = json!(ENGLISH_AUDIO);
         source["MediaStreams"] = json!([
-            {"Type":"Subtitle","Index":0,"Codec":"subrip","IsExternal":true,"IsTextSubtitleStream":true,"Language":"eng","DisplayTitle":"English (SRT)"},
+            {"Type":"Subtitle","Index":EXTERNAL_SUBTITLE,"Codec":"subrip","IsExternal":true,"IsTextSubtitleStream":true,"Language":"eng","DisplayTitle":"English (SRT)"},
             {"Type":"Video","Index":1,"Codec":"h264","Width":128,"Height":72,"RealFrameRate":30,"BitDepth":8,"VideoRange":"SDR","VideoRangeType":"SDR"},
-            {"Type":"Audio","Index":2,"Codec":"aac","Language":"eng","IsDefault":true,"DisplayTitle":"English AAC"},
-            {"Type":"Audio","Index":3,"Codec":"aac","Language":"spa","DisplayTitle":"Spanish AAC"}
+            {"Type":"Audio","Index":ENGLISH_AUDIO,"Codec":"aac","Language":"eng","IsDefault":true,"DisplayTitle":"English AAC"},
+            {"Type":"Audio","Index":SPANISH_AUDIO,"Codec":"aac","Language":"spa","DisplayTitle":"Spanish AAC"},
+            {"Type":"Subtitle","Index":EMBEDDED_SUBTITLE,"Codec":"subrip","IsExternal":false,"IsTextSubtitleStream":true,"Language":"eng","DisplayTitle":"Embedded (SRT)"}
         ]);
     }
     source
@@ -277,7 +279,7 @@ fn serve(
                 let mut source = source;
                 source["MediaStreams"][0]["Codec"] = json!("hevc");
                 source["MediaStreams"].as_array_mut().unwrap().extend([
-                    json!({"Type":"Audio","Index":2,"Codec":"aac"}),
+                    json!({"Type":"Audio","Index":ENGLISH_AUDIO,"Codec":"aac"}),
                     json!({"Type":"Audio","Index":3,"Codec":"flac"}),
                 ]);
                 json!({"PlaySessionId":"same-session","MediaSources":[source,{"Id":"other","Container":"mkv","SupportsDirectPlay":true}]})

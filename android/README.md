@@ -19,6 +19,8 @@ The build defaults to arm64-v8a and x86_64. For a single device architecture, us
 
 The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `adc964c97cdffd9f490f69cb711919004d50afff`. [Published shared revision](https://github.com/Duplex4773/RustyFin/commit/adc964c97cdffd9f490f69cb711919004d50afff) · [Cross-platform workflow](../CONTRIBUTING.md)
 
+When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
+
 Native player source, build scripts, and library notices are available upstream. [mpv-android 2026-09-17](https://github.com/mpv-android/mpv-android/tree/2026-09-17) · [Library notices](https://github.com/mpv-android/mpv-android/blob/2026-09-17/docs/licenses.html)
 
 ## Release JNA input

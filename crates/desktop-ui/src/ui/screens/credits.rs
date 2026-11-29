@@ -6,15 +6,9 @@ const CAST_WIDTH: f32 = 132.;
 const EXTRA_WIDTH: f32 = 200.;
 const GAP: f32 = 12.;
 
-pub(in crate::ui) type ExtraFeed = Option<Result<Vec<Item>, String>>;
-
 impl ViewState {
     pub(in crate::ui) fn extra_items(&self) -> impl Iterator<Item = &Item> {
-        self.extras
-            .iter()
-            .flatten()
-            .filter_map(|feed| feed.as_ref().ok())
-            .flatten()
+        self.optional_details.items()
     }
 }
 
@@ -86,7 +80,7 @@ impl Library {
         };
         for (index, kind) in ExtraKind::ALL.into_iter().enumerate() {
             if kind.count(item) == 0
-                || self.state.extras[index].is_some()
+                || self.state.optional_details.extras[index].is_some()
                 || self.extras_jobs[index].is_some()
             {
                 continue;
@@ -101,7 +95,8 @@ impl Library {
                 let result = worker.await;
                 let _ = view.update(cx, |s, cx| {
                     s.extras_jobs[index] = None;
-                    s.state.extras[index] = Some(result.map_err(|error| error.to_string()));
+                    s.state.optional_details.extras[index] =
+                        Some(result.map_err(|error| error.to_string()));
                     cx.notify();
                 });
             }));
@@ -110,15 +105,11 @@ impl Library {
 
     pub(super) fn extras_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
         let pending = self.extras_jobs.iter().any(Option::is_some);
-        let failed: Vec<_> = ExtraKind::ALL
-            .into_iter()
-            .zip(&self.state.extras)
-            .filter_map(|(kind, result)| {
-                result
-                    .as_ref()
-                    .is_some_and(Result::is_err)
-                    .then_some(kind.label())
-            })
+        let failed: Vec<_> = self
+            .state
+            .optional_details
+            .failed_extras()
+            .map(ExtraKind::label)
             .collect();
         let text = if !failed.is_empty() {
             format!("Couldn’t load {}.", failed.join(" and "))
@@ -145,11 +136,7 @@ impl Library {
                             false,
                         )
                         .on_click(cx.listener(|s, _, _, cx| {
-                            for feed in &mut s.state.extras {
-                                if feed.as_ref().is_some_and(Result::is_err) {
-                                    *feed = None;
-                                }
-                            }
+                            s.state.optional_details.retry_extras();
                             cx.notify();
                         })),
                     )

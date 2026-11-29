@@ -1,6 +1,6 @@
 # RustyFin desktop UI
 
-`rustyfin-desktop-ui` owns the GPUI application used by Windows and Linux, including sign-in, Discover, Browse, Search, Settings, title details, queues, the Episodes drawer and playback overlays. It also owns the artwork cache, theme, icons, fonts, animations and keyboard focus rules. The root binary calls its public entry point on the main thread:
+`rustyfin-desktop-ui` owns the GPUI application used by Windows and Linux, including sign-in, Discover, Browse, Search, Settings, title details, queues, the Episodes drawer and playback overlays. The UI owns image decoding, theme, icons, fonts, animations and keyboard focus. Core supplies the artwork cache policy, Browse pagination, Discover state and playback decisions. The root binary calls its public entry point on the main thread:
 
 ```rust
 fn main() -> anyhow::Result<()> {
@@ -18,7 +18,7 @@ For a separate Linux launcher, use a Git dependency with the full handoff SHA. C
 
 ## Linux host boundary
 
-The initial Linux adapter uses libmpv's OpenGL render API with EGL and presents a frame under the shared OSD. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.
+The Linux adapter uses the shared libmpv OpenGL bindings with EGL and presents a frame under the shared OSD. A software renderer is available when a GPU context cannot be created. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.
 
 Linux uses XDG data and cache directories, Secret Service through `secret-tool`, and the target-specific GPUI backends for X11 and Wayland. The Linux owner also owns AT-SPI, controller input, media keys, audio endpoint enumeration and selecting the fullscreen output. The initial adapter does not implement those integrations. Keep credential values in the platform vault and use dummy accounts for shared screenshots.
 
