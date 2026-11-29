@@ -9,6 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod home_edits;
+pub use home_edits::{FeaturedFeedback, HomeEdit};
+
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Channels {
     #[default]
