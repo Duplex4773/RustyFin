@@ -1,0 +1,314 @@
+use serde_json::{Value, json};
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+use tiny_http::{Header, Request, Response, Server, StatusCode};
+
+pub type Report = (String, String, Value);
+#[derive(Clone)]
+pub struct Call {
+    pub account: String,
+    pub route: String,
+    pub byte_range: String,
+    pub selected_source: Option<String>,
+    pub progress: Option<(u64, bool)>,
+    pub device: String,
+    pub installation: String,
+    pub version: String,
+}
+pub struct Fixture {
+    address: SocketAddr,
+    reports: Arc<Mutex<Vec<Report>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+    shutdown: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Fixture {
+    pub fn start() -> io::Result<Self> {
+        Self::bind("127.0.0.1:0".parse().unwrap())
+    }
+    pub fn bind(address: SocketAddr) -> io::Result<Self> {
+        if !address.ip().is_loopback() {
+            return Err(io::Error::other("Choose a loopback address"));
+        }
+        let server = Server::http(address).map_err(io::Error::other)?;
+        let address = server.server_addr().to_ip().unwrap();
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (events, requests, stop) = (
+            Arc::clone(&reports),
+            Arc::clone(&calls),
+            Arc::clone(&shutdown),
+        );
+        let worker = thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                match server.recv_timeout(Duration::from_millis(50)) {
+                    Ok(Some(request)) => {
+                        let _ = serve(request, &events, &requests);
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        Ok(Self {
+            address,
+            reports,
+            calls,
+            shutdown,
+            worker: Some(worker),
+        })
+    }
+    pub fn url(&self, account: &str) -> String {
+        format!("http://{}/{account}", self.address)
+    }
+    pub fn reports(&self) -> Vec<Report> {
+        self.reports.lock().unwrap().clone()
+    }
+    pub fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+const MEDIA: &[u8] = include_bytes!("../assets/episode.mkv");
+
+fn source(id: &str) -> Value {
+    json!({"Id":match id {"episode-1"=>"ep-cut-1","episode-2"=>"ep-cut-2",_=>"cut"},"Container":"mkv","RunTimeTicks":1200000000,"SupportsDirectPlay":true,"MediaStreams":[{"Type":"Video","Index":0,"Codec":"h264"},{"Type":"Audio","Index":1,"Codec":"aac"}]})
+}
+fn item(prefix: &str, id: &str) -> Value {
+    let mut data = json!({"Id":id,"ImageTags":{"Primary":"fixture-art"},"BackdropImageTags":["fixture-art"],"Type":"Movie","Name":prefix,"RunTimeTicks":1200000000,"UserData":{"PlaybackPositionTicks":420000000},"Chapters":[{"Name":"Opening","StartPositionTicks":0}]});
+    if id.starts_with("episode-") {
+        let index = if id == "episode-1" { 1 } else { 2 };
+        data["MediaSources"] = json!([source(id)]);
+        data["Type"] = json!("Episode");
+        data["Name"] = json!(format!("Fixture episode {index}"));
+        data["SeriesId"] = json!("series");
+        data["SeriesName"] = json!("Fixture series");
+        data["ParentIndexNumber"] = json!(1);
+        data["IndexNumber"] = json!(index);
+    } else if id == "series" {
+        data["Type"] = json!("Series");
+        data["Name"] = json!("Fixture series");
+    }
+    data
+}
+fn header(req: &Request, key: &str) -> String {
+    req.headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(key))
+        .map(|h| h.value.to_string())
+        .unwrap_or_default()
+}
+fn json_response(req: Request, status: u16, data: Value) -> io::Result<()> {
+    req.respond(
+        Response::from_string(data.to_string())
+            .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
+            .with_status_code(status),
+    )
+}
+
+fn serve(
+    mut req: Request,
+    reports: &Mutex<Vec<Report>>,
+    calls: &Mutex<Vec<Call>>,
+) -> io::Result<()> {
+    let url =
+        url::Url::parse(&format!("http://localhost{}", req.url())).map_err(io::Error::other)?;
+    if url.path() == "/__fixture/reports" {
+        return json_response(req, 200, json!(*reports.lock().unwrap()));
+    }
+    let mut path = url.path().trim_start_matches('/').split('/');
+    let prefix = path.next().unwrap_or_default();
+    if !matches!(prefix, "east" | "west") {
+        return json_response(req, 404, Value::Null);
+    }
+    let parts: Vec<_> = path.collect();
+    let route = parts.join("/");
+    let auth = header(&req, "Authorization");
+    let params = |name: &str| {
+        auth.trim_start_matches("MediaBrowser ")
+            .split(',')
+            .filter_map(|x| x.trim().split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| v.trim_matches('"').to_owned())
+            .unwrap_or_default()
+    };
+    let query = |key: &str| {
+        url.query_pairs()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.into_owned())
+    };
+    let secret = format!("secret-{prefix}");
+    let public = route.starts_with("QuickConnect/")
+        || route.starts_with("Users/Authenticate")
+        || route == "System/Info/Public";
+    if !public && params("Token") != secret && query("api_key").as_deref() != Some(&secret) {
+        return json_response(req, 401, Value::Null);
+    }
+
+    let mut body = Vec::new();
+    req.as_reader().take(1024 * 1024).read_to_end(&mut body)?;
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    calls.lock().unwrap().push(Call {
+        account: prefix.into(),
+        route: route.clone(),
+        byte_range: header(&req, "Range"),
+        selected_source: query("mediaSourceId"),
+        progress: body["PlaybackPositionTicks"]
+            .as_u64()
+            .zip(body["Played"].as_bool()),
+        device: params("Device"),
+        installation: params("DeviceId"),
+        version: params("Version"),
+    });
+    let user = json!({"AccessToken":secret,"User":{"Id":"same-user","Name":prefix}});
+    let page = |items: Vec<Value>| json!({"TotalRecordCount":items.len(),"Items":items});
+    let response = match parts.as_slice() {
+        ["System", "Info", "Public"] => {
+            json!({"ServerName":prefix,"Id":prefix,"Version":"10.11.0"})
+        }
+        ["QuickConnect", "Initiate"] => json!({"Code":"123456","Secret":"pairing"}),
+        ["QuickConnect", "Connect"] if query("secret").as_deref() == Some("pairing") => {
+            json!({"Authenticated":true})
+        }
+        ["Users", "AuthenticateWithQuickConnect"] if body["Secret"] == "pairing" => user,
+        ["Users", "AuthenticateByName"]
+            if body["Username"] == prefix && body["Pw"] == "fixture-password" =>
+        {
+            user
+        }
+        ["Users", _] => return json_response(req, 401, Value::Null),
+        ["UserViews"] => page(vec![
+            json!({"Id":"movies","Name":"Movies","Type":"CollectionFolder","CollectionType":"movies"}),
+            json!({"Id":"shows","Name":"Shows","Type":"CollectionFolder","CollectionType":"tvshows"}),
+        ]),
+        ["Items"] if query("includeItemTypes").as_deref() == Some("Series") => {
+            page(vec![item(prefix, "series")])
+        }
+        ["Items"] if query("includeItemTypes").as_deref() == Some("Movie") => {
+            page(vec![item(prefix, "film")])
+        }
+        ["Items"] if query("parentId").as_deref() == Some("series") => {
+            page(vec![item(prefix, "episode-1"), item(prefix, "episode-2")])
+        }
+        ["Items"] => page(vec![item(prefix, "film"), item(prefix, "series")]),
+        ["Shows", "series", "Episodes"] => {
+            page(vec![item(prefix, "episode-1"), item(prefix, "episode-2")])
+        }
+        ["Shows", "NextUp"] | ["UserItems", "Resume"] => page(vec![item(prefix, "episode-1")]),
+        ["Items", "Latest"] => json!([item(prefix, "film")]),
+        [
+            "Items",
+            id @ ("film" | "series" | "episode-1" | "episode-2"),
+        ] => item(prefix, id),
+        ["MediaSegments", id] => {
+            if *id == "film" {
+                page(vec![])
+            } else {
+                page(vec![
+                    json!({"Type":"Intro","StartTicks":50000000,"EndTicks":150000000}),
+                    json!({"Type":"Outro","StartTicks":1000000000,"EndTicks":1200000000}),
+                ])
+            }
+        }
+        ["Items", id, "PlaybackInfo"] => {
+            if body["EnableDirectPlay"] != true
+                || body["EnableDirectStream"] != false
+                || body["EnableTranscoding"] != false
+            {
+                return json_response(req, 400, json!("Direct Play required"));
+            }
+            let source = source(id);
+            if *id == "film" {
+                let mut source = source;
+                source["MediaStreams"][0]["Codec"] = json!("hevc");
+                source["MediaStreams"].as_array_mut().unwrap().extend([
+                    json!({"Type":"Audio","Index":2,"Codec":"aac"}),
+                    json!({"Type":"Audio","Index":3,"Codec":"flac"}),
+                ]);
+                json!({"PlaySessionId":"same-session","MediaSources":[source,{"Id":"other","Container":"mkv","SupportsDirectPlay":true}]})
+            } else {
+                json!({"PlaySessionId":"same-session","MediaSources":[source]})
+            }
+        }
+        ["UserItems", _, "UserData"]
+            if body["PlaybackPositionTicks"].is_u64() && body["Played"].is_boolean() =>
+        {
+            Value::Null
+        }
+        ["Sessions", "Playing"] | ["Sessions", "Playing", "Progress" | "Stopped"] => {
+            reports.lock().unwrap().push((prefix.into(), route, body));
+            Value::Null
+        }
+        ["Items", _, "Images", _, ..] => {
+            let art: &[u8] = if prefix == "east" {
+                include_bytes!("../assets/east.jpg")
+            } else {
+                include_bytes!("../assets/west.jpg")
+            };
+            return req.respond(
+                Response::from_data(art)
+                    .with_header(Header::from_bytes("Content-Type", "image/jpeg").unwrap()),
+            );
+        }
+        ["Videos", id, "stream.mkv"] | ["Items", id, "Download"] => {
+            let media: &[u8] = if matches!(*id, "film" | "cut" | "other") {
+                include_bytes!("../assets/film.mkv")
+            } else {
+                MEDIA
+            };
+            let range = header(&req, "Range");
+            let mut response = Response::from_data(media);
+            if !range.is_empty() {
+                let bounds = range
+                    .strip_prefix("bytes=")
+                    .and_then(|x| x.split_once('-'))
+                    .and_then(|(a, b)| {
+                        let start = a.parse::<usize>().ok()?;
+                        let end = if b.is_empty() {
+                            media.len() - 1
+                        } else {
+                            b.parse::<usize>().ok()?.min(media.len() - 1)
+                        };
+                        (start <= end).then_some((start, end))
+                    });
+                let Some((a, b)) = bounds else {
+                    return json_response(req, 416, Value::Null);
+                };
+                response = Response::from_data(&media[a..=b])
+                    .with_status_code(StatusCode(206))
+                    .with_header(
+                        Header::from_bytes(
+                            "Content-Range",
+                            format!("bytes {a}-{b}/{}", media.len()),
+                        )
+                        .unwrap(),
+                    );
+            }
+            return req.respond(
+                response
+                    .with_header(Header::from_bytes("ETag", r#""fixture-v1""#).unwrap())
+                    .with_header(Header::from_bytes("Accept-Ranges", "bytes").unwrap())
+                    .with_header(Header::from_bytes("Content-Type", "video/x-matroska").unwrap()),
+            );
+        }
+        _ => return json_response(req, 404, Value::Null),
+    };
+    json_response(req, 200, response)
+}
+use std::io::Read;

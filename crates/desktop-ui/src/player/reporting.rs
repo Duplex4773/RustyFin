@@ -1,29 +1,26 @@
-use crate::jellyfin::{PlaybackEvent, PlaybackReporter};
+use rustyfin_core::session::PendingReport;
 use std::sync::{OnceLock, mpsc};
 
 enum Message {
-    Report(PlaybackReporter, PlaybackEvent, f64, bool),
+    Report(PendingReport),
+    #[cfg(target_os = "linux")]
     Flush(async_channel::Sender<()>),
 }
 
 static QUEUE: OnceLock<mpsc::Sender<Message>> = OnceLock::new();
 
-pub(super) fn report(
-    reporter: PlaybackReporter,
-    event: PlaybackEvent,
-    position: f64,
-    paused: bool,
-) {
+pub(super) fn report(report: PendingReport) {
     let queue = QUEUE.get_or_init(|| {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             for message in receiver {
                 match message {
-                    Message::Report(reporter, event, position, paused) => {
-                        if reporter.report(event, position, paused).is_err() {
+                    Message::Report(report) => {
+                        if report.deliver().is_err() {
                             eprintln!("Jellyfin playback report failed.");
                         }
                     }
+                    #[cfg(target_os = "linux")]
                     Message::Flush(done) => {
                         let _ = done.try_send(());
                     }
@@ -32,9 +29,10 @@ pub(super) fn report(
         });
         sender
     });
-    let _ = queue.send(Message::Report(reporter, event, position, paused));
+    let _ = queue.send(Message::Report(report));
 }
 
+#[cfg(target_os = "linux")]
 pub async fn flush() {
     if let Some(queue) = QUEUE.get() {
         let (done, pending) = async_channel::bounded(1);

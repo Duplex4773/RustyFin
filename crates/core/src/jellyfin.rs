@@ -589,7 +589,7 @@ impl Server {
         })
     }
 
-    fn ensure_origin(&self, item: &Item) -> Result<()> {
+    pub(crate) fn ensure_origin(&self, item: &Item) -> Result<()> {
         let profile = self.identity().context("Sign in first.")?;
         ensure!(
             item.origin.as_ref().is_none_or(|key| key == &profile.key),

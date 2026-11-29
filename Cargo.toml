@@ -7,8 +7,8 @@ repository = "https://github.com/Duplex4773/RustyFin"
 license = "MIT"
 
 [workspace]
-members = ["crates/desktop-ui"]
-default-members = [".", "crates/desktop-ui"]
+members = ["crates/desktop-ui", "crates/mpv", "crates/jellyfin-fixture"]
+default-members = [".", "crates/desktop-ui", "crates/mpv", "crates/jellyfin-fixture"]
 exclude = ["crates/core", "crates/recommendations", "crates/gpui-component-engine", "vendor/gpui-component", "vendor/gpui-windows", "vendor/accesskit_windows"]
 resolver = "3"
 

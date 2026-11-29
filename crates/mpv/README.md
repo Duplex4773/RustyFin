@@ -1,0 +1,27 @@
+# Shared playback and downloads
+
+The desktop player uses three layers. `rustyfin-core` prepares the original media, decides when a session advances and binds reports to its owning account. `rustyfin-mpv` runs the libmpv v2 command/event loop. The host supplies the native library, output options, render surface and thread that owns the player. Media Foundation consumes the same core session rules on Windows.
+
+## Client integration
+
+1. Resolve the selected item's origin using `Server::source_server` and call that server's `prepare_original`. Create `SessionRules::default()` for the title and `SessionReports::new(request.reporter.clone())` for the prepared playback session. Carry the rules across surface recreation. Associate renderer callbacks with their session so a delayed EOF from the old renderer cannot complete its successor.
+2. Load the trusted native libmpv distribution and pass its handle, the prepared request, profile mpv settings and `OutputOptions` to `Mpv::initialize`. Choose the video output, audio device, initial pause, passthrough and shader directory in the host. Set `profile7_fel` to `None` for ordinary playback, `Some(false)` for a Profile 7 route without mandatory FEL confirmation, or `Some(true)` when confirmation is required. See the [desktop adapter](../desktop-ui/src/player/mpv.rs) for the Windows and Linux options.
+3. If using libmpv's render API, attach the surface using `render_context_inputs` before calling `load()`. Release the render context before dropping the player. Keep the client and its callbacks on the owning thread. Android can expose operations through its native bridge, and Linux can use the desktop adapter directly.
+4. Poll the renderer. Send each report returned by `observe(ready, position_seconds, paused, now)` to an ordered background worker that calls `deliver()`. A pause change reports immediately. Regular progress is due every ten seconds. Keep authenticated URLs out of logs.
+5. Use `offer_next_during_credits` when a next title is available. Call `watch_credits()` on selection. It suppresses the offer and the early outro seek. At natural EOF, dispatch `on_end(autoplay, has_explicit_queue, sleep_due)` once. On an explicit early next action use `claim_end()`. A consumed completion returns no further action. Finish reports on teardown. An unopened session produces no stop. Queue the old session's stop before starting the next renderer. All report destinations come from the prepared request.
+6. Create one `downloads::Coordinator` per active profile. Use `save_rule`, `refresh_rules`, `enqueue_group`, `next_transfer`, `offline_group` and `pending` with that profile's records and storage path. Run transfers using `Server::transfer`. The coordinator controls refresh, reconciliation and checkpoint intervals. The host owns scheduling, suspension, cancellation and offline storage permissions. Flush the final checkpoint on stop and reconcile pending progress with the owning server.
+
+## Fixture and checks
+
+The [core integration test](../core/tests/playback_session.rs) drives two accounts with colliding IDs through Watch credits, duplicate EOF and stop reporting. It also exercises offline sync rules and byte-range resume. The [real libmpv test](tests/real_playback.rs) plays a generated clip headlessly, selects Watch credits, reaches EOF and opens the next episode.
+
+~~~sh
+cargo test --locked --manifest-path crates/core/Cargo.toml
+cargo test --locked -p rustyfin-mpv
+RUSTYFIN_TEST_MPV=/path/to/libmpv.so.2 cargo test --locked -p rustyfin-mpv --test real_playback -- --ignored
+cargo run --locked -p rustyfin-jellyfin-fixture -- 48096
+~~~
+
+In PowerShell, set `$env:RUSTYFIN_TEST_MPV` to the absolute path of your trusted `libmpv-2.dll` before running the same Cargo test.
+
+The fixture listens on loopback. Add `http://127.0.0.1:48096/east` and `http://127.0.0.1:48096/west`. Each account uses its prefix as the username and `fixture-password` as the password. For a USB-connected Android device, run `adb reverse tcp:48096 tcp:48096`. The fixture supports sign-in, catalog and episode lookup, original-file streaming, artwork, downloads and reporting. It provides two-minute synthetic clips with an outro from 100 to 120 seconds on both episodes. `GET /__fixture/reports` returns ordered playback events for assertions. Start a new fixture for an empty event history. Tests can also start an isolated server on an ephemeral port with `Fixture::start()`.

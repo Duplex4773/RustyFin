@@ -7,6 +7,7 @@ repository = "https://github.com/Duplex4773/RustyFin"
 license = "MIT"
 
 [dependencies]
+rustyfin-mpv = { path = "../mpv" }
 rustyfin-core = { path = "../core" }
 accesskit = "0.24.1"
 anyhow = "1"

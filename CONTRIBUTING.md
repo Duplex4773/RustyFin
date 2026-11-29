@@ -16,6 +16,12 @@ Implement new desktop screens and interactions once in `crates/desktop-ui/src/ui
 
 Linux adopts the full desktop Git revision, including its matching core, GPUI patches and workspace lockfile. Use the [desktop integration and parity guide](crates/desktop-ui/README.md). A Linux branch in this repository can merge the handoff commit and use the workspace path dependency. A separate repository must pin the shared crate and reproduce the workspace patches. The Android chat continues to pin core independently.
 
+## Shared player and downloads
+
+Main / Windows owns the playback rules and offline policy in `rustyfin-core`, the shared libmpv command and event client in `rustyfin-mpv`, and the development-only `rustyfin-jellyfin-fixture`. Pin these to the **same commit**. Windows also owns the Media Foundation adapter. Linux owns EGL/render contexts, device selection and compositor integration. Android owns the Kotlin bridge, Surface, audio focus and background scheduling. The fixture runs as a standalone loopback server or inside Rust tests.
+
+The [playback and downloads handoff](crates/mpv/README.md) includes the API contract, test commands and fixture accounts. Run the two-account credits regression on each adoption that affects playback. For a renderer change, also run the real libmpv smoke and exercise the native surface on the target.
+
 ## Requesting a shared change
 
 Bring the request to the Main / Windows chat, or link it to an issue or proposed patch in this repository. Include:

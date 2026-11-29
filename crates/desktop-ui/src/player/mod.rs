@@ -1,9 +1,7 @@
-use crate::jellyfin::PlaybackEvent;
+use rustyfin_core::session::{PendingReport, SessionReports};
 #[cfg(target_os = "linux")]
 #[path = "../platform/linux/platform.rs"]
 mod linux;
-#[cfg(target_os = "linux")]
-#[path = "../platform/linux/reporting.rs"]
 pub(crate) mod reporting;
 #[cfg(target_os = "linux")]
 pub use linux::{
@@ -52,8 +50,6 @@ use anyhow::{Context, Result, ensure};
 use gpui::Window;
 #[cfg(target_os = "windows")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-#[cfg(target_os = "windows")]
-use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 #[cfg(target_os = "windows")]
 use windows::{
@@ -190,17 +186,7 @@ pub fn prepare_route(
     }
 }
 
-#[derive(Default, Clone)]
-pub struct Status {
-    pub ready: bool,
-    pub video_presented: bool,
-    pub paused: bool,
-    pub ended: bool,
-    pub position: f64,
-    pub duration: f64,
-    pub buffered_end: f64,
-    pub buffered_ranges: std::sync::Arc<[(f64, f64)]>,
-}
+pub use rustyfin_mpv::Status;
 
 enum Engine {
     Mpv(mpv::Mpv),
@@ -235,10 +221,7 @@ pub struct Player {
     #[cfg(target_os = "windows")]
     refresh: Option<refresh::RefreshMatch>,
     pub transport: Option<transport::Transport>,
-    #[cfg(target_os = "windows")]
-    report: Sender<(PlaybackEvent, f64, bool)>,
-    reported_start: bool,
-    last_report: Instant,
+    reports: SessionReports,
     #[cfg(target_os = "windows")]
     surface_rect: RECT,
     opened: Instant,
@@ -311,20 +294,6 @@ impl Player {
         });
         let seekable = request.seekable;
         let online = request.reporter.is_some();
-        #[cfg(target_os = "windows")]
-        let reporter = request.reporter.clone();
-        #[cfg(target_os = "windows")]
-        let (report, rx) = mpsc::channel();
-        #[cfg(target_os = "windows")]
-        std::thread::spawn(move || {
-            for (event, position, paused) in rx {
-                if let Some(reporter) = &reporter
-                    && reporter.report(event, position, paused).is_err()
-                {
-                    eprintln!("Jellyfin playback report failed.");
-                }
-            }
-        });
         let endpoints = prefs
             .audio_endpoint
             .as_ref()
@@ -410,15 +379,12 @@ impl Player {
             buffered_local_file: !online && buffer_seconds.is_none(),
             performance,
             #[cfg(target_os = "windows")]
-            report,
-            #[cfg(target_os = "windows")]
             surface_rect,
-            reported_start: false,
+            reports: SessionReports::new(request.reporter.clone()),
             status: Status {
                 position: request.resume,
                 ..Default::default()
             },
-            last_report: Instant::now(),
             opened: Instant::now(),
             last_pointer: window.mouse_position(),
             controls: ControlsVisibility {
@@ -578,7 +544,6 @@ impl Player {
             Engine::Native(p) => s.ready && p.has_pcm_output(),
         };
         self.pcm_volume = pcm.then_some(self.pcm_volume.unwrap_or(1.));
-        let pause_changed = s.paused != self.status.paused;
         let last_position = self.status.position;
         self.status = s;
         if self.performance.due() {
@@ -597,27 +562,18 @@ impl Player {
         if self.status.ended && self.status.position <= 0.0 {
             self.status.position = last_position;
         }
-        if self.status.ready && !self.reported_start {
-            self.send(PlaybackEvent::Started);
-            self.reported_start = true;
-            self.last_report = Instant::now();
-        } else if self.status.ready
-            && (pause_changed || self.last_report.elapsed() >= Duration::from_secs(10))
-        {
-            self.send(PlaybackEvent::Progress);
-            self.last_report = Instant::now();
+        if let Some(report) = self.reports.observe(
+            self.status.ready,
+            self.status.position,
+            self.status.paused,
+            Instant::now(),
+        ) {
+            self.send(report);
         }
         Ok(())
     }
-    fn send(&self, event: PlaybackEvent) {
-        #[cfg(target_os = "linux")]
-        if let Some(reporter) = self.opening_request.reporter.clone() {
-            reporting::report(reporter, event, self.status.position, self.status.paused);
-        }
-        #[cfg(target_os = "windows")]
-        let _ = self
-            .report
-            .send((event, self.status.position, self.status.paused));
+    fn send(&self, report: PendingReport) {
+        reporting::report(report);
     }
     pub fn set_volume(&mut self, volume: f64) -> Result<()> {
         if self.pcm_volume.is_some() {
@@ -782,8 +738,11 @@ impl Player {
 }
 impl Drop for Player {
     fn drop(&mut self) {
-        if self.reported_start {
-            self.send(PlaybackEvent::Stopped);
+        if let Some(report) = self
+            .reports
+            .finish(self.status.position, self.status.paused)
+        {
+            self.send(report);
         }
     }
 }

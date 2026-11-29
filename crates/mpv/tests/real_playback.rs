@@ -1,0 +1,139 @@
+use anyhow::{Context, Result, ensure};
+use rustyfin_core::{
+    jellyfin::{ClientConfig, Server},
+    preferences::{MpvSettings, StorageRoots},
+    session::{EndAction, SessionReports, SessionRules},
+};
+use rustyfin_jellyfin_fixture::Fixture;
+use rustyfin_mpv::{Mpv, OutputOptions};
+use std::time::{Duration, Instant};
+
+#[test]
+#[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
+fn watch_credits_through_libmpv() -> Result<()> {
+    let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::start()?;
+    let login = |name: &str| -> Result<Server> {
+        let config = ClientConfig {
+            device_name: "Headless player".into(),
+            installation_id: "fixture-host".into(),
+            app_version: "1".into(),
+            storage: StorageRoots {
+                data: root.path().join("data"),
+                cache: root.path().join("cache"),
+            },
+        };
+        let s = Server::new(&fixture.url(name), config.clone())?;
+        Server::restore(s.authenticate_by_name(name, "fixture-password")?, config)
+    };
+    let east = login("east")?;
+    let west = login("west")?;
+    let ep = west.item("episode-1")?;
+    let owner = east
+        .source_server(std::slice::from_ref(&west), &[], ep.origin.as_deref())
+        .unwrap();
+    let media = owner.prepare_original(ep, Some(110.), None)?;
+    let open = |request: &rustyfin_core::jellyfin::OriginalPlayback, paused| -> Result<Mpv> {
+        let output = OutputOptions {
+            renderer_options: vec![("vo".into(), "null".into()), ("ao".into(), "null".into())],
+            shader_directory: root.path().into(),
+            audio_device: "auto".into(),
+            buffer_seconds: Some(10),
+            allow_passthrough: false,
+            start_paused: paused,
+            subtitle_size: 40,
+            profile7_fel: None,
+        };
+        let mut player = unsafe {
+            Mpv::initialize(
+                libloading::Library::new(&library)?,
+                request,
+                &MpvSettings::default(),
+                output,
+            )?
+        };
+        player.load()?;
+        Ok(player)
+    };
+    let mut player = open(&media.request, true)?;
+    let mut reports = SessionReports::new(media.request.reporter);
+    let mut rules = SessionRules::default();
+    let start = Instant::now();
+    let mut last = 0.;
+    loop {
+        ensure!(
+            start.elapsed() < Duration::from_secs(18),
+            "Timed out awaiting natural EOF (position {last})"
+        );
+        let s = player.poll(false)?;
+        if s.position > 0. {
+            last = s.position;
+        }
+        if let Some(r) = reports.observe(s.ready, last, s.paused, Instant::now()) {
+            r.deliver()?;
+        }
+        if s.ready
+            && s.paused
+            && rules.offer_next_during_credits(true, false, s.position, s.duration, &media.segments)
+        {
+            rules.watch_credits();
+            player.seek_to(118.)?;
+            player.toggle()?;
+        }
+        if s.ended {
+            ensure!(
+                rules.watching_credits(),
+                "Playback ended before Watch credits was selected"
+            );
+            assert_eq!(rules.on_end(true, false, false), Some(EndAction::Advance));
+            assert_eq!(rules.on_end(true, false, false), None);
+            reports.finish(last, false).unwrap().deliver()?;
+            assert!(reports.finish(last, false).is_none());
+            drop(player);
+            let next = owner.next_episode(&media.item)?.unwrap();
+            assert_eq!(next.id, "episode-2");
+            let next = owner.prepare_original(next, Some(0.), None)?;
+            let mut player = open(&next.request, false)?;
+            let mut next_reports = SessionReports::new(next.request.reporter);
+            let start = Instant::now();
+            loop {
+                let status = player.poll(false)?;
+                if let Some(report) = next_reports.observe(
+                    status.ready,
+                    status.position,
+                    status.paused,
+                    Instant::now(),
+                ) {
+                    report.deliver()?;
+                    break;
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(8),
+                    "Next episode did not open"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            next_reports.finish(0., false).unwrap().deliver()?;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let reports = fixture.reports();
+    assert!(reports.iter().all(|(scope, _, _)| scope == "west"));
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|(_, path, b)| path == "Sessions/Playing" && b["ItemId"] == "episode-2")
+            .count(),
+        1
+    );
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|(_, path, b)| path.ends_with("Stopped") && b["ItemId"] == "episode-1")
+            .count(),
+        1
+    );
+    Ok(())
+}
