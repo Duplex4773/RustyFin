@@ -84,7 +84,9 @@ The GitHub publishing chat checks the commit, version and artifact, then pushes 
 
 ## Release builds and privacy
 
-Run these commands from the RustyFin checkout with Python 3.12 or newer. The publishing chat applies this procedure to stable releases and previews. Build in a dedicated release environment with project-controlled tools and signing identities.
+Main / Windows, Linux and Android can build, install and test binaries and packages privately using their platform development workflows. Local test builds may be unsigned where the platform allows it. An installable Android test APK can use the standard debug signature. Keep test artifacts private and reserve the Android project release key for packages prepared for publication.
+
+Git Control runs this procedure for every source push and for every package headed to GitHub, including public previews. Run these commands from the RustyFin checkout with Python 3.12 or newer. Build release packages in a dedicated release environment with project-controlled tools and signing identities.
 
 1. Before a source push, use the exact destination tip as the base and the proposed push commit as the tip.
 
