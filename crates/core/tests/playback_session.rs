@@ -3,7 +3,7 @@ use rustyfin_core::{
     downloads::{self, Coordinator},
     jellyfin::{ClientConfig, Server, offline::Transfer},
     preferences::StorageRoots,
-    session::{EndAction, SessionReports, SessionRules},
+    session::{EndAction, ReportQueue, SessionReports, SessionRules},
 };
 use rustyfin_jellyfin_fixture::Fixture;
 use std::{
@@ -144,16 +144,20 @@ fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> 
     let mut reports = SessionReports::new(media.request.reporter);
     let now = Instant::now();
     assert!(reports.observe(false, 0., false, now).is_none());
-    reports.observe(true, 42., false, now).unwrap().deliver()?;
+    let queue = ReportQueue::new(|| {});
+    assert!(queue.submit(reports.observe(true, 42., false, now).unwrap()));
     assert!(
         reports
             .observe(true, 43., false, now + Duration::from_secs(1))
             .is_none()
     );
-    reports
-        .observe(true, 101., false, now + Duration::from_secs(60))
-        .unwrap()
-        .deliver()?;
+    assert!(
+        queue.submit(
+            reports
+                .observe(true, 101., false, now + Duration::from_secs(60))
+                .unwrap()
+        )
+    );
     let mut rules = SessionRules::default();
     assert!(rules.offer_next_during_credits(true, false, 101., 120., &media.segments));
     assert_eq!(rules.auto_skip_target(&media.segments, 101., true), None);
@@ -164,20 +168,24 @@ fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> 
     for _ in 0..2 {
         if let Some(action) = rules.on_end(true, false, false) {
             assert_eq!(action, EndAction::Advance);
-            reports.finish(120., false).unwrap().deliver()?;
+            assert!(queue.submit(reports.finish(120., false).unwrap()));
             let next = owner.next_episode(&media.item)?.unwrap();
             assert_eq!(next.id, "episode-2");
             let next = owner.prepare_original(next, None, None)?;
-            SessionReports::new(next.request.reporter)
-                .observe(true, 0., false, now)
-                .unwrap()
-                .deliver()?;
+            assert!(
+                queue.submit(
+                    SessionReports::new(next.request.reporter)
+                        .observe(true, 0., false, now)
+                        .unwrap()
+                )
+            );
             advances += 1;
         }
     }
     assert_eq!(advances, 1);
     assert!(reports.finish(120., false).is_none());
     assert!(reports.observe(true, 120., false, now).is_none());
+    assert!(queue.finish());
     let events = fixture.reports();
     assert_eq!(
         events

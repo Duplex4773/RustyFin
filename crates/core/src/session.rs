@@ -1,6 +1,10 @@
 //! Playback decisions for one title. Retain the rules across track and renderer changes.
 use crate::jellyfin::{PlaybackEvent, PlaybackReporter, Segment};
-use std::time::{Duration, Instant};
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 /// Keep one instance per logical title, including while its renderer is reattached.
@@ -69,6 +73,54 @@ impl PendingReport {
     /// Deliver on a worker in emission order. The prepared media owns the reporting destination.
     pub fn deliver(self) -> anyhow::Result<()> {
         self.owner.report(self.event, self.seconds, self.paused)
+    }
+}
+
+enum Delivery {
+    Report(PendingReport),
+    Barrier(Box<dyn FnOnce() + Send>),
+}
+
+/// Deliver reports in emission order, including across consecutive titles.
+pub struct ReportQueue {
+    sender: mpsc::Sender<Delivery>,
+    worker: thread::JoinHandle<bool>,
+}
+
+impl ReportQueue {
+    pub fn new(on_failure: impl Fn() + Send + 'static) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut delivered = true;
+            for message in receiver {
+                match message {
+                    Delivery::Report(report) => {
+                        if report.deliver().is_err() {
+                            delivered = false;
+                            on_failure();
+                        }
+                    }
+                    Delivery::Barrier(done) => done(),
+                }
+            }
+            delivered
+        });
+        Self { sender, worker }
+    }
+
+    pub fn submit(&self, report: PendingReport) -> bool {
+        self.sender.send(Delivery::Report(report)).is_ok()
+    }
+
+    /// Run a completion callback on the delivery worker after all earlier reports.
+    pub fn after_pending(&self, done: impl FnOnce() + Send + 'static) -> bool {
+        self.sender.send(Delivery::Barrier(Box::new(done))).is_ok()
+    }
+
+    /// Wait for the worker to finish. Call from a host background thread.
+    pub fn finish(self) -> bool {
+        drop(self.sender);
+        self.worker.join().unwrap_or(false)
     }
 }
 
