@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.10 - 2026-11-29
+
+- Moved Best Match ranking, recent-search history, Discover edits and Undo, and previous and next downloaded episodes into `rustyfin-core`.
+- Moved Seerr, AniList and MDBList request and response logic into `rustyfin-core`. Desktop continues to use its existing settings and credential storage.
+
 ## 0.1.9 - 2026-11-29
 
 - Playback recovers when a saved subtitle track disappears after a Jellyfin library refresh. The player shows a warning and falls back to the default track or subtitles off.
