@@ -8,7 +8,7 @@
 AppId={{2DC6D607-A7B7-49D8-9E2F-89FE33D6CD47}
 AppName=RustyFin
 AppVersion={#BuildVersion}
-AppPublisher=Duplex4773
+AppPublisher=RustyFin
 AppPublisherURL=https://github.com/Duplex4773/RustyFin
 AppSupportURL=https://github.com/Duplex4773/RustyFin/issues
 DefaultDirName={userpf}\RustyFin
