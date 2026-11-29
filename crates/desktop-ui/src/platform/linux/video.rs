@@ -103,10 +103,15 @@ pub(super) struct GlVideo {
     renderer: String,
     color: u32,
     mpv: Option<RenderContext>,
+    frame_pending: bool,
 }
 
 impl GlVideo {
-    pub(super) fn new(handle: Pointer, library: &Library) -> Result<Self> {
+    pub(super) fn new(
+        handle: Pointer,
+        library: &Library,
+        wake: async_channel::Sender<()>,
+    ) -> Result<Self> {
         unsafe {
             let display =
                 eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, ptr::null_mut(), ptr::null());
@@ -124,6 +129,7 @@ impl GlVideo {
                 renderer: String::new(),
                 color: 0,
                 mpv: None,
+                frame_pending: false,
             };
             ensure!(eglBindAPI(EGL_OPENGL_API) != 0, "Could not select OpenGL.");
             let attributes = [
@@ -187,12 +193,15 @@ impl GlVideo {
             );
             glGenFramebuffers(1, &mut video.framebuffer);
             glGenRenderbuffers(1, &mut video.color);
-            video.mpv = Some(RenderContext::opengl(
+            video.mpv = Some(RenderContext::opengl_with_updates(
                 handle,
                 library,
                 GlInit {
                     get_proc_address: gl_proc,
                     context: ptr::null_mut(),
+                },
+                move || {
+                    let _ = wake.try_send(());
                 },
             )?);
             Ok(video)
@@ -226,7 +235,7 @@ impl GlVideo {
 
     pub(super) fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
         let resized = self.size != (width, height);
-        let changed = self.mpv.as_mut().unwrap().frame_changed();
+        let changed = std::mem::take(&mut self.frame_pending);
         if !resized && !changed {
             return Ok(None);
         }
@@ -269,6 +278,11 @@ impl GlVideo {
         }
         Ok(Some(frame))
     }
+
+    fn render_update(&mut self) -> bool {
+        self.frame_pending |= self.mpv.as_mut().unwrap().frame_changed();
+        self.frame_pending
+    }
 }
 
 impl Drop for GlVideo {
@@ -302,8 +316,12 @@ enum Renderer {
 }
 
 impl Video {
-    pub(super) fn new(handle: Pointer, library: &Library) -> Result<Self> {
-        match GlVideo::new(handle, library) {
+    pub(super) fn new(
+        handle: Pointer,
+        library: &Library,
+        wake: async_channel::Sender<()>,
+    ) -> Result<Self> {
+        match GlVideo::new(handle, library, wake) {
             Ok(video) => Ok(Self(Renderer::Gl(video))),
             Err(error) => {
                 eprintln!("RustyFin video uses software rendering: {error}");
@@ -329,6 +347,13 @@ impl Video {
         match &mut self.0 {
             Renderer::Gl(video) => video.frame(width, height),
             Renderer::Software(video) => video.frame(width, height),
+        }
+    }
+
+    pub(super) fn render_update(&mut self) -> bool {
+        match &mut self.0 {
+            Renderer::Gl(video) => video.render_update(),
+            Renderer::Software(_) => false,
         }
     }
 }

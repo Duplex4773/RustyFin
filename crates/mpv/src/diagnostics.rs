@@ -31,6 +31,12 @@ pub enum ShaderStatus {
     RtxUnavailable(&'static str),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShaderPass {
+    pub description: String,
+    pub nanoseconds: u64,
+}
+
 #[derive(serde::Deserialize)]
 pub(super) struct RenderPasses<'a> {
     #[serde(borrow)]
@@ -68,7 +74,11 @@ impl RenderPasses<'_> {
         })
     }
 
-    pub(super) fn shader_status(&self, shader: &Shader, names: &[String]) -> Option<ShaderStatus> {
+    pub(super) fn shader_stats(
+        &self,
+        shader: &Shader,
+        names: &[String],
+    ) -> Option<(ShaderStatus, Vec<ShaderPass>)> {
         for passes in [&self.fresh, &self.redraw] {
             // The 16-feature FSRCNNX shader shares many descriptions with the
             // 8-feature variant. Ignore the previous preset's cached frame.
@@ -80,21 +90,31 @@ impl RenderPasses<'_> {
             {
                 continue;
             }
-            let mut count = 0;
+            let mut stages = Vec::new();
             let mut nanoseconds = 0f64;
             let mut has_timings = true;
             for pass in passes {
                 if names.iter().any(|name| pass.contains_shader_stage(name)) {
-                    count += 1;
+                    stages.push(ShaderPass {
+                        description: pass
+                            .desc
+                            .strip_prefix("user shader: ")
+                            .unwrap_or(&pass.desc)
+                            .to_owned(),
+                        nanoseconds: pass.last,
+                    });
                     nanoseconds += pass.last as f64;
                     has_timings &= pass.last > 0;
                 }
             }
-            if count > 0 {
-                return Some(ShaderStatus::Running {
-                    passes: count,
-                    milliseconds: has_timings.then_some(nanoseconds / 1_000_000.),
-                });
+            if !stages.is_empty() {
+                return Some((
+                    ShaderStatus::Running {
+                        passes: stages.len(),
+                        milliseconds: has_timings.then_some(nanoseconds / 1_000_000.),
+                    },
+                    stages,
+                ));
             }
         }
         None

@@ -237,6 +237,26 @@ impl Client {
     }
 }
 
+impl Client {
+    pub(crate) fn downloaded_episodes(&self, key: &TitleKey) -> Result<Vec<Title>, BridgeError> {
+        let (_, profile) = self.download_owner(&key.origin)?;
+        action(
+            (|| {
+                let records = Download::list(&profile)?;
+                let playing = records
+                    .iter()
+                    .find(|d| d.item.id == key.id && d.ready(&profile))
+                    .ok_or_else(|| anyhow::anyhow!("Download unavailable"))?;
+                Ok(downloads::offline_group(&records, playing, &profile)
+                    .into_iter()
+                    .map(|d| Title::from(d.item))
+                    .collect())
+            })(),
+            "Could not load downloaded episodes.",
+        )
+    }
+}
+
 fn prepare_local(
     download: Download,
     profile: PathBuf,
@@ -248,17 +268,27 @@ fn prepare_local(
             if from_beginning {
                 request.resume = 0.0;
             }
-            let next = if item.kind == "Episode" {
-                downloads::offline_group(&Download::list(&profile)?, &download, &profile)
-                    .into_iter()
-                    .skip_while(|d| d.item.id != item.id)
-                    .nth(1)
-                    .map(|d| Title::from(d.item))
+            let (previous, next) = if item.kind == "Episode" {
+                let group =
+                    downloads::offline_group(&Download::list(&profile)?, &download, &profile);
+                let at = group.iter().position(|d| d.item.id == item.id);
+                let previous = at
+                    .and_then(|at| at.checked_sub(1))
+                    .and_then(|at| group.get(at));
+                let next = at.and_then(|at| group.get(at + 1));
+                (
+                    previous.map(|d| Title::from(d.item.clone())),
+                    next.map(|d| Title::from(d.item.clone())),
+                )
             } else {
-                None
+                (None, None)
             };
+            let chapters = item.chapters.clone().unwrap_or_default();
             Ok(Arc::new(Prepared {
                 request,
+                title: item.into(),
+                chapters,
+                previous,
                 segments: vec![],
                 next,
                 offline: Some(LocalMedia { download, profile }),

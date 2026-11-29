@@ -251,6 +251,49 @@ impl Library {
             .flex_col()
             .gap_2()
             .child(title("Performance", 15.).px_2().pt_1())
+            .when_some(shader.as_ref(), |d, (shader, status)| {
+                let (state, detail, color) =
+                    super::super::player_menu::shader_status_details(*status);
+                d.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(title(shader.label().to_owned(), 13.).flex_none())
+                        .child(label(state, 12., color).flex_none())
+                        .when(!matches!(status, ShaderStatus::Checking), |d| {
+                            d.child(label(detail, 12., MUTED).truncate().min_w_0())
+                        })
+                        .when(!p.shader_passes().is_empty(), |d| {
+                            let timings = p
+                                .shader_passes()
+                                .iter()
+                                .map(|pass| {
+                                    if pass.nanoseconds == 0 {
+                                        format!("{} · Timing unavailable", pass.description)
+                                    } else {
+                                        format!(
+                                            "{} · {:.3} ms",
+                                            pass.description,
+                                            pass.nanoseconds as f64 / 1_000_000.
+                                        )
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            d.child(
+                                label("Pass timings", 12., BODY)
+                                    .flex_none()
+                                    .id("shader-pass-timings")
+                                    .tooltip(move |w, cx| {
+                                        Tooltip::new(timings.clone()).max_w(px(420.)).build(w, cx)
+                                    }),
+                            )
+                        }),
+                )
+            })
             .child(media_row)
             .child(performance_row)
             .when_some(p.scaling_quality(), |d, preset| {
@@ -267,23 +310,6 @@ impl Library {
                         BODY,
                     )
                     .px_2(),
-                )
-            })
-            .when_some(shader, |d, (shader, status)| {
-                let (state, detail, color) =
-                    super::super::player_menu::shader_status_details(status);
-                d.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(title(shader.label().to_owned(), 13.).flex_none())
-                        .child(label(state, 12., color).flex_none())
-                        .when(!matches!(status, ShaderStatus::Checking), |d| {
-                            d.child(label(detail, 12., MUTED).truncate().min_w_0())
-                        }),
                 )
             })
     }

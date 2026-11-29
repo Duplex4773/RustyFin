@@ -106,6 +106,20 @@ def seek(phone, seconds):
     phone.shell("input", "tap", str(x), str(y))
 
 
+def panel_row(phone, label):
+    w, h = phone.screen().size
+    for attempt in range(8):
+        node = next((node for node in phone.ui() if label in node.get("text", "").splitlines()), None)
+        if node is not None:
+            phone.tap(node)
+            return
+        x = str(w * 85 // 100)
+        top, bottom = str(h * 24 // 100), str(h * 65 // 100)
+        start, end = (top, bottom) if attempt < 2 else (bottom, top)
+        phone.shell("input", "swipe", x, start, x, end, "250" if attempt < 2 else "350")
+    raise AssertionError(f"Settings row {label!r} was unavailable")
+
+
 def assert_decoded(phone, output):
     def sample():
         image = phone.screen()
@@ -208,8 +222,11 @@ def credits(phone, fixture, images, *, recreate=False, sleep=False):
     phone.click("Pause")
     phone.wait("Play")
     if sleep:
-        phone.click("Sleep at end")
-        phone.wait("Sleep at end on")
+        phone.click("Settings")
+        panel_row(phone, "Sleep Timer")
+        phone.click("End of title")
+        phone.wait("End of title")
+        phone.shell("input", "keyevent", "4")
     seek(phone, 103)
     if sleep:
         assert "Watch credits" not in labels(phone)

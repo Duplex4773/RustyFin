@@ -6,6 +6,12 @@ Android runs one libmpv instance at a time. A replacement Surface opens the same
 
 Downloads can be queued, paused, resumed, and played from the Downloads screen. Android schedules transfers and offline progress reconciliation while the app is in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.
 
+## Landscape playback controls
+
+Open **Settings** during playback for speed, framing, audio and subtitle sync, volume, the sleep timer, original-file details and playback metrics. The GPU renderer supports the bundled Sharpen and Soften shaders. The native MediaCodec route keeps its surface-based framing. Opening or dismissing the sheet preserves the current pause state. Tap the picture to hide or reveal the controls. When touch lock is on, tap the picture to reveal **Unlock controls**.
+
+**Episodes** opens the current season and playback queue. Play an episode immediately, or add it to **Up next**. An explicitly queued episode can advance with autoplay off. **End of title** takes precedence over both. When playing a download, the list uses ready downloads from the owning profile. Android media buttons control the same playback session.
+
 ## Build and install on Windows
 
 Install JDK 21, Android SDK Platform 36 with platform tools, and NDK r27c. Install the Rust targets with `rustup target add aarch64-linux-android x86_64-linux-android`. Set `JAVA_HOME` and, if needed, `ANDROID_HOME`. Set `ANDROID_NDK_HOME` to your NDK r27c directory for the commands below. From the Android worktree root:
@@ -44,6 +50,12 @@ Install the debug APK on a test device. From a checkout of the pinned shared rev
 
 ```powershell
 python -B android/verification/shared_playback.py --adb adb --serial emulator-5554 --media '<pinned-checkout>/crates/jellyfin-fixture/assets/episode.mkv' --images android/app/build/verification/shared-playback
+```
+
+With the same fixture running, the landscape probe exercises speed, sync, Back, MediaSession commands, the player lock and queued episode transitions:
+
+```powershell
+python -B android/verification/player_settings.py --adb adb --serial emulator-5554 --images android/app/build/verification/player-settings
 ```
 
 ## Native HDR10+ prototype

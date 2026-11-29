@@ -1488,7 +1488,16 @@ impl Library {
                 cx.drop_image(image, Some(window));
             }
         }
-        match Player::open(window, &request, item, &self.prefs) {
+        #[cfg(target_os = "linux")]
+        let (render_wake, render_updates) = async_channel::bounded(1);
+        match Player::open(
+            window,
+            &request,
+            item,
+            &self.prefs,
+            #[cfg(target_os = "linux")]
+            render_wake,
+        ) {
             Ok(player) => {
                 if !player.audio_only {
                     self.fullscreen_before_video
@@ -1503,6 +1512,24 @@ impl Library {
                 self.playback_error(&request, error, window, cx);
                 return Ok(());
             }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(player) = self.player.as_mut() {
+            // Service libmpv even when a paused or hidden window isn't painting frames.
+            player.render_wake_task = Some(cx.spawn_in(window, async move |view, cx| {
+                while render_updates.recv().await.is_ok() {
+                    if view
+                        .update(cx, |this, cx| {
+                            if this.player.as_mut().is_some_and(Player::render_update) {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
         }
         self.focus.focus(window, cx);
         self.load_next_episode(window, cx);

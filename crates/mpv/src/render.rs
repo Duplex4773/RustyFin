@@ -11,6 +11,7 @@ const API_TYPE: c_int = 1;
 const OPENGL_INIT_PARAMS: c_int = 2;
 const OPENGL_FBO: c_int = 3;
 const FLIP_Y: c_int = 4;
+const ADVANCED_CONTROL: c_int = 10;
 const BLOCK_FOR_TARGET_TIME: c_int = 12;
 const SW_SIZE: c_int = 17;
 const SW_FORMAT: c_int = 18;
@@ -61,6 +62,14 @@ pub struct Framebuffer {
     pub internal_format: c_int,
 }
 
+struct UpdateHandler(Box<dyn Fn() + Send + Sync>);
+type SetUpdateHandler = unsafe extern "C" fn(Pointer, unsafe extern "C" fn(Pointer), Pointer);
+
+unsafe extern "C" fn notify_update(data: Pointer) {
+    let handler = unsafe { &*data.cast::<UpdateHandler>() };
+    (handler.0)();
+}
+
 /// Owns one libmpv render context. The host supplies the GL thread and video
 /// target and keeps the underlying libmpv client alive until this is dropped.
 pub struct RenderContext {
@@ -68,6 +77,8 @@ pub struct RenderContext {
     free: unsafe extern "C" fn(Pointer),
     update: unsafe extern "C" fn(Pointer) -> u64,
     render: unsafe extern "C" fn(Pointer, *mut Param) -> c_int,
+    // The callback's data remains live until libmpv finishes freeing the context.
+    update_handler: Option<Box<UpdateHandler>>,
 }
 
 impl RenderContext {
@@ -88,18 +99,70 @@ impl RenderContext {
     /// The initialized client and library must outlive the returned context.
     /// The caller must make the same GL context current for creation, rendering and destruction.
     /// The GL callback and its data must remain valid for the lifetime of the context.
-    pub unsafe fn opengl(handle: Pointer, library: &Library, mut init: GlInit) -> Result<Self> {
+    pub unsafe fn opengl(handle: Pointer, library: &Library, init: GlInit) -> Result<Self> {
+        unsafe { Self::create_opengl(handle, library, init, None) }
+    }
+
+    /// Create an OpenGL context that can service render-thread requests such as `vo-passes`.
+    ///
+    /// # Safety
+    /// In addition to `opengl`'s requirements, the handler must only signal the host thread.
+    /// It must never panic, block or call mpv. The host must service `frame_changed` promptly
+    /// on every signal, including when paused or hidden. It must not wait on synchronous mpv
+    /// commands while the context is active.
+    pub unsafe fn opengl_with_updates(
+        handle: Pointer,
+        library: &Library,
+        init: GlInit,
+        handler: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
         unsafe {
-            Self::create(
+            Self::create_opengl(
+                handle,
+                library,
+                init,
+                Some(UpdateHandler(Box::new(handler))),
+            )
+        }
+    }
+
+    unsafe fn create_opengl(
+        handle: Pointer,
+        library: &Library,
+        mut init: GlInit,
+        handler: Option<UpdateHandler>,
+    ) -> Result<Self> {
+        let mut advanced = c_int::from(handler.is_some());
+        unsafe {
+            let register = if advanced != 0 {
+                Some(
+                    *library
+                        .get::<SetUpdateHandler>(b"mpv_render_context_set_update_callback\0")?,
+                )
+            } else {
+                None
+            };
+            let mut context = Self::create(
                 handle,
                 library,
                 &mut [
                     Param::text(API_TYPE, c"opengl"),
                     Param::input(OPENGL_INIT_PARAMS, &mut init),
+                    Param::input(ADVANCED_CONTROL, &mut advanced),
                     Param::end(),
                 ],
                 "Could not initialize libmpv's OpenGL renderer.",
-            )
+            )?;
+            if let (Some(register), Some(handler)) = (register, handler) {
+                let mut handler = Box::new(handler);
+                register(
+                    context.context.as_ptr(),
+                    notify_update,
+                    ptr::from_mut(handler.as_mut()).cast(),
+                );
+                context.update_handler = Some(handler);
+            }
+            Ok(context)
         }
     }
 
@@ -128,6 +191,7 @@ impl RenderContext {
                 free,
                 update,
                 render,
+                update_handler: None,
             })
         }
     }
