@@ -1,0 +1,652 @@
+package org.rustyfin.app
+
+import android.app.Application
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.view.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.rustyfin.bridge.BridgeException
+import org.rustyfin.bridge.Client
+import org.rustyfin.bridge.Details
+import org.rustyfin.bridge.DownloadKey
+import org.rustyfin.bridge.DownloadTransfer
+import org.rustyfin.bridge.EmbeddedSubtitle
+import org.rustyfin.bridge.BrowseLibrary
+import org.rustyfin.bridge.Player
+import org.rustyfin.bridge.PlayerStatus
+import org.rustyfin.bridge.Prepared
+import org.rustyfin.bridge.Profile
+import org.rustyfin.bridge.SavedDownload
+import org.rustyfin.bridge.Selection
+import org.rustyfin.bridge.Title
+import java.util.concurrent.Executors
+
+internal object NativeSurface {
+    init {
+        System.loadLibrary("rustyfin_android")
+    }
+
+    external fun configure(context: Context): Boolean
+    external fun retain(surface: Surface): Long
+    external fun release(token: Long)
+}
+
+internal data class Output(val token: Long, val width: Int, val height: Int)
+internal data class GridAnchor(val index: Int, val offset: Int)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class PhoneModel(private val app: Application) : AndroidViewModel(app) {
+    private val io = Dispatchers.IO.limitedParallelism(1)
+    private val playerIo = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private lateinit var client: Client
+    @Volatile private var player: Player? = null
+    private var output: Output? = null
+    private var subtitleOutput: Output? = null
+    private var active = false
+    private var hasAudioFocus = false
+    private val audio = app.getSystemService(AudioManager::class.java)
+    private val audioFocus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
+        .setWillPauseWhenDucked(true)
+        .setOnAudioFocusChangeListener { change ->
+            hasAudioFocus = change == AudioManager.AUDIOFOCUS_GAIN
+            updatePlaybackFocus()
+        }.build()
+    private var polling: Job? = null
+    private var pairing: Job? = null
+    private val detailParents = ArrayDeque<Details>()
+    private var libraryGeneration = 0
+    private var openedFrom: GridAnchor? = null
+    private var playingOffline = false
+    private var downloadsWorker: Job? = null
+    private var maintenanceWorker: Job? = null
+    private var transfer: DownloadTransfer? = null
+    private var transferKey: DownloadKey? = null
+
+    var ready by mutableStateOf(false)
+        private set
+    var profile by mutableStateOf<Profile?>(null)
+        private set
+    var profiles by mutableStateOf<List<Profile>>(emptyList())
+        private set
+    var libraryProfile by mutableStateOf<Profile?>(null)
+        private set
+    var addingAccount by mutableStateOf(false)
+        private set
+    var downloadsVisible by mutableStateOf(false)
+        private set
+    var savedDownloads by mutableStateOf<List<SavedDownload>>(emptyList())
+        private set
+    var code by mutableStateOf<String?>(null)
+        private set
+    var library by mutableStateOf(BrowseLibrary.MOVIES)
+        private set
+    var titles by mutableStateOf<List<Title>>(emptyList())
+        private set
+    var total by mutableStateOf(0)
+        private set
+    var details by mutableStateOf<Details?>(null)
+        private set
+    var selection by mutableStateOf(Selection(null, null, null))
+        private set
+    var playingTitle by mutableStateOf<Title?>(null)
+        private set
+    var status by mutableStateOf<PlayerStatus?>(null)
+        private set
+    var nativePlayback by mutableStateOf(false)
+        private set
+    var embeddedSubtitles by mutableStateOf<List<EmbeddedSubtitle>>(emptyList())
+        private set
+    var subtitleLabel by mutableStateOf("Initial track")
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var loadingLibrary by mutableStateOf(false)
+        private set
+    var restoreGrid by mutableStateOf<GridAnchor?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    init {
+        viewModelScope.launch {
+            try {
+                profile = withContext(io) {
+                    val vault = Credentials(app)
+                    val model = Build.MODEL.filter { it.code in 32..126 && it != '"' && it != '\\' }
+                    client = Client(
+                        "Android ${model.trim()}".trim(), vault.installationId(), BuildConfig.VERSION_NAME,
+                        app.noBackupFilesDir.resolve("jellyfin").path, app.cacheDir.path, vault
+                    )
+                    client.restore()
+                }
+                if (profile != null) refreshProfiles()
+            } catch (e: Exception) {
+                showError(e)
+            } finally {
+                ready = true
+            }
+            if (profile != null) {
+                loadLibrary()
+                scheduleDownloads()
+            }
+        }
+    }
+
+    fun signIn(server: String, user: String, password: String) {
+        cancelPairing()
+        request {
+            signedIn(withContext(io) { client.signIn(server, user, password) })
+        }
+    }
+
+    fun quickConnect(server: String) {
+        cancelPairing()
+        request {
+            code = withContext(io) { client.beginPairing(server) }
+            pairing = viewModelScope.launch {
+                try {
+                    repeat(60) {
+                        delay(2000)
+                        val restored = withContext(io) { client.claimPairing() }
+                        if (restored != null) {
+                            code = null
+                            signedIn(restored)
+                            return@launch
+                        }
+                    }
+                    error = "The Quick Connect code expired. Request a new one."
+                } catch (e: Exception) {
+                    showError(e)
+                } finally {
+                    code = null
+                }
+            }
+        }
+    }
+
+    fun cancelPairing() {
+        pairing?.cancel()
+        pairing = null
+        code = null
+    }
+
+    fun addAccount(value: Boolean) {
+        cancelPairing()
+        addingAccount = value
+    }
+
+    private suspend fun refreshProfiles() {
+        profiles = withContext(io) { client.profiles() }
+        libraryProfile = profiles.firstOrNull { it.key == libraryProfile?.key } ?: profile
+    }
+
+    private suspend fun signedIn(connected: Profile) {
+        if (profile == null || profile?.key == connected.key) profile = connected
+        refreshProfiles()
+        addingAccount = false
+        browse(connected)
+        scheduleDownloads()
+    }
+
+    fun browse(owner: Profile) {
+        libraryProfile = owner
+        savedDownloads = emptyList()
+        openedFrom = null
+        restoreGrid = null
+        titles = emptyList()
+        total = 0
+        if (downloadsVisible) refreshDownloads() else loadLibrary()
+    }
+
+    fun signOut() {
+        cancelPairing()
+        request {
+            transfer?.pauseTransfer()
+            withContext(io) { client.signOut() }
+            libraryGeneration++
+            profile = null
+            profiles = emptyList()
+            libraryProfile = null
+            downloadsVisible = false
+            details = null
+            titles = emptyList()
+            total = 0
+            detailParents.clear()
+        }
+    }
+
+    fun selectLibrary(value: BrowseLibrary) {
+        if (library != value || downloadsVisible) {
+            downloadsVisible = false
+            library = value
+            openedFrom = null
+            restoreGrid = null
+            titles = emptyList()
+            total = 0
+            loadLibrary()
+        }
+    }
+
+    fun loadLibrary(more: Boolean = false) {
+        if (profile == null || more && (loadingLibrary || titles.size >= total)) return
+        val generation = ++libraryGeneration
+        val chosen = library
+        val origin = libraryProfile?.key
+        val offset = if (more) titles.size else 0
+        loadingLibrary = true
+        error = null
+        viewModelScope.launch {
+            try {
+                val page = withContext(io) { client.catalog(chosen, offset.toUInt(), origin) }
+                if (generation == libraryGeneration) {
+                    titles = if (more) (titles + page.titles).distinctBy { it.key } else page.titles
+                    total = page.total.toInt()
+                }
+            } catch (e: Exception) {
+                if (generation == libraryGeneration) showError(e)
+            } finally {
+                if (generation == libraryGeneration) loadingLibrary = false
+            }
+        }
+    }
+
+    suspend fun poster(title: Title): Bitmap? = withContext(Dispatchers.IO) {
+        if (!title.hasArtwork) return@withContext null
+        client.artwork(title.key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    }
+
+    fun open(title: Title) = request {
+        val next = withContext(io) { client.details(title.key) }
+        details?.let(detailParents::addLast)
+        showDetails(next)
+    }
+
+    fun openFromGrid(title: Title, anchor: GridAnchor) {
+        openedFrom = anchor
+        open(title)
+    }
+
+    fun gridRestored() { restoreGrid = null }
+
+    private fun showDetails(next: Details) {
+        details = next
+        selection = next.selection
+    }
+
+    fun closeDetails() {
+        val previous = detailParents.removeLastOrNull()
+        if (previous == null) details = null else showDetails(previous)
+    }
+
+    fun choose(value: Selection) {
+        selection = value
+    }
+
+    fun play(fromBeginning: Boolean, native: Boolean = false) {
+        val title = details?.title ?: return
+        val choice = selection
+        request {
+            val prepared = withContext(io) { client.prepare(title.key, fromBeginning, choice) }
+            startPlayer(prepared, title, native, offline = false, chosenSubtitle = choice.subtitle)
+            pollPlayback()
+        }
+    }
+
+    fun playDownload(download: SavedDownload) = request {
+        val prepared = withContext(io) { client.prepareDownload(download.key) }
+        startPlayer(prepared, download.title, native = false, offline = true)
+        pollPlayback()
+    }
+
+    private suspend fun startPlayer(
+        prepared: Prepared, title: Title, native: Boolean, offline: Boolean, chosenSubtitle: Int? = null,
+    ) {
+        val current = try {
+            withContext(playerIo) {
+                if (!NativeSurface.configure(app)) {
+                    throw BridgeException.Failed("Android could not initialize the native media libraries.")
+                }
+                prepared.player(native)
+            }
+        } finally {
+            prepared.close()
+        }
+        player = current
+        status = null
+        nativePlayback = native
+        playingOffline = offline
+        playingTitle = title
+        embeddedSubtitles = if (native) withContext(playerIo) { current.embeddedSubtitles() } else emptyList()
+        subtitleLabel = if (chosenSubtitle == -1) "Off"
+            else embeddedSubtitles.firstOrNull { it.index == chosenSubtitle }?.name ?: "Initial track"
+        if (!hasAudioFocus) requestPlaybackFocus()
+        withContext(playerIo) { current.foreground(active && hasAudioFocus) }
+        attachOutputs()
+    }
+
+    private fun pollPlayback() {
+        polling = viewModelScope.launch {
+            while (isActive) {
+                val current = player ?: break
+                try {
+                    val frame = withContext(playerIo) { current.poll() }
+                    if (player !== current) break
+                    status = frame
+                    if (frame.ended) {
+                        val next = frame.next
+                        if (next == null) {
+                            stop()
+                            break
+                        }
+                        // Drain this session's reports before preparing or attaching its successor.
+                        val offline = playingOffline
+                        val native = nativePlayback
+                        withContext(playerIo) { current.stop() }
+                        if (player !== current) break
+                        try {
+                            val prepared = withContext(io) {
+                                if (offline) client.prepareNextDownload(next.key) else client.prepareNext(next.key)
+                            }
+                            if (player !== current) {
+                                prepared.close()
+                                break
+                            }
+                            startPlayer(prepared, next, native, offline)
+                        } finally {
+                            if (player !== current && player != null) current.close()
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    stop(e.messageForUser())
+                    break
+                }
+                delay(200)
+            }
+        }
+    }
+
+    fun resized(value: Output, subtitle: Boolean) {
+        if (subtitle) subtitleOutput = value else output = value
+        attachOutputs()
+    }
+
+    private fun attachOutputs() {
+        val video = output ?: return
+        val overlay = if (nativePlayback) subtitleOutput ?: return else null
+        if (overlay != null && (overlay.width != video.width || overlay.height != video.height)) return
+        playerCommand {
+            attachSurface(video.token.toULong(), overlay?.token?.toULong(), video.width.toUInt(), video.height.toUInt())
+        }
+    }
+
+    fun surfaceDestroyed(token: Long) {
+        if (output?.token == token) output = null
+        if (subtitleOutput?.token == token) subtitleOutput = null
+        // The Rust session retains its own global reference until mpv has released the renderer.
+        viewModelScope.launch {
+            try {
+                withContext(playerIo) { player?.detachSurface(token.toULong()) }
+            } catch (e: Exception) {
+                showError(e)
+            } finally {
+                NativeSurface.release(token)
+            }
+        }
+    }
+
+    fun foreground(value: Boolean) {
+        active = value
+        if (value) {
+            if (player != null) requestPlaybackFocus()
+            scheduleDownloads()
+        } else {
+            abandonPlaybackFocus()
+            transfer?.pauseTransfer()
+        }
+        updatePlaybackFocus()
+    }
+
+    private fun requestPlaybackFocus() {
+        if (active && !hasAudioFocus) {
+            hasAudioFocus = audio.requestAudioFocus(audioFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun abandonPlaybackFocus() {
+        audio.abandonAudioFocusRequest(audioFocus)
+        hasAudioFocus = false
+    }
+
+    private fun updatePlaybackFocus() {
+        val allowed = active && hasAudioFocus
+        playerCommand { foreground(allowed) }
+    }
+
+    fun pause() = playerCommand { togglePause() }
+    fun seek(seconds: Double) = playerCommand { seek(seconds) }
+    fun controls(visible: Boolean) = playerCommand { showControls(visible) }
+    fun sleepAtEnd() = playerCommand { setSleepAtEnd(status?.sleepAtEnd != true) }
+    fun watchCredits() = playerCommand { watchCredits() }
+    fun playNext() = playerCommand { playNext() }
+
+    fun chooseEmbeddedSubtitle(track: EmbeddedSubtitle?) {
+        val current = player ?: return
+        viewModelScope.launch {
+            try {
+                withContext(playerIo) { current.changeEmbeddedSubtitle(track?.index) }
+                if (player === current) subtitleLabel = track?.name ?: "Off"
+            } catch (e: Exception) {
+                showError(e)
+            }
+        }
+    }
+
+    fun stop(message: String? = null) {
+        val finished = player ?: return
+        player = null
+        polling?.cancel()
+        abandonPlaybackFocus()
+        playingTitle = null
+        status = null
+        details = null
+        detailParents.clear()
+        restoreGrid = openedFrom
+        busy = true
+        viewModelScope.launch {
+            try {
+                disposePlayer(finished)
+                if (downloadsVisible) refreshDownloads()
+            } catch (e: Exception) {
+                showError(e)
+            } finally {
+                busy = false
+                if (message != null) error = message
+            }
+        }
+    }
+
+    private suspend fun disposePlayer(current: Player) = withContext(playerIo + NonCancellable) {
+        try {
+            current.stop()
+        } finally {
+            current.close()
+        }
+    }
+
+    fun dismissError() { error = null }
+
+    fun openDownloads() {
+        downloadsVisible = true
+        refreshDownloads()
+    }
+
+    fun queueDownload() {
+        val title = details?.title ?: return
+        val choice = selection
+        request {
+            withContext(io) { client.queueDownload(title.key, choice) }
+            details = null
+            detailParents.clear()
+            openDownloads()
+            scheduleDownloads()
+        }
+    }
+
+    fun setSeriesSync(limit: Int) {
+        val title = details?.title ?: return
+        request {
+            withContext(io) { client.setSeriesSync(title.key, limit.toUInt()) }
+            maintainDownloads(syncNow = false)
+        }
+    }
+
+    fun pauseDownload(download: SavedDownload) = request {
+        if (!download.paused && transferKey == download.key) transfer?.pauseTransfer()
+        withContext(io) { client.setDownloadPaused(download.key, !download.paused) }
+        refreshDownloads()
+        scheduleDownloads()
+    }
+
+    fun syncDownloads() = request { maintainDownloads(syncNow = true) }
+
+    private suspend fun maintainDownloads(syncNow: Boolean) {
+        val accounts = if (syncNow) listOfNotNull(libraryProfile) else profiles
+        withContext(io) {
+            for (account in accounts) {
+                try {
+                    client.maintainDownloads(account.key, syncNow)
+                } catch (e: BridgeException) {
+                    if (syncNow) throw e
+                }
+            }
+        }
+        if (downloadsVisible) refreshDownloads()
+    }
+
+    private fun refreshDownloads() {
+        val origin = libraryProfile?.key ?: return
+        viewModelScope.launch {
+            try {
+                val records = withContext(io) { client.savedDownloads(origin) }
+                if (libraryProfile?.key == origin && downloadsVisible) savedDownloads = records
+            } catch (e: Exception) {
+                showError(e)
+            }
+        }
+    }
+
+    private fun scheduleDownloads() {
+        if (!active || profile == null) return
+        if (downloadsWorker?.isActive != true) downloadsWorker = viewModelScope.launch {
+            while (isActive && active && profile != null) {
+                for (account in profiles) {
+                    if (!active || profile == null) break
+                    try {
+                        val next = withContext(io) { client.nextDownload(account.key) } ?: continue
+                        try {
+                            if (!active || profile == null) break
+                            transfer = next
+                            transferKey = withContext(io) { next.key() }
+                            withContext(Dispatchers.IO) { next.run() }
+                        } finally {
+                            transfer = null
+                            transferKey = null
+                            next.close()
+                            if (downloadsVisible) refreshDownloads()
+                        }
+                    } catch (_: BridgeException) {
+                        // The saved queue remains available for retry after connectivity returns.
+                    }
+                }
+                delay(2000)
+            }
+        }
+        if (maintenanceWorker?.isActive != true) maintenanceWorker = viewModelScope.launch {
+            while (isActive && active && profile != null) {
+                maintainDownloads(syncNow = false)
+                delay(5000)
+            }
+        }
+    }
+
+    private fun playerCommand(block: Player.() -> Unit) {
+        val current = player ?: return
+        viewModelScope.launch {
+            try {
+                withContext(playerIo) { if (player === current) current.block() }
+            } catch (e: Exception) {
+                showError(e)
+            }
+        }
+    }
+
+    private fun request(block: suspend () -> Unit) {
+        if (busy || !::client.isInitialized) return
+        busy = true
+        error = null
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: Exception) {
+                showError(e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private fun showError(e: Exception) {
+        if (e is CancellationException) throw e
+        error = e.messageForUser()
+    }
+
+    private fun Exception.messageForUser(): String =
+        if (this is BridgeException) message ?: "RustyFin could not complete the action."
+        else "RustyFin could not complete the action. Try again."
+
+    override fun onCleared() {
+        abandonPlaybackFocus()
+        transfer?.pauseTransfer()
+        val remaining = player
+        player = null
+        CoroutineScope(SupervisorJob() + playerIo).launch {
+            if (remaining != null) {
+                try {
+                    remaining.stop()
+                } catch (_: BridgeException) {
+                    // The activity is gone. The terminal report still ran through the same session.
+                } finally {
+                    remaining.close()
+                }
+            }
+            playerIo.close()
+        }
+        output?.let { NativeSurface.release(it.token) }
+        subtitleOutput?.let { NativeSurface.release(it.token) }
+        super.onCleared()
+    }
+}
