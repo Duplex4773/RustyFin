@@ -35,4 +35,6 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 
 Windows uses reqwest with Schannel. Android and Linux use rustls with bundled WebPKI roots. Private CAs installed only in an Android or Linux system trust store are outside that bundled trust set.
 
-The shared preference schema retains Windows-specific fields for compatibility with version 1 settings exports. Windows owns Credential Manager, directory discovery, GPUI, display checks, WASAPI, Media Foundation and mpv integration. Android owns its Kotlin bindings and Surface. Linux owns its window, audio and display integration. The core has no player-library or UI dependency.
+The Main / Windows chat maintains the [shared GPUI desktop UI](../desktop-ui/README.md), including its screens, interactions and assets. Linux uses that UI unchanged and maintains its platform adapters. Both desktop hosts use the shared [libmpv client](../mpv/README.md) with their own native video surfaces.
+
+Windows supplies Credential Manager, platform directory discovery, display checks, WASAPI and Media Foundation. Linux supplies its native windowing, audio and display integration. Android supplies its Kotlin bindings and manages its playback Surface. The core has no player-library or UI dependency. Its shared preference schema retains Windows-specific fields for compatibility with version 1 settings exports.
