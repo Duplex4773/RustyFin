@@ -23,6 +23,9 @@ fn line(
         text.to_owned().into()
     };
     let mut run = w.text_style().to_run(text.len());
+    if max_width.is_none() {
+        run.font.features = tabular_font().features;
+    }
     run.font.weight = weight;
     run.color = rgb(color).into();
     let size = px(size);
@@ -31,8 +34,8 @@ fn line(
         .shape_line(text.clone(), size, std::slice::from_ref(&run), None);
     if let Some(width) = max_width.filter(|&width| shaped.width > width) {
         let mut wrapper = cx.text_system().line_wrapper(run.font.clone(), size);
-        let mut runs = vec![run];
-        let truncated = wrapper.truncate_line(text, width, "…", &mut runs);
+        let runs = [run];
+        let (truncated, runs) = wrapper.truncate_line(text, width, "…", &runs, TruncateFrom::End);
         return w.text_system().shape_line(truncated, size, &runs, None);
     }
     shaped
@@ -43,6 +46,8 @@ struct PosterTextKey {
     title: String,
     subtitle: String,
     formats: Option<Formats>,
+    watched: bool,
+    ratings: PosterRatings,
     width: Pixels,
     font: Font,
     scale: f32,
@@ -53,6 +58,7 @@ struct PosterText {
     title: ShapedLine,
     subtitle: ShapedLine,
     labels: Vec<ShapedLine>,
+    scores: [Option<ShapedLine>; 2],
 }
 
 impl PosterText {
@@ -82,7 +88,32 @@ impl PosterText {
                 )
             })
             .collect();
+        let scores = [
+            key.ratings.community.map(|v| {
+                line(
+                    &format!("★ {v:.1}"),
+                    11.,
+                    FontWeight::SEMIBOLD,
+                    0xffd35a,
+                    None,
+                    w,
+                    cx,
+                )
+            }),
+            key.ratings.critic.map(|v| {
+                line(
+                    &format!("{v:.0}%"),
+                    11.,
+                    FontWeight::SEMIBOLD,
+                    TEXT,
+                    None,
+                    w,
+                    cx,
+                )
+            }),
+        ];
         Self {
+            scores,
             key,
             title,
             subtitle,
@@ -90,22 +121,68 @@ impl PosterText {
         }
     }
 
-    fn paint(&self, picture: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
+    // Static scores take the same two slots as the interactive badges on hover.
+    fn paint_scores(&self, picture: Bounds<Pixels>, bottom: f32, w: &mut Window, cx: &mut App) {
+        let mut y = picture.bottom() - px(bottom + 20.);
+        for (i, score) in self.scores.iter().enumerate() {
+            let Some(score) = score else {
+                continue;
+            };
+            let icon_space = if i == 1 { px(16.) } else { px(0.) };
+            let width = score.width + icon_space + px(10.);
+            let x = picture.right() - px(5.) - width;
+            w.paint_quad(
+                fill(
+                    Bounds::new(point(x, y), size(width, px(20.))),
+                    rgba(0x080a0de6),
+                )
+                .corner_radii(px(4.)),
+            );
+            if i == 1 {
+                let _ = w.paint_svg(
+                    Bounds::new(point(x + px(5.), y + px(4.)), size(px(12.), px(12.))),
+                    "icons/tomato.svg".into(),
+                    None,
+                    TransformationMatrix::unit(),
+                    rgb(0xff6a57).into(),
+                    cx,
+                );
+            }
+            let _ = score.paint(
+                point(x + px(5.) + icon_space, y),
+                px(20.),
+                TextAlign::Left,
+                None,
+                w,
+                cx,
+            );
+            y -= px(22.);
+        }
+    }
+
+    fn paint(&self, picture: Bounds<Pixels>, slot: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
         if !self.labels.is_empty() && picture.intersects(&w.content_mask().bounds) {
             w.with_content_mask(Some(ContentMask { bounds: picture }), |w| {
                 paint_format_strip(&self.labels, picture, w, cx);
             });
         }
         let caption = Bounds::new(
-            point(picture.left(), picture.bottom() + px(4.)),
-            size(picture.size.width, px(27.)),
+            point(slot.left(), slot.bottom() + px(4.)),
+            size(slot.size.width, px(27.)),
         );
         if caption.intersects(&w.content_mask().bounds) {
             w.with_content_mask(Some(ContentMask { bounds: caption }), |w| {
-                let _ = self.title.paint(caption.origin, px(15.), w, cx);
-                let _ =
-                    self.subtitle
-                        .paint(caption.origin + point(px(0.), px(15.)), px(12.), w, cx);
+                let _ = self
+                    .title
+                    .paint(caption.origin, px(15.), TextAlign::Left, None, w, cx);
+                let _ = self.subtitle.paint(
+                    caption.origin + point(px(0.), px(15.)),
+                    px(12.),
+                    TextAlign::Left,
+                    None,
+                    w,
+                    cx,
+                );
             });
         }
     }
@@ -137,7 +214,14 @@ fn paint_format_strip(
             ));
             x += px(1.);
         }
-        let _ = label.paint(point(x + pad, origin.y + px(3.)), px(13.), w, cx);
+        let _ = label.paint(
+            point(x + pad, origin.y + px(3.)),
+            px(13.),
+            TextAlign::Left,
+            None,
+            w,
+            cx,
+        );
         x += label.width + pad * 2.;
     }
 }
@@ -167,8 +251,7 @@ impl Library {
         width: f32,
         poster: ArtKind,
         selected: bool,
-        id: &ElementId,
-        cx: &mut Context<Self>,
+        on_play: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Div {
         let height = image_height(item, width);
         let art = self.artwork.get(item.art(poster));
@@ -180,60 +263,18 @@ impl Library {
                 .map(|y| y.to_string())
                 .unwrap_or_default()
         };
-        let formats = self.formats.for_item(item);
-        let mixed = formats.as_ref().is_some_and(|f| f.mixed());
+        let formats = self.formats.for_item(item).filter(|f| !f.mixed());
         let watched = item.user_data.as_ref().and_then(|u| u.played) == Some(true);
         let progress = item
             .run_time_ticks
             .filter(|&n| n > 0)
             .map_or(0., |n| (item.position() as f32 / n as f32).clamp(0., 1.));
         let missing = art.is_none();
-        let paint = canvas(
-            |_, _, _| (),
-            move |bounds, _, w, cx| {
-                let picture = Bounds::new(bounds.origin, size(bounds.size.width, height));
-                if picture.intersects(&w.content_mask().bounds) {
-                    w.with_content_mask(Some(ContentMask { bounds: picture }), |w| {
-                        if let Some(image) = art {
-                            let fit = ObjectFit::Cover.get_bounds(picture, image.size(0));
-                            let _ = w.paint_image(fit, px(8.).into(), image, 0, false);
-                        } else {
-                            w.paint_quad(fill(picture, rgb(SURFACE)).corner_radii(px(8.)));
-                        }
-                        w.paint_quad(fill(picture, poster_scrim()).corner_radii(px(8.)));
-                        if progress > 0. {
-                            paint_progress(picture, progress, w);
-                        }
-                    });
-                }
-                let key = PosterTextKey {
-                    title: name,
-                    subtitle,
-                    formats: formats.filter(|_| !mixed),
-                    width: picture.size.width,
-                    font: w.text_style().font(),
-                    scale: w.scale_factor(),
-                };
-                // GPUI retains this state only while the card participates in a frame.
-                w.with_global_id("catalog-text".into(), |id, w| {
-                    w.with_element_state(id, |previous: Option<PosterText>, w| {
-                        let text = previous
-                            .filter(|p| p.key == key)
-                            .unwrap_or_else(|| PosterText::new(key, w, cx));
-                        text.paint(picture, w, cx);
-                        ((), text)
-                    })
-                });
-            },
-        )
-        .absolute()
-        .inset_0()
-        .size_full();
-        let mut overlay = poster_edge(
-            div().absolute().top_0().left_0().w_full().h(height),
-            selected,
-            px(8.),
-        );
+        let ratings = PosterRatings::from(item);
+        let score_bottom = if progress > 0. { 11. } else { 5. };
+        let playable = item.playable();
+        let resume = item.position() > 0;
+        let mut overlay = div().absolute().top_0().left_0();
         if missing {
             overlay = overlay
                 .flex()
@@ -257,27 +298,136 @@ impl Library {
                     .child(icon("\u{e73e}", 11.)),
             );
         }
-        if let Some(scores) = poster_scores(item, if progress > 0. { 11. } else { 5. }) {
-            overlay = overlay.child(scores);
-        }
-        let mut face = div()
+        div()
             .relative()
             .w_full()
             .h(height + px(31.))
-            .child(paint)
-            .child(overlay);
-        if mixed {
-            face = face.child(
-                div()
+            .child(MotionFace {
+                active: selected,
+                pointer: true,
+                focus: None,
+                duration: (0.205, 0.175),
+                draw: Box::new(move |t| {
+                    let mut overlay = if t > 0. {
+                        overlay.children(poster_scores(ratings, score_bottom))
+                    } else {
+                        overlay
+                    };
+                    if t > 0. && playable {
+                        overlay = overlay.child(
+                            quick_play_button(&name, resume, on_play)
+                                .absolute()
+                                .left(px(6.))
+                                .bottom(px(score_bottom))
+                                .opacity(t),
+                        );
+                    }
+                    let paint = canvas(
+                        |_, _, _| (),
+                        move |bounds, _, w, cx| {
+                            let slot = Bounds::new(bounds.origin, size(bounds.size.width, height));
+                            let picture = raised_bounds(slot, t);
+                            if picture.intersects(&w.content_mask().bounds) {
+                                w.with_content_mask(Some(ContentMask { bounds: picture }), |w| {
+                                    if let Some(image) = art {
+                                        let fit =
+                                            ObjectFit::Cover.get_bounds(picture, image.size(0));
+                                        let _ = w.paint_image(
+                                            picture,
+                                            fit,
+                                            px(8.).into(),
+                                            image,
+                                            0,
+                                            false,
+                                        );
+                                    } else {
+                                        w.paint_quad(
+                                            fill(picture, rgb(SURFACE)).corner_radii(px(8.)),
+                                        );
+                                    }
+                                    w.paint_quad(
+                                        fill(picture, poster_scrim()).corner_radii(px(8.)),
+                                    );
+                                    if progress > 0. {
+                                        paint_progress(picture, progress, w);
+                                    }
+                                });
+                            }
+                            let key = PosterTextKey {
+                                title: name,
+                                subtitle,
+                                formats,
+                                watched,
+                                ratings,
+                                width: slot.size.width,
+                                font: w.text_style().font(),
+                                scale: w.scale_factor(),
+                            };
+                            // GPUI retains this state only while the card participates in a frame.
+                            w.with_global_id("catalog-text".into(), |id, w| {
+                                w.with_element_state(id, |previous: Option<PosterText>, w| {
+                                    let text = previous
+                                        .filter(|p| p.key == key)
+                                        .unwrap_or_else(|| PosterText::new(key, w, cx));
+                                    if picture.intersects(&w.content_mask().bounds) {
+                                        let edge = if selected {
+                                            rgb(FOCUS)
+                                        } else {
+                                            Rgba {
+                                                a: 0.10 + 0.15 * t,
+                                                ..rgb(0xffffff)
+                                            }
+                                        };
+                                        w.paint_quad(quad(
+                                            picture,
+                                            px(8.),
+                                            rgba(0),
+                                            px(if selected { 2. } else { 1. }),
+                                            edge,
+                                            BorderStyle::Solid,
+                                        ));
+                                        if selected {
+                                            w.paint_quad(quad(
+                                                picture.inset(px(2.)),
+                                                px(6.),
+                                                rgba(0),
+                                                px(1.),
+                                                rgba(0x090a0fda),
+                                                BorderStyle::Solid,
+                                            ));
+                                        }
+                                        if t == 0. {
+                                            text.paint_scores(picture, score_bottom, w, cx);
+                                        }
+                                    }
+                                    text.paint(picture, slot, w, cx);
+                                    ((), text)
+                                })
+                            });
+                        },
+                    )
                     .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(height)
-                    .overflow_hidden()
-                    .children(self.card_format_strip(item, id, width, cx)),
-            );
-        }
-        face
+                    .inset_0()
+                    .size_full();
+                    let slot = Bounds::new(Point::default(), size(px(width), height));
+                    let art = raised_bounds(slot, t);
+                    div()
+                        .relative()
+                        .size_full()
+                        .when(t > 0., |d| {
+                            d.child(raised_art(div().rounded(px(8.)), art, t))
+                        })
+                        .child(paint)
+                        .when(missing || watched || t > 0., |d| {
+                            d.child(
+                                overlay
+                                    .left(art.left())
+                                    .top(art.top())
+                                    .w(art.size.width)
+                                    .h(art.size.height),
+                            )
+                        })
+                }),
+            })
     }
 }

@@ -2,6 +2,72 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 2026-11-29 - Browse spotlight and shared motion
+
+- The selected Browse title has a compact glass preview with an artwork-coloured wash, feathered backdrop, synopsis, and separate Play or Resume and Details actions. Poster-only titles use their original cover proportions.
+- Quality labels on artwork show resolution, dynamic range and video codec in one black strip. Mixed video editions have a compact disclosure. Full track and bitrate information is available in File Info.
+- Posters and episodes lift on hover and focus. Discover artwork drifts during carousel playback, navigation indicators ease into place, and horizontal shelf gestures carry momentum. The player controls and collapsible Settings sections use the same Windows motion preference.
+- The Windows build now uses the pinned Sonora GPUI renderer for native layer transforms, backdrop blur and edge feathering.
+- The floating dock and Playback Settings menu are composited above the native video window. The picture shows through the transparent parts of the overlay.
+
+## 2026-11-29 - Desktop interface and playback controls
+
+- Discover shelves keep their card sizes and render the visible titles plus a small margin. Artwork, format requests and keyboard paging use the same range.
+- Posters, episode rows and recommendations show wrapping black quality labels. Mixed editions show their reported alternatives, including audio layouts and bitrates. The series sidebar lists individual tracks and their supplied specifications.
+- Browse paints resting poster ratings directly in its grid. Hover and focus expose the rating tooltips and quick playback control.
+- Artwork lifts on hover or focus while the caption stays in place. Featured artwork crossfades once the next image is ready. Its progress indicator follows the carousel's pause and resume state.
+- Customise Home supports dragging shelves or moving them with the keyboard and controller. The focused row exposes its reorder controls and announces its new position.
+- The playback dock is more transparent, with local contrast behind clocks and controls. The timeline paints reported buffer ranges and chapter marks and uses the same measured rail for previews and scrubbing. Keyboard focus opens the same episode previews as mouse hover.
+
+## 2026-11-29 - Shared playback buffer
+
+- The **Playback buffer** setting now applies to mpv and Windows Media Foundation. It adds 120 seconds, 180 seconds and **Until end**. Live streams use a 180-second target when **Until end** is selected.
+- Playback can start as soon as the first frames are ready. Read-ahead continues in the background, and long buffers can use temporary disk storage.
+
+## 2026-11-29 - Windows playback buffer on the timeline
+
+- The seekbar shows how far Windows Media Foundation has buffered. The first version of the read-ahead control offered 3, 10, 30 and 60 seconds.
+
+## 2026-11-28 - Artwork caching across navigation and restarts
+
+- Decoded artwork has a 192 MiB memory budget. A 1 GiB disk cache stores tagged artwork across launches and replaces corrupt entries. In the 96-poster test, returning from a show and reopening a warm library both made zero poster requests.
+
+## 2026-11-28 - Drag the window from the top bar
+
+- Dragging empty space in the floating navigation bar or compact title bar moves the window. The top edge remains available for resizing.
+
+## 2026-11-28 - Rating and favourite actions beside More
+
+- Movie and show detail pages put **Thumbs up**, **Thumbs down** and **Favourite** beside **More**. Mouse, keyboard and controller users can select or clear each rating there.
+
+## 2026-11-28 - Thumbs feedback and recommendation provider
+
+- Thumbs ratings are saved to the active Jellyfin account and used by RustyFin’s recommendation engine. **Customise Home** lets each profile switch back to Jellyfin’s **Because You Watched** recommendations.
+
+## 2026-11-28 - Personalised Discover shelves
+
+- Discover uses the recommendations crate with separate movie and series snapshots for each server and user. Watched episodes contribute to their series. Picks retain their rank through deduplication and playable-edition selection, with a single 24-title limit on the mixed shelf.
+- **Prioritise my library additions** gives the first three Top Picks to the newest eligible additions, then blends freshness with watch history and favourites. Unwatched additions remain eligible.
+
+## 2026-11-28 - Soft outline window icons
+
+- The top-right window controls use 17 px outline icons with rounded strokes. Maximise shows a single rounded square and Restore shows two overlapping squares.
+
+## 2026-11-28 - Window controls at the top-right corner
+
+- Minimise, maximise or restore, and close now sit against the top-right edge on library, sign-in and playback screens. The buttons have larger icons and 48 × 36 logical-pixel targets. They stay in place as the navigation bar moves during scrolling.
+
+## 2026-11-28 - Faster subtitles during Windows Dolby Vision playback
+
+- Windows playback reads embedded SubRip, Matroska WebVTT and MP4 timed text alongside the video. Selecting a language can display the current cue as soon as its packet is available, including while paused. Subtitle delay and the transparent overlay apply to these cues.
+- After a seek, RustyFin reuses previously read lines. If the seek jumped past the start of an unseen line, it requests the complete track from Jellyfin in the background while continuing to display incoming captions.
+- External text subtitles and formats that need conversion still load from Jellyfin. The menu identifies when it is waiting for the server.
+
+## 2026-11-28 - Combine Featured sources on Discover
+
+- Each profile can switch **For You**, **Recently Added** and **Current Mix** on independently in **Customise Home**. Discover takes turns between the selected sources to show up to six distinct titles. Turning all three off hides the banner and keeps the shelves.
+- Existing profiles and imported settings keep their previous Featured selection.
+
 ## 2026-11-28 - Featured profile and server changes
 
 - Switching profiles, changing which servers Discover includes, or importing settings clears the previous banner and its Undo notice before Home reloads.

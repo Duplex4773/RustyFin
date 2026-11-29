@@ -14,7 +14,7 @@ const CONTROLS_HEIGHT: f32 = OSD_MARGIN_BOTTOM
     + SEEK_HIT_HEIGHT
     + DOCK_GAP
     + OSD_TARGET;
-const SEEK_HIT_HEIGHT: f32 = 22.;
+const SEEK_HIT_HEIGHT: f32 = 32.;
 const CLOCK_HEIGHT: f32 = 20.;
 
 pub(in crate::ui) const PREVIEW_WIDTH: f32 = 196.;
@@ -23,10 +23,6 @@ const PREVIEW_HEIGHT: f32 = PREVIEW_WIDTH * 9. / 16.;
 fn rail(width: f32) -> (f32, f32) {
     let start = OSD_MARGIN_X + 1. + OSD_MARGIN_X;
     (start, (width - 2. * start).max(1.))
-}
-fn fraction_at(x: Pixels, w: &Window) -> f32 {
-    let (start, length) = rail(w.viewport_size().width.into());
-    ((f32::from(x) - start) / length).clamp(0., 1.)
 }
 fn floating(bounds: Bounds<Pixels>) -> Div {
     div()
@@ -46,6 +42,7 @@ fn transport_button(id: &'static str, code: &'static str) -> Stateful<Div> {
 
 fn osd_glass(panel: Div) -> Div {
     panel
+        .backdrop_blur(px(8.))
         .rounded(px(OSD_RADIUS))
         .bg(rgba(OSD_GLASS))
         .border_1()
@@ -97,14 +94,14 @@ impl Library {
             // On an idle player there are no painted tab stops yet. The handles
             // reconnect to the buttons in the first frame after the reveal.
             if forward {
-                self.menu_focus.play_pause.focus(w);
+                self.menu_focus.play_pause.focus(w, cx);
             } else {
-                self.menu_focus.fullscreen.focus(w);
+                self.menu_focus.fullscreen.focus(w, cx);
             }
         } else if forward {
-            w.focus_next();
+            w.focus_next(cx);
         } else {
-            w.focus_prev();
+            w.focus_prev(cx);
         }
         cx.notify();
     }
@@ -166,9 +163,11 @@ impl Library {
         }
         self.menu_focus.entering.set(false);
         if keyboard {
-            self.menu_focus.launcher(self.menu_focus.origin).focus(w);
+            self.menu_focus
+                .launcher(self.menu_focus.origin)
+                .focus(w, cx);
         } else {
-            self.focus.focus(w);
+            self.focus.focus(w, cx);
         }
         cx.notify();
     }
@@ -196,13 +195,13 @@ impl Library {
             .focused(cx)
             .filter(|_| self.menu_focus.scope.contains_focused(w, cx));
         if forward {
-            w.focus_next();
+            w.focus_next(cx);
         } else {
-            w.focus_prev();
+            w.focus_prev(cx);
         }
         if !self.menu_focus.scope.contains_focused(w, cx) {
             old.unwrap_or_else(|| self.menu_focus.close.clone())
-                .focus(w);
+                .focus(w, cx);
         }
         self.menu_focus.reveal(
             w,
@@ -222,7 +221,7 @@ impl Library {
         {
             self.controls.remote_scrub = true;
             self.scrub = Some((p.status.position / p.status.duration).clamp(0., 1.) as f32);
-            self.focus.focus(w);
+            self.focus.focus(w, cx);
             cx.notify();
         }
     }
@@ -234,12 +233,15 @@ impl Library {
         self.controls.episode_hover = None;
     }
 
-    fn finish_scrub(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+    fn finish_scrub(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.controls.remote_scrub
             && self.scrub.take().is_some()
             && let Some(p) = &self.player
         {
-            let at = f64::from(fraction_at(event.position.x, w)) * p.status.duration;
+            let Some(fraction) = self.controls.seek_rail.fraction_at(event.position.x) else {
+                return;
+            };
+            let at = f64::from(fraction) * p.status.duration;
             self.seek_to(at, cx);
         }
     }
@@ -273,15 +275,26 @@ impl Library {
         } else {
             0.
         };
+        let ranges = p.status.buffered_ranges.clone();
         let chapters = self
             .playing
             .iter()
-            .flat_map(|item| item.chapters.iter().flatten());
+            .flat_map(|item| item.chapters.iter().flatten())
+            .filter_map(|c| {
+                let at = c.start_position_ticks as f64 / 10_000_000.;
+                (at > 0. && at < duration).then(|| (at / duration) as f32)
+            })
+            .collect::<Vec<_>>();
+        let rail = self.controls.seek_rail.clone();
         let mut remaining = overlay_text(
             format!("−{}", clock(duration - time)),
             14.,
             FontWeight::MEDIUM,
         )
+        .font(tabular_font())
+        .px(px(6.))
+        .rounded(px(5.))
+        .bg(rgba(INK_BACKING))
         .id("player-time-remaining");
         if !p.status.paused && self.controls.speed > 0. {
             let seconds = ((duration - time).max(0.) / self.controls.speed).ceil() as i64;
@@ -304,70 +317,79 @@ impl Library {
             .items_center()
             .cursor_pointer()
             .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(thickness))
-                    .rounded_full()
-                    .bg(rgba(0xffffff20))
-                    .when(buffered > progress, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(relative(progress))
-                                .top_0()
-                                .h_full()
-                                .w(relative(buffered - progress))
-                                .bg(rgba(OSD_BUFFER)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(progress))
-                            .rounded_full()
-                            .bg(rgb(TEXT)),
-                    )
-                    .children(chapters.filter_map(|chapter| {
-                        let at = chapter.start_position_ticks as f64 / 10_000_000.;
-                        (at > 0. && at < duration).then(|| {
-                            div()
-                                .absolute()
-                                .left(relative((at / duration) as f32))
-                                .ml(px(-2.))
-                                .top(px((thickness - 11.) / 2.))
-                                .w(px(4.))
-                                .h(px(11.))
-                                .rounded_full()
-                                .bg(rgba(0xffffffe0))
-                                .border_1()
-                                .border_color(rgba(0x0a0e12cf))
-                        })
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(relative(progress))
-                            .ml(px(-SEEK_THUMB / 2.))
-                            .top(px((thickness - SEEK_THUMB) / 2.))
-                            .size(px(SEEK_THUMB))
-                            .rounded_full()
-                            .bg(rgb(0xffffff))
-                            .border_1()
-                            .border_color(rgba(0x0a0e122e)),
-                    )
-                    .when_some(preview, |d, fraction| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(relative(fraction))
-                                .top(px((thickness - 13.) / 2.))
-                                .w(px(2.))
-                                .h(px(13.))
-                                .rounded_full()
-                                .bg(rgb(0xffffff)),
-                        )
-                    }),
+                canvas(
+                    move |hit, _, _| rail.measure(hit),
+                    move |_, rail, w, _| {
+                        let width = rail.size.width;
+                        if width <= px(0.) {
+                            return;
+                        }
+                        let mid = rail.center().y;
+                        let left = rail.left();
+                        let mut mark = |x: Pixels, width: Pixels, height: f32, color: Rgba| {
+                            if width <= px(0.) {
+                                return;
+                            }
+                            let bounds = Bounds::new(
+                                point(x, mid - px(height / 2.)),
+                                size(width, px(height)),
+                            );
+                            w.paint_quad(fill(bounds, color).corner_radii(px(height / 2.)));
+                        };
+                        mark(
+                            left - px(1.),
+                            width + px(2.),
+                            thickness + 2.,
+                            rgba(INK_BACKING),
+                        );
+                        mark(left, width, thickness, rgba(0xffffff28));
+                        if ranges.is_empty() {
+                            mark(
+                                left + width * progress,
+                                width * (buffered - progress),
+                                thickness,
+                                rgba(OSD_BUFFER),
+                            );
+                        } else {
+                            for &(a, b) in ranges.iter() {
+                                let start = (a / duration).clamp(0., 1.) as f32;
+                                let end = (b / duration).clamp(0., 1.) as f32;
+                                mark(
+                                    left + width * start,
+                                    width * (end - start),
+                                    thickness,
+                                    rgba(OSD_BUFFER),
+                                );
+                            }
+                        }
+                        mark(left, width * progress, thickness, rgb(TEXT));
+                        for chapter in chapters {
+                            let x = left + width * chapter;
+                            mark(x - px(2.), px(4.), 10., rgba(0x090a0fda));
+                            mark(x - px(1.), px(2.), 8., rgb(TEXT));
+                        }
+                        let x = left + width * progress;
+                        if preview.is_some() {
+                            mark(x - px(9.), px(18.), 18., rgba(0xffffff2b));
+                        }
+                        mark(
+                            x - px(SEEK_THUMB / 2. + 1.),
+                            px(SEEK_THUMB + 2.),
+                            SEEK_THUMB + 2.,
+                            rgba(INK_BACKING),
+                        );
+                        mark(
+                            x - px(SEEK_THUMB / 2.),
+                            px(SEEK_THUMB),
+                            SEEK_THUMB,
+                            rgb(TEXT),
+                        );
+                        if let Some(f) = preview {
+                            mark(left + width * f - px(1.), px(2.), 14., rgb(TEXT));
+                        }
+                    },
+                )
+                .size_full(),
             )
             .on_click(cx.listener(|s, e: &ClickEvent, w, cx| {
                 if e.mouse_position().is_none() {
@@ -376,19 +398,21 @@ impl Library {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                cx.listener(|s, e: &MouseDownEvent, _, cx| {
                     if s.player
                         .as_ref()
                         .is_some_and(|p| p.seekable && p.status.duration > 0.)
                     {
                         s.controls.remote_scrub = false;
-                        s.scrub = Some(fraction_at(e.position.x, w));
+                        s.scrub = s.controls.seek_rail.fraction_at(e.position.x);
                         cx.notify();
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| {
-                let value = fraction_at(e.position.x, w);
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                let Some(value) = s.controls.seek_rail.fraction_at(e.position.x) else {
+                    return;
+                };
                 s.controls.hover = Some(value);
                 if s.scrub.is_some() && !s.controls.remote_scrub {
                     s.scrub = Some(value);
@@ -415,7 +439,13 @@ impl Library {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(overlay_text(clock(time), 14., FontWeight::MEDIUM))
+                    .child(
+                        overlay_text(clock(time), 14., FontWeight::MEDIUM)
+                            .font(tabular_font())
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .bg(rgba(INK_BACKING)),
+                    )
                     .child(remaining),
             )
             .child(accessibility::timeline(
@@ -655,6 +685,8 @@ impl Library {
         let width = f32::from(w.viewport_size().width);
         let group = || {
             div()
+                .rounded_full()
+                .bg(rgba(INK_BACKING))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -756,6 +788,8 @@ impl Library {
             .child(playback)
             .child(utility);
         osd_glass(div().occlude())
+            .bg(rgba(DOCK_GLASS))
+            .border_color(rgba(0xffffff30))
             .flex_none()
             .mx(px(OSD_MARGIN_X))
             .mb(px(OSD_MARGIN_BOTTOM))
@@ -851,9 +885,9 @@ impl Library {
                                 if let Some(player) = &mut s.player {
                                     player.use_pointer_controls();
                                     if player.panel_open {
-                                        s.menu_focus.scope.focus(w);
+                                        s.menu_focus.scope.focus(w, cx);
                                     } else {
-                                        s.focus.focus(w);
+                                        s.focus.focus(w, cx);
                                     }
                                     // Let the control click run without assigning mouse focus.
                                     w.prevent_default();
@@ -888,10 +922,10 @@ impl Library {
             );
 
             if p.caption_height > 0. {
-                let text = self
-                    .controls
-                    .captions
-                    .active(p.status.position - self.controls.subtitle_delay);
+                let text = self.controls.captions.active(
+                    p.status.position - self.controls.subtitle_delay,
+                    |index, at| p.text_at(index, at),
+                );
                 if !text.is_empty() {
                     let cw = (width * 0.88).min(1140.);
                     let y = height - if show_bar { CONTROLS_HEIGHT } else { 0. } - p.caption_height;
@@ -980,7 +1014,14 @@ impl Library {
             ));
         }
         if show_bar {
-            root = root.child(self.transport(p, w, cx).opacity(chrome_opacity));
+            root = root.child(
+                self.transport(p, w, cx)
+                    .relative()
+                    .when(chrome_opacity < 1., |d| {
+                        d.layer_translate(point(px(0.), px((1. - chrome_opacity) * 6.)))
+                    })
+                    .opacity(chrome_opacity),
+            );
             if !p.panel_open
                 && let Some(preview) = self.episode_preview(width)
             {
@@ -1122,7 +1163,12 @@ impl Library {
                 let width = PREVIEW_WIDTH.min(PREVIEW_HEIGHT * aspect);
                 (width, width / aspect)
             });
-            let (left, length) = rail(width);
+            let (left, length) = self
+                .controls
+                .seek_rail
+                .bounds()
+                .map(|r| (f32::from(r.left()), f32::from(r.size.width)))
+                .unwrap_or_else(|| rail(width));
             let x = (left + f * length - sw * 0.5).clamp(EDGE, (width - EDGE - sw).max(EDGE));
             // Keep an edge-clamped preview clear of the elapsed/remaining clocks.
             let near_clock = x < left + 72. || x + sw > width - left - 72.;

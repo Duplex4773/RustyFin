@@ -41,6 +41,7 @@ fn frosted_panel(texture: Div, tint: Rgba, center: f32, card_width: f32) -> Div 
                 .bottom(px(8.))
                 .rounded_full()
                 .shadow(vec![BoxShadow {
+                    inset: false,
                     color: light,
                     offset: Point::default(),
                     blur_radius: px(52.),
@@ -318,14 +319,15 @@ impl Library {
                     if self.rotate { PAUSE } else { PLAY },
                 )
                 .size(px(28.))
-                .on_click(cx.listener(|s, _, _, cx| {
+                .on_click(cx.listener(|s, _, w, cx| {
                     s.rotate = !s.rotate;
-                    s.last_slide = Instant::now();
+                    s.dwell.advance(s.carousel_running(w, cx), Instant::now());
                     cx.notify();
                 })),
             );
         for (i, feature) in self.featured.iter().enumerate() {
             let active = self.hero == i;
+            let progress = self.dwell.fraction();
             controls = controls.child(
                 tip(
                     div()
@@ -337,13 +339,30 @@ impl Library {
                         .cursor_pointer()
                         .rounded_full()
                         .hover(|d| d.bg(rgba(0xffffff24)))
-                        .child(
-                            div()
-                                .w(px(if active { 16. } else { 6. }))
-                                .h(px(6.))
-                                .rounded_full()
-                                .bg(if active { rgb(TEXT) } else { rgba(0xffffff66) }),
-                        ),
+                        .child(div().child(MotionFace {
+                            active,
+                            pointer: false,
+                            focus: None,
+                            duration: (0.16, 0.16),
+                            draw: Box::new(move |t| {
+                                div()
+                                    .w(px(6. + 16. * t))
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(rgba(if active { 0xffffff66 } else { 0xffffff55 }))
+                                    .when(active, |d| {
+                                        d.child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(progress))
+                                                .min_w(px(6.))
+                                                .rounded_full()
+                                                .bg(rgb(TEXT)),
+                                        )
+                                    })
+                            }),
+                        })),
                     format!(
                         "Show {}",
                         feature.series_name.as_ref().unwrap_or(&feature.name)
@@ -372,7 +391,16 @@ impl Library {
         let text_width = (width - 2. * inset).min((width * 0.55).max(400.));
         let text = item.series_name.as_ref().unwrap_or(&item.name);
         let font_size = (width * 0.058)
-            .clamp(33., if compact { 38. } else { 80. })
+            .clamp(
+                32.,
+                if compact {
+                    40.
+                } else if width < 1440. {
+                    48.
+                } else {
+                    56.
+                },
+            )
             .min(text_width / (text.chars().count().max(1) as f32 * 0.52))
             .max(28.);
         let wordmark = self
@@ -487,26 +515,52 @@ impl Library {
                         ),
                     ),
             );
-        div()
-            .relative()
-            .w_full()
-            .h(banner.height)
-            .flex_none()
-            .overflow_hidden()
-            .bg(rgb(BG))
-            .child(
-                div().absolute().inset_0().overflow_hidden().children(
-                    self.artwork
-                        .marquee_layers()
-                        .map(|(image, alpha)| Self::marquee_layer(image, banner).opacity(alpha)),
-                ),
-            )
-            .child(hero_scrim())
-            .child(toolbar)
-            .child(copy)
-            .when(self.featured.len() > 1, |d| {
-                d.child(self.marquee_pagination(compact && width < 840., cx))
-            })
+        if self.carousel_running(w, cx) {
+            w.request_animation_frame();
+        }
+        let drift = if scrolling::animations_enabled() {
+            0.016 * self.dwell.fraction()
+        } else {
+            0.
+        };
+        div().w_full().h(banner.height).flex_none().child(
+            div()
+                .id("discover-marquee")
+                .track_focus(&self.hero_focus)
+                .relative()
+                .size_full()
+                .flex_none()
+                .overflow_hidden()
+                .bg(rgb(BG))
+                .child(div().absolute().inset_0().overflow_hidden().children(
+                    self.artwork.marquee_layers().map(|(image, alpha)| {
+                        let layer = Self::marquee_layer(image, banner).opacity(alpha);
+                        let enter = (1. - alpha) * 9.;
+                        let offset = if self.hero_enters_from_right {
+                            enter
+                        } else {
+                            -enter
+                        };
+                        div().absolute().inset_0().child(layer.when(
+                            drift > 0. || enter > 0.,
+                            |d| {
+                                // Expand just enough to keep both edges covered during the slide.
+                                d.layer_scale(1. + drift + 2. * enter / width.max(1.))
+                                    .layer_translate(point(
+                                        px(offset) - banner.width * (0.15 * drift),
+                                        px(0.),
+                                    ))
+                            },
+                        ))
+                    }),
+                ))
+                .child(hero_scrim())
+                .child(toolbar)
+                .child(copy)
+                .when(self.featured.len() > 1, |d| {
+                    d.child(self.marquee_pagination(compact && width < 840., cx))
+                }),
+        )
     }
 
     pub(super) fn discover(
@@ -560,6 +614,7 @@ impl Library {
                     })
                     .when(
                         !unavailable
+                            && !self.prefs.home.featured.modes.is_empty()
                             && !self.home.loading()
                             && self.home.failures().next().is_none(),
                         |d| {
@@ -663,39 +718,65 @@ impl Library {
         let available = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;
         for (row, shelf) in self.shelves.iter().enumerate() {
             let frosted = shelf.kind == ShelfKind::Continue;
-            let target = if frosted || shelf.kind == ShelfKind::LiveNow {
-                CONTINUE_WIDTH
-            } else {
-                HOME_POSTER_WIDTH
-            };
-            let nearest = ((available + SHELF_GAP) / (target + SHELF_GAP))
-                .round()
-                .max(1.);
-            let width = ((available + SHELF_GAP) / nearest - SHELF_GAP)
-                .clamp(target - 5., target + 5.)
-                .floor();
-            let columns = ((available + SHELF_GAP) / (width + SHELF_GAP))
-                .floor()
-                .max(1.);
+            let layout = crate::ui::home::ShelfLayout::new(shelf.kind, available);
+            let width = layout.width;
+            let columns = layout.columns as f32;
             let handle = &self.shelf_scroll[row];
+            let horizontal = handle.clone();
+            let kind = shelf.kind;
             let mut strip = div()
                 .id(("home-shelf", row))
                 .track_scroll(handle)
-                // Page arrows and keyboard navigation move the strip. Wheel input belongs to Discover.
+                // Preserve vertical page scrolling even with the pointer over a poster.
                 .overflow_hidden()
+                .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(32.));
+                    let dx = if delta.x.abs() > delta.y.abs() {
+                        delta.x
+                    } else if event.modifiers.shift {
+                        delta.y
+                    } else {
+                        return;
+                    };
+                    if dx == px(0.) || horizontal.max_offset().x == px(0.) {
+                        return;
+                    }
+                    if matches!(event.delta, ScrollDelta::Pixels(_)) {
+                        // Precision devices already provide their own momentum.
+                        s.state.shelf_motion = None;
+                        let offset = horizontal.offset();
+                        horizontal.set_offset(point(
+                            (offset.x + dx).clamp(-horizontal.max_offset().x, px(0.)),
+                            offset.y,
+                        ));
+                        cx.notify();
+                    } else {
+                        s.page_shelf(kind, &horizontal, dx, cx);
+                    }
+                    cx.stop_propagation();
+                }))
                 .w_full()
                 .flex()
                 .gap(px(SHELF_GAP));
             let focused =
                 self.keyboard && self.focus.is_focused(w) && self.state.shelf == Some(row);
-            for (i, item) in shelf.items.iter().enumerate() {
+            let visible = layout.range(handle.offset().x, shelf.items.len());
+            strip = strip.children(layout.spacer(visible.start));
+            for i in visible.clone() {
+                let item = &shelf.items[i];
                 let selected = focused && self.state.selection == i;
                 let card = self.card(
                     item,
                     width,
                     CardLayout::Shelf(shelf.kind),
                     selected,
-                    ("home-card", row * 100 + i).into(),
+                    SharedString::from(format!(
+                        "home-{:?}-{}-{}",
+                        shelf.kind,
+                        item.origin.as_deref().unwrap_or(""),
+                        item.id
+                    ))
+                    .into(),
                     cx,
                 );
                 let card = accessibility::poster_button(
@@ -703,6 +784,7 @@ impl Library {
                     item,
                     accessibility::Poster::Home { row, index: i },
                     selected,
+                    &self.formats,
                 );
                 let card = card.when(frosted, |d| {
                     d.on_hover(cx.listener(move |s, inside, _, cx| {
@@ -730,6 +812,7 @@ impl Library {
                     strip = strip.child(card);
                 }
             }
+            strip = strip.children(layout.spacer(shelf.items.len() - visible.end));
             let mut heading = div()
                 .flex()
                 .items_center()
@@ -793,7 +876,16 @@ impl Library {
                         .shelf_light
                         .position(target.clamp(0., available), animate, w);
                 section = section.px(px(CONTENT_GUTTER - GLASS_INSET));
-                frosted_panel(self.artwork.glass.frost_layer(), tint, center, width)
+                frosted_panel(
+                    self.artwork
+                        .glass
+                        .diffuse_art(0.07)
+                        .rounded(px(16.))
+                        .overflow_hidden(),
+                    tint,
+                    center,
+                    width,
+                )
             } else {
                 section = section.px(px(CONTENT_GUTTER));
                 div().relative()
@@ -846,7 +938,7 @@ impl Library {
                         .text_color(rgb(META))
                         .hover(|d| d.bg(rgba(HOVER_FILL)).text_color(rgb(TEXT)))
                         .on_click(cx.listener(|s, _, w, cx| {
-                            s.focus.focus(w);
+                            s.focus.focus(w, cx);
                             s.home_undo = None;
                             cx.notify();
                         })),
@@ -1021,7 +1113,7 @@ pub(super) fn continue_menu(
             accessibility::menu_item("Mark watched").on_click(move |_, w, cx| {
                 cx.stop_propagation();
                 let _ = view.update(cx, |s, cx| {
-                    s.set_item_flag(target.clone(), false, true, w, cx)
+                    s.update_title_feedback(target.clone(), TitleFeedback::Watched(true), w, cx)
                 });
             }),
         );

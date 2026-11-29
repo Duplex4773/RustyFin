@@ -105,6 +105,15 @@ enum SeriesFocus {
     Episodes,
 }
 
+fn first_playable_episode(episodes: &[Item]) -> Option<Item> {
+    episodes
+        .iter()
+        .filter(|e| e.playable())
+        .find(|e| e.user_data.as_ref().and_then(|u| u.played) != Some(true))
+        .or_else(|| episodes.iter().find(|e| e.playable()))
+        .cloned()
+}
+
 fn first_season(seasons: &[Item]) -> Option<&Item> {
     seasons
         .iter()
@@ -132,6 +141,7 @@ struct ViewState {
     profile: Option<String>,
     screen: Screen,
     reload_on_return: bool,
+    return_keyboard: bool,
     search: screens::SearchState,
     settings_nav: screens::SettingsNavigation,
     page: Option<Page>,
@@ -169,10 +179,16 @@ struct ViewState {
     catalog_cover: Option<screens::CatalogCover>,
 }
 
+#[derive(Clone, Copy)]
+enum TitleFeedback {
+    Favourite(bool),
+    Watched(bool),
+    Thumb(Option<bool>),
+}
+
 struct FlagRetry {
     item: Item,
-    favorite: bool,
-    value: bool,
+    change: TitleFeedback,
     message: String,
 }
 
@@ -182,6 +198,7 @@ impl ViewState {
             screen,
             profile: None,
             reload_on_return: false,
+            return_keyboard: false,
             search: Default::default(),
             settings_nav: Default::default(),
             page: None,
@@ -228,6 +245,7 @@ pub struct Library {
     search: Entity<InputState>,
     focus: FocusHandle,
     more_focus: FocusHandle,
+    feedback_focus: [FocusHandle; 3],
     edition_focus: FocusHandle,
     detail_panel_focus: FocusHandle,
     detail_current_focus: FocusHandle,
@@ -259,9 +277,13 @@ pub struct Library {
     extras_jobs: [Option<Task<()>>; 2],
     featured: Vec<Item>,
     hero: usize,
+    hero_enters_from_right: bool,
     rotate: bool,
     hdr: Option<crate::player::HdrSettings>,
-    last_slide: Instant,
+    dwell: home::DwellClock,
+    hero_focus: FocusHandle,
+    preview_play_focus: FocusHandle,
+    preview_details_focus: FocusHandle,
     artwork: Artwork,
     formats: formats::CardFormats,
     navigation_focus: FocusHandle,
@@ -306,7 +328,7 @@ impl Library {
         cx.subscribe_in(&address, window, |this, _, event, w, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 if let Some(form) = &this.password_sign_in {
-                    form.username.read(cx).focus_handle(cx).focus(w);
+                    form.username.read(cx).focus_handle(cx).focus(w, cx);
                 } else {
                     this.connect(w, cx);
                 }
@@ -359,6 +381,7 @@ impl Library {
             _accessibility: accessibility::Accessibility::attach(window, cx),
             focus: cx.focus_handle(),
             more_focus: cx.focus_handle(),
+            feedback_focus: std::array::from_fn(|_| cx.focus_handle()),
             edition_focus: cx.focus_handle(),
             detail_panel_focus: cx.focus_handle(),
             detail_current_focus: cx.focus_handle(),
@@ -393,9 +416,13 @@ impl Library {
             extras_jobs: Default::default(),
             featured: vec![],
             hero: 0,
+            hero_enters_from_right: true,
             rotate: true,
             hdr: None,
-            last_slide: Instant::now(),
+            dwell: Default::default(),
+            hero_focus: cx.focus_handle(),
+            preview_play_focus: cx.focus_handle(),
+            preview_details_focus: cx.focus_handle(),
             artwork: Artwork::default(),
             formats: Default::default(),
             navigation_focus: cx.focus_handle(),
@@ -428,10 +455,10 @@ impl Library {
         gamepad::listen(window, cx);
         view.load_preferences();
         if view.server.is_some() {
-            view.focus.focus(window);
+            view.focus.focus(window, cx);
             view.load(window, cx);
         } else {
-            view.address.read(cx).focus_handle(cx).focus(window);
+            view.address.read(cx).focus_handle(cx).focus(window, cx);
         }
         cx.spawn_in(window, async move |view, cx| {
             loop {
@@ -442,23 +469,33 @@ impl Library {
                         s.refresh_live_shelf(w, cx);
                         s.refresh_featured_if_due(w, cx);
                         s.update_presence();
-                        if s.rotate
-                            && s.popup_menu.is_none()
-                            && !s.keyboard
-                            && matches!(s.state.screen, Screen::Discover)
-                            && s.state.scroll.offset().y > px(-40.)
-                            && s.player.is_none()
-                            && !s.busy
-                            && s.featured.len() > 1
-                            && s.last_slide.elapsed() >= Duration::from_secs(9)
-                        {
-                            s.set_hero((s.hero + 1) % s.featured.len(), cx);
-                        }
                     })
                     .is_err()
                 {
                     break;
                 }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |view, cx| {
+            let mut interval = Duration::from_millis(100);
+            loop {
+                cx.background_executor().timer(interval).await;
+                let Ok(active) = view.update_in(cx, |s, w, cx| {
+                    let active = s.carousel_running(w, cx);
+                    s.dwell.advance(active, Instant::now());
+                    if active {
+                        if s.dwell.fraction() >= 1. {
+                            s.set_hero((s.hero + 1) % s.featured.len(), cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    active
+                }) else {
+                    break;
+                };
+                interval = Duration::from_millis(if active { 100 } else { 350 });
             }
         })
         .detach();
@@ -517,7 +554,7 @@ impl Library {
                 return Ok(());
             };
             this.code = Some(pair.code);
-            this.focus.focus(window);
+            this.focus.focus(window, cx);
             this.job = Some(cx.spawn_in(window, async move |view, cx| {
                 let started = Instant::now();
                 let signed_in = loop {
@@ -552,7 +589,7 @@ impl Library {
             if matches!(event, InputEvent::PressEnter { .. })
                 && let Some(form) = &s.password_sign_in
             {
-                form.password.read(cx).focus_handle(cx).focus(w);
+                form.password.read(cx).focus_handle(cx).focus(w, cx);
             }
         })
         .detach();
@@ -563,7 +600,7 @@ impl Library {
         })
         .detach();
         if !self.address.read(cx).value().trim().is_empty() {
-            username.read(cx).focus_handle(cx).focus(window);
+            username.read(cx).focus_handle(cx).focus(window, cx);
         }
         self.password_sign_in = Some(PasswordSignIn { username, password });
         cx.notify();
@@ -579,7 +616,7 @@ impl Library {
         let username = form.username.read(cx).value().trim().to_owned();
         if username.is_empty() {
             self.message = "Enter your Jellyfin username.".into();
-            form.username.read(cx).focus_handle(cx).focus(window);
+            form.username.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
             return;
         }
@@ -610,10 +647,10 @@ impl Library {
         let saved = credentials::save(&account);
         self.password_sign_in = None;
         self.server = Some(server);
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         self.load_preferences();
         if new_profile {
-            self.prefs.home.featured.mode = preferences::FeaturedMode::ForYou;
+            self.prefs.home.featured.modes = [preferences::FeaturedMode::ForYou].into();
             self.save_preferences(cx);
         }
         self.load(window, cx);
@@ -629,7 +666,7 @@ impl Library {
         self.code = None;
         self.password_sign_in = None;
         self.busy = false;
-        self.address.read(cx).focus_handle(cx).focus(window);
+        self.address.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -700,6 +737,7 @@ impl Library {
         if self.series_target_job.take().is_some() {
             self.state.reload_series_target = true;
         }
+        self.state.return_keyboard = self.keyboard;
         self.state.settings_nav.remember(window, cx);
         self.search_keyboard = None;
         self.state.wheel_motion = None;
@@ -712,7 +750,6 @@ impl Library {
         self.similar_job = None;
         self.extras_jobs = Default::default();
         self.return_fade = None;
-        self.formats.expanded = None;
         self.search_target_job = None;
         self.search_delay = None;
         self.job = None;
@@ -725,7 +762,7 @@ impl Library {
         self.popup_menu = None;
         self.keyboard = false;
         self.state.wall.suspend();
-        self.last_slide = Instant::now();
+        self.dwell.reset();
     }
 
     fn navigate(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
@@ -745,21 +782,21 @@ impl Library {
                 self.search
                     .update(cx, |input, cx| input.set_value(term.clone(), window, cx));
             }
-            self.search.read(cx).focus_handle(cx).focus(window);
+            self.search.read(cx).focus_handle(cx).focus(window, cx);
         } else {
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
         }
         self.load(window, cx);
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_keyboard.take().is_some() {
-            self.search.read(cx).focus_handle(cx).focus(window);
+            self.search.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
             return;
         }
         if let Some(panel) = self.state.detail_panel.take() {
-            self.detail_launcher(panel).focus(window);
+            self.detail_launcher(panel).focus(window, cx);
             cx.notify();
             return;
         }
@@ -823,7 +860,8 @@ impl Library {
         }
         self.leave_view(window, cx);
         self.history.go(&mut self.state, direction);
-        self.keyboard = matches!(self.state.screen, Screen::Library(..));
+        self.keyboard =
+            self.state.return_keyboard || matches!(self.state.screen, Screen::Library(..));
         self.state.ratings_pending = false;
         if matches!(self.state.screen, Screen::Discover)
             && let Some(row) = self.state.shelf
@@ -852,18 +890,18 @@ impl Library {
         {
             self.load(window, cx);
         }
-        if self.state.search.restore_focus(window) {
+        if self.state.search.restore_focus(window, cx) {
             cx.notify();
             return;
         }
-        if self.state.settings_nav.restore(window) {
+        if self.state.settings_nav.restore(window, cx) {
             cx.notify();
             return;
         }
         if let Some(index) = self.state.return_to_similar.take() {
-            self.focus_similar(index, window);
+            self.focus_similar(index, window, cx);
         } else {
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -1070,19 +1108,11 @@ impl Library {
         let initial_season = season.clone();
         let offset = self.state.offset;
         let on_first_page = offset == 0 && *season == first && self.state.page.is_some();
-        let first_playable = |episodes: &[Item]| {
-            episodes
-                .iter()
-                .filter(|e| e.playable())
-                .find(|e| e.user_data.as_ref().and_then(|u| u.played) != Some(true))
-                .or_else(|| episodes.iter().find(|e| e.playable()))
-                .cloned()
-        };
         let fallback = self
             .state
             .page
             .as_ref()
-            .and_then(|p| first_playable(&p.items));
+            .and_then(|p| first_playable_episode(&p.items));
         let ids: Vec<_> = self
             .state
             .page
@@ -1096,7 +1126,7 @@ impl Library {
             let target = match server.series_target(&item.id)? {
                 Some(ep) => Some(ep),
                 None if on_first_page => fallback,
-                None => first_playable(&server.children(&item, first.as_deref(), 0)?.items),
+                None => first_playable_episode(&server.children(&item, first.as_deref(), 0)?.items),
             };
             // A resume target may live in a different season or beyond the first page.
             // A failure to locate its row must not prevent playing it from the header.
@@ -1254,8 +1284,14 @@ impl Library {
     }
 
     fn set_hero(&mut self, index: usize, cx: &mut Context<Self>) {
+        let count = self.featured.len();
+        if index == self.hero || index >= count {
+            return;
+        }
+        let forward = (index + count - self.hero.min(count - 1)) % count;
+        self.hero_enters_from_right = forward <= count - forward;
         self.hero = index;
-        self.last_slide = Instant::now();
+        self.dwell.reset();
         cx.notify();
     }
 
@@ -1375,28 +1411,15 @@ impl Library {
                 }
                 self.controls.animate_chrome = scrolling::animations_enabled();
                 self.controls.volume_hovered = false;
-                let load_caption = !player.mpv()
-                    && self.downloads.playing.is_none()
-                    && self.controls.native_subtitle_index.is_none();
                 self.player = Some(player);
                 self.update_caption_height();
-                if load_caption && let Some(track) = request.subtitle_track.clone() {
-                    self.load_native_subtitles(
-                        server,
-                        request.source.id.clone(),
-                        track,
-                        None,
-                        window,
-                        cx,
-                    );
-                }
             }
             Err(error) => {
                 self.playback_error(&request, error, window, cx);
                 return Ok(());
             }
         }
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         self.load_next_episode(window, cx);
         self.playback_poll = Some(cx.spawn_in(window, async move |view, cx| {
             let mut request = request;
@@ -1412,7 +1435,7 @@ impl Library {
                     let Some(player) = this.player.as_mut() else {
                         return false;
                     };
-                    let previous = player.status;
+                    let previous = player.status.clone();
                     match player.poll(window) {
                         Err(error) => {
                             if player.status.ready && player.status.position.is_finite() {
@@ -1436,6 +1459,23 @@ impl Library {
                             }
                         }
                         Ok(()) => {
+                            // The native demuxer knows its actual stream table once metadata is ready.
+                            let start_captions = !player.mpv()
+                                && !previous.ready
+                                && player.status.ready
+                                && this.controls.native_subtitle_index.is_none();
+                            let seek_caption = if this.downloads.playing.is_none()
+                                && this.controls.subtitle_job.is_none()
+                                && let Some(source) = player.caption_source()
+                            {
+                                let at = player.status.position - this.controls.subtitle_delay;
+                                this.controls
+                                    .captions
+                                    .recover_seek(|i| source.seek_missed_text(i, at))
+                                    .and_then(|i| request.source.subtitle_track(i).cloned())
+                            } else {
+                                None
+                            };
                             if let Some(warning) = player.take_shader_error() {
                                 this.controls.warning = warning;
                             }
@@ -1522,6 +1562,25 @@ impl Library {
                             let ticks = (player.status.position * 10_000_000.) as u64;
                             if player.status.ready && !player.status.paused {
                                 this.checkpoint_download(ticks, false, false);
+                            }
+                            if start_captions && let Some(track) = request.subtitle_track.clone() {
+                                this.load_native_subtitles(
+                                    server.clone(),
+                                    request.source.id.clone(),
+                                    track,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            } else if let Some(track) = seek_caption {
+                                this.load_caption_file(
+                                    server.clone(),
+                                    request.source.id.clone(),
+                                    track,
+                                    None,
+                                    window,
+                                    cx,
+                                );
                             }
                             cx.notify();
                             return true;
@@ -1708,14 +1767,30 @@ impl Library {
             .as_ref()
             .and_then(|d| if favorite { d.is_favorite } else { d.played })
             .unwrap_or(false);
-        self.set_item_flag(*item.clone(), favorite, !old, window, cx);
+        let change = if favorite {
+            TitleFeedback::Favourite(!old)
+        } else {
+            TitleFeedback::Watched(!old)
+        };
+        self.update_title_feedback(*item.clone(), change, window, cx);
     }
 
-    fn set_item_flag(
+    fn toggle_thumb(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Detail(item, _) = &self.state.screen else {
+            return;
+        };
+        if !matches!(item.kind.as_str(), "Movie" | "Series") {
+            return;
+        }
+        let current = item.user_data.as_ref().and_then(|d| d.thumb());
+        let requested = (current != Some(up)).then_some(up);
+        self.update_title_feedback(*item.clone(), TitleFeedback::Thumb(requested), window, cx);
+    }
+
+    fn update_title_feedback(
         &mut self,
         mut item: Item,
-        favorite: bool,
-        value: bool,
+        change: TitleFeedback,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1736,20 +1811,30 @@ impl Library {
             self.message.clear();
         }
         let target = id.clone();
-        let worker = cx
-            .background_executor()
-            .spawn(async move { server.set_user_flag(&target, favorite, value) });
+        let worker = cx.background_executor().spawn(async move {
+            match change {
+                TitleFeedback::Favourite(value) => server.set_user_flag(&target, true, value),
+                TitleFeedback::Watched(value) => server.set_user_flag(&target, false, value),
+                TitleFeedback::Thumb(value) => server.set_personal_rating(&target, value),
+            }
+        });
         self.flag_job = Some(cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
-            let _ = view.update(cx, |s, cx| {
+            let _ = view.update_in(cx, |s, w, cx| {
                 s.flag_job = None;
                 match result {
                     Ok(data) => {
                         let active = s.server.as_ref().and_then(Server::identity).map(|a| a.key());
                         s.update_items(&id, origin.as_deref(), |entry| {
+                            if matches!(change, TitleFeedback::Thumb(_)) {
+                                let current = entry.user_data.get_or_insert_with(Default::default);
+                                current.likes = data.likes;
+                                current.rating = data.rating;
+                            } else {
                                 entry.user_data = Some(data.clone());
+                            }
                         });
-                        if !favorite && let Some(series_id) = &item.series_id {
+                        if matches!(change, TitleFeedback::Watched(_)) && let Some(series_id) = &item.series_id {
                             for view in s.history.iter_mut().chain(std::iter::once(&mut s.state)) {
                                 if view.search.best.as_ref().is_some_and(|i| &i.id == series_id && i.origin == origin) {
                                     view.search.target = None;
@@ -1762,7 +1847,11 @@ impl Library {
                                 }
                             }
                         }
-                        s.home_dirty = true;
+                        if matches!(change, TitleFeedback::Thumb(_)) {
+                            s.refresh_rated_title(&item, w, cx);
+                        } else {
+                            s.home_dirty = true;
+                        }
                     }
                     Err(e) => {
                         let same_view = if from_home {
@@ -1772,8 +1861,12 @@ impl Library {
                         };
                         if same_view && s.state.profile == profile {
                             s.failure = None;
-                            s.message = format!("Could not update this title. {e:#}");
-                            s.flag_retry = Some(FlagRetry { item, favorite, value, message: s.message.clone() });
+                            s.message = if matches!(change, TitleFeedback::Thumb(_)) {
+                                format!("Could not save your rating. {e:#}")
+                            } else {
+                                format!("Could not update this title. {e:#}")
+                            };
+                            s.flag_retry = Some(FlagRetry { item, change, message: s.message.clone() });
                         }
                     }
                 }
@@ -1858,7 +1951,7 @@ impl Library {
     }
 
     fn control(&mut self, seek: Option<f64>, cx: &mut Context<Self>) {
-        if let Some(p) = &self.player {
+        if let Some(p) = &mut self.player {
             let result = match seek {
                 Some(n) => p.seek(n),
                 None => p.toggle(),
@@ -1868,8 +1961,9 @@ impl Library {
     }
 
     fn seek_to(&mut self, seconds: f64, cx: &mut Context<Self>) {
-        if let Some(p) = &self.player {
-            self.control_result(p.seek_to(seconds), cx);
+        if let Some(p) = &mut self.player {
+            let result = p.seek_to(seconds);
+            self.control_result(result, cx);
         }
     }
 
@@ -1974,8 +2068,8 @@ impl Library {
         }
         if self.credits_prompt().is_some() {
             match key {
-                "right" | "down" => self.menu_focus.credits.focus(window),
-                "left" | "up" => self.menu_focus.next.focus(window),
+                "right" | "down" => self.menu_focus.credits.focus(window, cx),
+                "left" | "up" => self.menu_focus.next.focus(window, cx),
                 "escape" | "backspace" => self.watch_credits(window, cx),
                 "enter" if self.focus.is_focused(window) => self.play_from_credits(window, cx),
                 _ => return self.regular_key(event, window, cx),
@@ -2000,9 +2094,9 @@ impl Library {
             if self.player.is_some() && !self.controls.mini {
                 self.step_player_focus(!event.keystroke.modifiers.shift, window, cx);
             } else if event.keystroke.modifiers.shift {
-                window.focus_prev();
+                window.focus_prev(cx);
             } else {
-                window.focus_next();
+                window.focus_next(cx);
             }
             cx.stop_propagation();
             return;
@@ -2010,17 +2104,17 @@ impl Library {
         if self.navigation_focus.contains_focused(window, cx) {
             match key {
                 "/" => self.navigate(Screen::Search(String::new()), window, cx),
-                "left" => window.focus_prev(),
-                "right" => window.focus_next(),
+                "left" => window.focus_prev(cx),
+                "right" => window.focus_next(cx),
                 "down" => {
-                    self.focus.focus(window);
+                    self.focus.focus(window, cx);
                     if matches!(self.state.screen, Screen::Search(_)) {
-                        self.search.read(cx).focus_handle(cx).focus(window);
+                        self.search.read(cx).focus_handle(cx).focus(window, cx);
                     } else {
                         self.settings_key("down", window, cx);
                     }
                 }
-                "escape" => self.focus.focus(window),
+                "escape" => self.focus.focus(window, cx),
                 _ => return,
             }
             cx.stop_propagation();
@@ -2032,7 +2126,7 @@ impl Library {
             return;
         }
         if self.player.is_some() && !self.controls.mini {
-            let shortcut = event.keystroke.unparse();
+            let shortcut = event.keystroke.unparse(OperatingSystem::Windows);
             let action = customization::SHORTCUTS
                 .iter()
                 .find(|(id, _, key)| self.prefs.binding(id, key) == shortcut)
@@ -2095,9 +2189,8 @@ impl Library {
             .into_iter()
             .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
             let editing = self.state.editor.as_ref().is_some_and(|e| {
-                [&e.title, &e.overview]
-                    .iter()
-                    .any(|i| i.read(cx).focus_handle(cx).is_focused(window))
+                e.title.read(cx).focus_handle(cx).is_focused(window)
+                    || e.overview.read(cx).focus_handle(cx).is_focused(window)
             }) || self
                 .state
                 .subtitle_search
@@ -2119,7 +2212,7 @@ impl Library {
                 cx.stop_propagation();
                 return;
             }
-            if self.detail_action_key(key, window, cx) {
+            if self.preview_action_key(key, window, cx) || self.detail_action_key(key, window, cx) {
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -2137,7 +2230,7 @@ impl Library {
                 return;
             }
             if matches!(key, "up" | "down" | "left" | "right") {
-                self.focus.focus(window);
+                self.focus.focus(window, cx);
             }
             self.keyboard = true;
             if self.series_key(key, window, cx) {
@@ -2159,8 +2252,8 @@ impl Library {
                     self.shelf_light.hovered = None;
                     match (key, self.state.shelf) {
                         ("up", None) => {
-                            self.navigation_focus.focus(window);
-                            window.focus_next();
+                            self.navigation_focus.focus(window, cx);
+                            window.focus_next(cx);
                         }
                         ("down" | "pagedown", None) if !self.shelves.is_empty() => {
                             self.change_shelf(0, cx)
@@ -2181,15 +2274,15 @@ impl Library {
                                 (selected + 1).min(max)
                             };
                             let shelf = &self.shelf_scroll[r];
-                            if let Some(card) = shelf.bounds_for_item(self.state.selection) {
-                                let viewport = shelf.bounds();
-                                let x = shelf
-                                    .offset()
-                                    .x
-                                    .max(viewport.left() - card.left())
-                                    .min(viewport.right() - card.right());
-                                shelf.set_offset(point(x, px(0.)));
-                            }
+                            let layout = home::ShelfLayout::new(
+                                self.shelves[r].kind,
+                                f32::from(window.viewport_size().width)
+                                    - 2. * crate::ui::theme::CONTENT_GUTTER,
+                            );
+                            shelf.set_offset(point(
+                                layout.reveal(self.state.selection, shelf.offset().x),
+                                px(0.),
+                            ));
                         }
                         ("right" | "left", None) if !self.featured.is_empty() => {
                             let n = self.featured.len();

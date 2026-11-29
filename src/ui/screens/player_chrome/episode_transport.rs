@@ -36,8 +36,13 @@ impl Library {
         if !enabled {
             return button.opacity(0.48);
         }
-        accessibility::button(button, direction.label(), None, false)
-            .focusable()
+        let focus = &self.menu_focus.episode_transport[if direction == EpisodeDirection::Previous {
+            0
+        } else {
+            1
+        }];
+        accessibility::button(button, direction.label(), Some(focus.clone()), false)
+            .track_focus(focus)
             .tab_stop(true)
             .cursor_pointer()
             .border_1()
@@ -60,7 +65,10 @@ impl Library {
     }
 
     pub(super) fn episode_preview(&self, width: f32) -> Option<Div> {
-        let (direction, since) = self.controls.episode_hover?;
+        let (direction, since) = self
+            .controls
+            .episode_focus
+            .or(self.controls.episode_hover)?;
         if since.elapsed() < Duration::from_millis(1200) || self.busy {
             return None;
         }

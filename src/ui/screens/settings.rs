@@ -39,18 +39,108 @@ pub(super) fn rows<const N: usize>(items: [Stateful<Div>; N]) -> Div {
     group().children(items)
 }
 
-pub(super) fn heading(name: &'static str) -> Div {
-    accessibility::heading(label(name, 16., TEXT), name.into(), 2)
-        .font_weight(FontWeight::SEMIBOLD)
-        .mb(px(9.))
-}
-
 pub(super) fn section_stack() -> Div {
     div().w_full().min_w_0().flex().flex_col().gap(px(22.))
 }
 
-pub(super) fn section_card(name: &'static str, card: Div) -> Div {
-    div().w_full().child(heading(name)).child(card)
+#[derive(IntoElement)]
+struct SectionBody {
+    open: bool,
+    card: Div,
+}
+
+impl RenderOnce for SectionBody {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        use std::{cell::Cell, rc::Rc};
+        let target = if self.open { 1. } else { 0. };
+        let (t, measured) = w.with_global_id("disclosure".into(), |id, w| {
+            w.with_element_state(
+                id,
+                |last: Option<(face_motion::Spring, Rc<Cell<Pixels>>)>, w| {
+                    let now = Instant::now();
+                    let (mut spring, measured) = last.unwrap_or_else(|| {
+                        (
+                            face_motion::Spring::settled(target, now),
+                            Default::default(),
+                        )
+                    });
+                    let (t, moving) =
+                        spring.advance(target, now, (0.20, 0.16), scrolling::animations_enabled());
+                    if moving {
+                        w.request_animation_frame();
+                    }
+                    ((t, measured.clone()), (spring, measured))
+                },
+            )
+        });
+        let height = measured.get();
+        div()
+            .w_full()
+            .overflow_hidden()
+            .when(t < 1., |d| d.h(height * t))
+            .when(self.open || t > 0., |d| {
+                d.child(
+                    self.card.flex_none().relative().child(
+                        canvas(move |b, _, _| measured.set(b.size.height), |_, _, _, _| {})
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                    ),
+                )
+            })
+    }
+}
+
+impl Library {
+    pub(super) fn settings_section(
+        &self,
+        name: &'static str,
+        card: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open = !self.state.settings_nav.collapsed.contains(name);
+        let id: ElementId = SharedString::from(format!("section-{name}")).into();
+        let header = div()
+            .id(id.clone())
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .w_full()
+            .h(px(32.))
+            .mb(px(5.))
+            .px(px(4.))
+            .rounded_md()
+            .flex()
+            .items_center()
+            .justify_between()
+            .hover(|d| d.bg(rgba(HOVER_FILL)))
+            .focus(|d| d.border_1().border_color(rgb(FOCUS)))
+            .child(section_heading(name, 16.))
+            .child(icon(if open { "\u{e70e}" } else { "\u{e70d}" }, 11.).text_color(rgb(META)))
+            .aria_expanded(open);
+        let header = accessibility::button(
+            header,
+            format!("{name}, {}", if open { "expanded" } else { "collapsed" }),
+            None,
+            false,
+        );
+        let header = self
+            .page_button(header, cx)
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if !s.state.settings_nav.collapsed.remove(name) {
+                    s.state.settings_nav.collapsed.insert(name);
+                }
+                s.focus_page_button(id.clone(), w, cx);
+                cx.notify();
+            }));
+        div().w_full().child(
+            div()
+                .id(name)
+                .w_full()
+                .child(header)
+                .child(SectionBody { open, card }),
+        )
+    }
 }
 
 pub(super) fn settings_columns(wide: bool, first: Div, second: Div) -> Div {
@@ -137,7 +227,7 @@ impl Library {
             )
             .child(trailing.flex_none());
         let button = match state {
-            Some(on) => accessibility::switch(button, name, on),
+            Some(on) => accessibility::switch(button, name, on, None),
             None => accessibility::button(button, name, None, false),
         };
         self.settings_button(button, cx)
@@ -156,21 +246,12 @@ fn draw_toggle(on: bool) -> Div {
             |_, _, _| (),
             move |bounds, _, w, _| {
                 w.with_global_id("switch-travel".into(), |id, w| {
-                    w.with_element_state(id, |state: Option<(f32, f32, Instant)>, w| {
+                    w.with_element_state(id, |state: Option<face_motion::Spring>, w| {
                         let now = Instant::now();
-                        let (mut from, previous, mut start) =
-                            state.unwrap_or((target, target, now));
-                        let t = (now.duration_since(start).as_secs_f32() / 0.15).min(1.);
-                        let mut progress = from + (previous - from) * t * t * (3. - 2. * t);
-                        if previous != target {
-                            from = progress;
-                            start = now;
-                        }
-                        if !animate {
-                            progress = target;
-                            from = target;
-                        }
-                        if (target - progress).abs() > 0.001 {
+                        let mut spring =
+                            state.unwrap_or_else(|| face_motion::Spring::settled(target, now));
+                        let (progress, moving) = spring.advance(target, now, (0.18, 0.18), animate);
+                        if moving {
                             w.request_animation_frame();
                         }
                         let mix = |a, b| {
@@ -192,7 +273,7 @@ fn draw_toggle(on: bool) -> Div {
                             size(px(16.), px(16.)),
                         );
                         w.paint_quad(fill(thumb, mix(0xb7c2d2, BG)).corner_radii(px(8.)));
-                        ((), (from, target, start))
+                        ((), spring)
                     });
                 });
             },
@@ -238,7 +319,12 @@ impl Library {
                 cx,
             ),
             self.category(Display, "\u{e7f4}", "Monitor and Windows HDR settings", cx),
-            self.category(Home, "\u{e713}", "Arrange shelves and pin shortcuts", cx),
+            self.category(
+                Home,
+                "\u{e713}",
+                "Choose a recommendation provider and arrange shelves",
+                cx,
+            ),
             self.settings_row(
                 cx,
                 "rotation",
@@ -249,7 +335,7 @@ impl Library {
             )
             .on_click(cx.listener(|s, _, _, cx| {
                 s.rotate = !s.rotate;
-                s.last_slide = Instant::now();
+                s.dwell.reset();
                 s.save_preferences(cx);
             })),
         ]);
@@ -314,12 +400,12 @@ impl Library {
         settings_columns(
             wide,
             section_stack()
-                .child(section_card("Playback and appearance", experience))
-                .child(section_card("Controls", controls))
-                .child(section_card("Downloads", downloads)),
+                .child(self.settings_section("Playback and appearance", experience, cx))
+                .child(self.settings_section("Controls", controls, cx))
+                .child(self.settings_section("Downloads", downloads, cx)),
             section_stack()
-                .child(section_card("Connections", connections))
-                .child(section_card("Advanced", advanced)),
+                .child(self.settings_section("Connections", connections, cx))
+                .child(self.settings_section("Advanced", advanced, cx)),
         )
     }
 
@@ -374,7 +460,7 @@ impl Library {
                 self.settings_row(cx, id, "\u{e765}", name, "", label(value, 14., TEXT))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.rebind = Some(id);
-                        s.focus.focus(w);
+                        s.focus.focus(w, cx);
                         cx.notify();
                     })),
             );

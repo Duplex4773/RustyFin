@@ -35,12 +35,73 @@ fn metadata(item: &Item) -> String {
     if let Some(genres) = &item.genres {
         parts.extend(genres.iter().take(2).cloned());
     }
+    if let Some(ticks) = item.run_time_ticks.filter(|&ticks| ticks > 0) {
+        let minutes = ticks.div_ceil(600_000_000);
+        parts.push(if minutes >= 60 {
+            format!("{}h {}m", minutes / 60, minutes % 60)
+        } else {
+            format!("{minutes}m")
+        });
+    }
     parts.retain(|part| !part.is_empty());
     parts.join("   ·   ")
 }
 
+// GPUI quads have two colour stops. Adjacent quads share the exact same stop
+// colour and position, so the scrim stays continuous at every viewport width.
+fn spotlight_scrim() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |b, _, w, _| {
+            let stops = [
+                (0., 0x090b12ae),
+                (0.30, 0x090b1294),
+                (0.50, 0x090b125c),
+                (0.73, 0x090b1218),
+                (1., 0x090b1204),
+            ];
+            for pair in stops.windows(2) {
+                let [(left, start), (right, end)] = [pair[0], pair[1]];
+                let x = b.left() + b.size.width * left;
+                let finish = b.left() + b.size.width * right;
+                w.paint_quad(fill(
+                    Bounds::new(point(x, b.top()), size(finish - x, b.size.height)),
+                    linear_gradient(
+                        90.,
+                        linear_color_stop(rgba(start), 0.),
+                        linear_color_stop(rgba(end), 1.),
+                    ),
+                ));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
+fn entering(layer: Div, key: &str, stage: &'static str, delay: f32) -> AnyElement {
+    if !scrolling::animations_enabled() {
+        return layer.into_any_element();
+    }
+    layer
+        .with_animation(
+            SharedString::from(format!("{stage}-{key}")),
+            Animation::new(Duration::from_millis(200)).with_easing(move |t| {
+                let t = ((t - delay) / (1. - delay)).clamp(0., 1.);
+                1. - (1. - t).powi(5)
+            }),
+            |d, t| {
+                d.opacity(t).when(t < 1., |d| {
+                    d.layer_translate(point(px(0.), px(5. * (1. - t))))
+                })
+            },
+        )
+        .into_any_element()
+}
+
 impl Library {
-    pub(super) fn catalog_preview_visible(&self) -> bool {
+    pub(in crate::ui) fn catalog_preview_visible(&self) -> bool {
         self.state.screen.catalog_preview()
             && !self.filters_open
             && self.state.wall.total.unwrap_or(0) > 0
@@ -52,85 +113,86 @@ impl Library {
         }
         let screen = &self.state.screen;
         let spot = screen.spotlight();
-        let width = f32::from(w.viewport_size().width);
         let viewport_height = f32::from(w.viewport_size().height);
         let short = viewport_height < 600.;
         let height = if spot {
             (viewport_height * 0.37).clamp(if short { 184. } else { 246. }, 610.)
+        } else if short {
+            115.
         } else {
-            (viewport_height * 0.18).clamp(if short { 91. } else { 122. }, 184.)
+            (viewport_height * 0.19).clamp(147., 184.)
         };
-        let base = if spot { BG } else { SURFACE };
-        let inset = if spot { CONTENT_GUTTER } else { 16. };
+        let width =
+            f32::from(w.viewport_size().width) - if spot { 0. } else { 2. * CONTENT_GUTTER };
         let mut panel = div()
+            .id("catalog-spotlight-surface")
             .relative()
             .flex_none()
             .h(px(height))
             .overflow_hidden()
-            .bg(rgb(base))
+            .bg(rgb(BG))
             .when(!spot, |d| {
                 d.mx(px(CONTENT_GUTTER))
-                    .mt_2()
-                    .mb_2()
-                    .rounded_lg()
+                    .my(px(7.))
+                    .rounded_xl()
+                    .backdrop_blur(px(12.))
+                    .bg(rgba(0x12141ca6))
                     .border_1()
-                    .border_color(rgba(REST_EDGE))
+                    .border_color(rgba(0xffffff1a))
                     .shadow(vec![panel_shadow()])
             });
         let Some(item) = self.state.wall.item(self.state.selection) else {
-            return Some(panel);
+            // Keep the wall's visible range stable while the selected page loads.
+            return Some(div().flex_none().child(panel));
         };
-        let art = self.artwork.get(preview_art(item, screen, w));
-        let portrait = art.is_none();
-        let poster = CatalogGrid::for_wall(w, screen, self.prefs.poster_size).poster;
-        if let Some(image) = art.or_else(|| self.artwork.get(item.art(poster))) {
+        let key = format!("{}:{}", item.origin.as_deref().unwrap_or(""), item.id);
+        panel = panel
+            .child(self.artwork.glass.diffuse_art(0.43))
+            .child(self.artwork.glass.hero_light());
+        for (image, alpha) in self.artwork.marquee_layers() {
             let src = image.size(0);
-            let aspect = src.width.0 as f32 / src.height.0.max(1) as f32;
-            let image_width = if portrait {
-                (height * 0.84 * aspect).min(width * 0.38)
+            let portrait = src.width < src.height;
+            if portrait {
+                // Carry the cover's shapes through the wide empty space when the
+                // server only has a poster. Keep a sharp, uncropped copy in front.
+                let span = (width * 0.66).min(height * 9.);
+                panel = panel.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(span))
+                        .overflow_hidden()
+                        .blur(px(6.))
+                        .fade_sides(px(span * 0.50), px(span * 0.15))
+                        .opacity(0.45 * alpha)
+                        .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover)),
+                );
+            }
+            let area = if portrait {
+                (height * src.width.0 as f32 / src.height.0 as f32).min(width * 0.42)
+            } else if spot {
+                width * 0.86
             } else {
-                (width * if spot { 0.90 } else { 0.62 })
-                    .min(height * aspect * if spot { 1.36 } else { 1.75 })
+                width * 0.67
             };
-            let layer = div()
+            let feather = if portrait { area * 0.13 } else { area * 0.54 };
+            let image_layer = div()
                 .absolute()
-                .right_0()
+                .right(px(if portrait { width * 0.08 } else { 0. }))
                 .top_0()
                 .bottom_0()
-                .w(px(image_width))
-                .when(portrait, |d| {
-                    d.right(px(width * 0.13))
-                        .top(px(height * 0.10))
-                        .bottom(px(height * 0.06))
-                })
-                .child(img(image).size_full().object_fit(if portrait {
-                    ObjectFit::Contain
-                } else {
-                    ObjectFit::Cover
-                }))
-                .child(coat(
-                    90.,
-                    (base << 8) | 255,
-                    base << 8,
-                    0.,
-                    if portrait { 0.16 } else { 0.39 },
-                ));
-            panel = if scrolling::animations_enabled() {
-                panel.child(layer.with_animation(
-                    SharedString::from(format!(
-                        "catalog-art-{}-{}-{portrait}",
-                        item.origin.as_deref().unwrap_or(""),
-                        item.id
-                    )),
-                    Animation::new(Duration::from_millis(200)),
-                    |d, t| d.opacity(0.25 + t * 0.75),
-                ))
-            } else {
-                panel.child(layer)
-            };
+                .w(px(area))
+                .overflow_hidden()
+                .fade_sides(px(feather), px(if portrait { feather } else { 0. }))
+                .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                .opacity(alpha);
+            panel = panel.child(image_layer);
         }
-        let title_width = (width * 0.43).clamp(235., 520.);
+        panel = panel.child(spotlight_scrim());
         let name = &item.name;
+        let title_width = (width * 0.44).clamp(240., 520.);
         let heading = if spot {
             let logo = self.title_logo(item, title_width, (height * 0.235).clamp(36., 118.));
             accessibility::heading(
@@ -141,73 +203,92 @@ impl Library {
                 2,
             )
         } else {
-            section_heading(
-                name.clone(),
-                if short {
-                    18.
-                } else {
-                    (width * 0.019).clamp(23., 30.)
-                },
-            )
-            .truncate()
+            section_heading(name.clone(), if short { 21. } else { 27. })
+                .line_height(px(if short { 24. } else { 31. }))
+                .truncate()
         };
+        let meta = div()
+            .max_w_full()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .child(label(metadata(item), 12., BODY).min_w_0().truncate())
+            .children(
+                self.formats
+                    .for_item(item)
+                    .and_then(|f| format_strip::strip(&f, true)),
+            );
         let summary = item.overview.as_deref().unwrap_or("").trim();
-        let meta = metadata(item);
-        let action = named_pill(
+        let info = div()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(heading)
+            .child(meta)
+            .when(!summary.is_empty() && !short, |d| {
+                d.child(
+                    label(summary.to_owned(), 13., META)
+                        .line_height(px(17.))
+                        .line_clamp(if spot && height >= 290. { 2 } else { 1 }),
+                )
+            });
+        let mut actions = div().flex().items_center().gap(px(8.));
+        if item.playable() || item.kind == "Series" {
+            let action = if item.position() > 0 {
+                "Resume"
+            } else {
+                "Play"
+            };
+            let play = named_pill(
+                "catalog-preview-play",
+                action,
+                Some(PLAY),
+                PillStyle::Primary,
+                format!("{action} {name}"),
+            )
+            .h(px(if short { 27. } else { 33. }))
+            .on_click(cx.listener(|s, _, w, cx| {
+                if let Some(item) = s.state.wall.item(s.state.selection).cloned() {
+                    s.play_item(item, w, cx);
+                }
+            }));
+            actions = actions.child(accessibility::focus(play, &self.preview_play_focus));
+        }
+        let details = named_pill(
             "catalog-preview-details",
             "Details",
             None,
-            PillStyle::Primary,
+            PillStyle::Glass,
             format!("Details for {name}"),
         )
-        .h(px(if short { 27. } else { 32. }))
+        .h(px(if short { 27. } else { 33. }))
         .on_click(cx.listener(|s, _, w, cx| {
             if let Some(item) = s.state.wall.item(s.state.selection).cloned() {
                 s.open_item(item, w, cx);
             }
         }));
-        let action = accessibility::keyboard_focus(action, cx);
+        actions = actions.child(accessibility::focus(details, &self.preview_details_focus));
+        let inset = if spot {
+            CONTENT_GUTTER
+        } else if short {
+            12.
+        } else {
+            18.
+        };
         let copy = div()
-            .min_w_0()
+            .absolute()
+            .left(px(inset))
+            .bottom(px(if short { 9. } else { 15. }))
+            .w(px((width * 0.58).clamp(290., 740.).min(width - inset * 2.)))
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(if short { 3. } else { 5. }))
-            .child(heading)
-            .when(!meta.is_empty(), |d| {
-                d.child(label(meta, 12., META).truncate())
-            })
-            .when(!summary.is_empty() && !short, |d| {
-                d.child(
-                    label(summary.to_owned(), 14., BODY)
-                        .line_height(px(19.))
-                        .line_clamp(if spot && height >= 290. { 2 } else { 1 }),
-                )
-            })
-            .child(action);
-        Some(
-            panel
-                .when(spot, |d| {
-                    d.child(self.artwork.glass.hero_light()).child(hero_scrim())
-                })
-                .when(!spot, |d| {
-                    d.child(coat(90., (base << 8) | 230, base << 8, 0.18, 0.72))
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(inset))
-                        .bottom(px(if short {
-                            8.
-                        } else if spot {
-                            17.
-                        } else {
-                            12.
-                        }))
-                        .w(px((width * 0.56).clamp(300., 780.)))
-                        .child(copy),
-                ),
-        )
+            .gap(px(if short { 5. } else { 8. }))
+            .child(entering(info, &key, "spotlight-copy", 0.))
+            .child(entering(actions, &key, "spotlight-actions", 0.14));
+        Some(div().relative().flex_none().child(panel.child(copy)))
     }
 }
 
@@ -308,7 +389,7 @@ impl Library {
                         );
                         w.with_content_mask(Some(ContentMask { bounds }), |w| {
                             let fit = ObjectFit::Cover.get_bounds(bounds, image.size(0));
-                            let _ = w.paint_image(fit, px(8.).into(), image, 0, false);
+                            let _ = w.paint_image(bounds, fit, px(8.).into(), image, 0, false);
                         });
                     }
                 },

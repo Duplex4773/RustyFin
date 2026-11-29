@@ -157,6 +157,16 @@ impl Server {
             (seed.id.as_str(), seed.name.as_str(), "Movie")
         };
 
+        self.because_for_seed(id, name, kind, None)
+    }
+
+    pub(super) fn because_for_seed(
+        &self,
+        id: &str,
+        name: &str,
+        kind: &str,
+        cached_similar: Option<Vec<Item>>,
+    ) -> Result<Vec<Item>> {
         let prepare = |items: Vec<Item>, reason: &str| {
             items
                 .into_iter()
@@ -180,7 +190,11 @@ impl Server {
                 }
             }
         }
-        Ok(prepare(self.similar_titles(id)?, name))
+        let similar = match cached_similar {
+            Some(items) => items,
+            None => self.similar_titles(id)?,
+        };
+        Ok(prepare(similar, name))
     }
 
     fn continue_collections(&self, cancelled: &AtomicBool) -> Result<Vec<Item>> {

@@ -80,6 +80,23 @@ fn wheel_lines() -> Option<u32> {
 }
 
 pub(super) fn animations_enabled() -> bool {
+    // Every visible card uses this preference. Refresh it periodically to respect
+    // Windows changes without a system call for every card on every frame.
+    thread_local! { static CACHED: std::cell::Cell<Option<(Instant, bool)>> = const { std::cell::Cell::new(None) }; }
+    CACHED.with(|cache| {
+        let now = Instant::now();
+        if let Some((last, enabled)) = cache.get()
+            && now.duration_since(last) < Duration::from_millis(500)
+        {
+            return enabled;
+        }
+        let enabled = read_animation_preference();
+        cache.set(Some((now, enabled)));
+        enabled
+    })
+}
+
+fn read_animation_preference() -> bool {
     let mut enabled = windows::core::BOOL::default();
     // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL.
     unsafe {
@@ -122,7 +139,7 @@ impl ViewState {
         } else {
             offset.y - before
         };
-        let limit = handle.max_offset().height;
+        let limit = handle.max_offset().y;
         if notches.fract() == 0. && animations_enabled() {
             handle.set_offset(point(offset.x, before));
             self.wheel_motion =
@@ -150,7 +167,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         let offset = handle.offset();
-        let limit = handle.max_offset().width;
+        let limit = handle.max_offset().x;
         self.state.shelf_motion = if animations_enabled() {
             WheelMotion::push(
                 self.state.shelf_motion.take(),
@@ -183,7 +200,7 @@ impl Library {
         if offset.x != motion.position {
             return;
         }
-        motion.advance(Instant::now(), handle.max_offset().width);
+        motion.advance(Instant::now(), handle.max_offset().x);
         handle.set_offset(point(
             if animate {
                 motion.position
@@ -219,7 +236,7 @@ impl Library {
             && motion.surface == surface
             && motion.position == handle.offset().y
         {
-            motion.advance(Instant::now(), handle.max_offset().height);
+            motion.advance(Instant::now(), handle.max_offset().y);
             handle.set_offset(point(handle.offset().x, motion.position));
             if motion.position != motion.target {
                 self.state.wheel_motion = Some(motion);
@@ -236,7 +253,7 @@ impl Library {
                     // The root is painted before the scroll containers. Observe the offset
                     // around GPUI's wheel dispatch so its hit testing selects the recipient,
                     // including when a popup or the alphabet rail owns the gesture.
-                    w.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
+                    w.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
                         let offset = handle.offset();
                         if phase == DispatchPhase::Capture {
                             before = offset.y;

@@ -129,7 +129,7 @@ impl Library {
                     self.watch_credits(w, cx);
                 } else {
                     self.stop();
-                    self.focus.focus(w);
+                    self.focus.focus(w, cx);
                 }
                 cx.notify();
             }

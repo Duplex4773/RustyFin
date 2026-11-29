@@ -30,15 +30,21 @@ use windows::{
 };
 
 const CONTROLS_IDLE: Duration = Duration::from_millis(2600);
+const CONTROLS_REVEAL: Duration = Duration::from_millis(150);
 const CONTROLS_FADE: Duration = Duration::from_millis(180);
 
 struct ControlsVisibility {
     last_activity: Instant,
     fade_start: Option<Instant>,
+    reveal: Option<(Instant, f32)>,
+    visible: f32,
 }
 
 impl ControlsVisibility {
     fn wake(&mut self, now: Instant) {
+        if self.fade_start.is_some() || self.visible == 0. && self.reveal.is_none() {
+            self.reveal = Some((now, self.visible));
+        }
         self.last_activity = now;
         self.fade_start = None;
     }
@@ -48,16 +54,30 @@ impl ControlsVisibility {
             self.wake(now);
         }
         if now.duration_since(self.last_activity) < CONTROLS_IDLE {
-            return 1.;
+            self.visible = if animate && let Some((start, from)) = self.reveal {
+                let t = (now.duration_since(start).as_secs_f32() / CONTROLS_REVEAL.as_secs_f32())
+                    .min(1.);
+                // Keep the control interactive on its first frame.
+                (1. - (1. - from) * (1. - t).powi(3)).max(0.001)
+            } else {
+                1.
+            };
+            if self.visible >= 1. {
+                self.reveal = None;
+            }
+            return self.visible;
         }
+        self.reveal = None;
         if !animate {
+            self.visible = 0.;
             return 0.;
         }
         // Playback status is polled at 5 Hz. Start the fade on the first frame
         // after the timeout, then render the transition at the display cadence.
         let start = *self.fade_start.get_or_insert(now);
         let t = (now.duration_since(start).as_secs_f32() / CONTROLS_FADE.as_secs_f32()).min(1.);
-        1. - t * t * (3. - 2. * t)
+        self.visible = 1. - t * t * (3. - 2. * t);
+        self.visible
     }
 }
 
@@ -71,6 +91,8 @@ mod tests {
         let mut controls = ControlsVisibility {
             last_activity: now,
             fade_start: None,
+            reveal: None,
+            visible: 1.,
         };
         let idle_frame = now + CONTROLS_IDLE + Duration::from_millis(160);
         assert_eq!(controls.opacity(idle_frame, false, true), 1.);
@@ -84,7 +106,10 @@ mod tests {
 
         let input = idle_frame + Duration::from_secs(2);
         controls.wake(input);
-        assert_eq!(controls.opacity(input, false, true), 1.);
+        assert!(controls.opacity(input, false, true) < 0.01);
+        controls.wake(input + Duration::from_millis(40));
+        assert!(controls.opacity(input + Duration::from_millis(65), false, true) > 0.5);
+        assert_eq!(controls.opacity(input + CONTROLS_REVEAL, false, true), 1.);
         let paused = input + CONTROLS_IDLE;
         assert_eq!(controls.opacity(paused, true, false), 1.);
         assert_eq!(controls.opacity(paused + CONTROLS_IDLE, false, false), 0.);
@@ -117,7 +142,7 @@ pub fn prepare_route(
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct Status {
     pub ready: bool,
     pub video_presented: bool,
@@ -126,6 +151,7 @@ pub struct Status {
     pub position: f64,
     pub duration: f64,
     pub buffered_end: f64,
+    pub buffered_ranges: std::sync::Arc<[(f64, f64)]>,
 }
 
 enum Engine {
@@ -150,6 +176,7 @@ pub struct Player {
     pub route_notice: Option<&'static str>,
     pub performance: performance::Performance,
     pub local_file: bool,
+    buffered_local_file: bool,
     pub status: Status,
     refresh: Option<refresh::RefreshMatch>,
     pub transport: Option<transport::Transport>,
@@ -237,6 +264,7 @@ impl Player {
                 }
             }
         });
+        let buffer_seconds = prefs.playback_buffer(!seekable);
         let (engine, label) = match &request.route {
             Route::Mpv
             | Route::MpvDolby
@@ -244,7 +272,12 @@ impl Player {
             | Route::FelHdr10
             | Route::MelHdr10
             | Route::Sdr { .. } => (
-                Engine::Mpv(mpv::Mpv::open(surface.0, request, &prefs.mpv)?),
+                Engine::Mpv(mpv::Mpv::open(
+                    surface.0,
+                    request,
+                    &prefs.mpv,
+                    buffer_seconds,
+                )?),
                 match request.route {
                     Route::Mpv => "mpv",
                     Route::MpvDolby => "mpv · Dolby Vision rendering",
@@ -261,7 +294,7 @@ impl Player {
                 anyhow::bail!("The Profile 7 source still needs enhancement-layer inspection.")
             }
             Route::Dolby(_) | Route::Mel81 => {
-                let native = native::Native::open(surface.0, request)?;
+                let native = native::Native::open(surface.0, request, buffer_seconds)?;
                 let label = native.label();
                 (Engine::Native(native), label)
             }
@@ -284,6 +317,7 @@ impl Player {
             source: request.source.clone(),
             route_notice: request.route.startup_notice(),
             local_file: !online,
+            buffered_local_file: !online && buffer_seconds.is_none(),
             performance,
             report,
             surface_rect,
@@ -298,6 +332,8 @@ impl Player {
             controls: ControlsVisibility {
                 last_activity: Instant::now(),
                 fade_start: None,
+                reveal: None,
+                visible: 1.,
             },
             keyboard_controls: false,
             audio_only: request.audio_only,
@@ -350,7 +386,7 @@ impl Player {
             || !self.status.ready
             || !self.status.video_presented;
         let opacity = self.controls.opacity(Instant::now(), pinned, animate);
-        if self.controls.fade_start.is_some() && opacity > 0. {
+        if (self.controls.fade_start.is_some() || self.controls.reveal.is_some()) && opacity > 0. {
             window.request_animation_frame();
         }
         opacity
@@ -381,7 +417,7 @@ impl Player {
             }
             self.surface_rect = rect;
         }
-        let s = match &mut self.engine {
+        let mut s = match &mut self.engine {
             Engine::Mpv(p) => {
                 let status =
                     p.poll((self.panel_open || self.performance.enabled) && !self.audio_only)?;
@@ -396,6 +432,10 @@ impl Player {
                 status
             }
         };
+        if self.buffered_local_file && s.duration.is_finite() && s.duration > 0. {
+            s.buffered_end = s.duration;
+            s.buffered_ranges = [(0., s.duration)].into();
+        }
         ensure!(
             s.ready
                 || self.opened.elapsed()
@@ -423,13 +463,13 @@ impl Player {
             };
             self.performance.sample(self.surface.0, native);
         }
-        if s.ended && s.position <= 0.0 {
+        if self.status.ended && self.status.position <= 0.0 {
             self.status.position = last_position;
         }
-        if s.ready && !self.reported_start {
+        if self.status.ready && !self.reported_start {
             self.send("");
             self.reported_start = true;
-        } else if s.ready
+        } else if self.status.ready
             && (pause_changed || self.last_report.elapsed() >= Duration::from_secs(10))
         {
             self.send("Progress");
@@ -479,6 +519,17 @@ impl Player {
     }
     pub fn mpv(&self) -> bool {
         matches!(self.engine, Engine::Mpv(_))
+    }
+    pub(crate) fn caption_source(&self) -> Option<&local::LocalSource> {
+        match &self.engine {
+            Engine::Native(p) => p.local_source(),
+            Engine::Mpv(_) => None,
+        }
+    }
+
+    pub(crate) fn text_at(&self, index: i32, at: f64) -> String {
+        self.caption_source()
+            .map_or_else(String::new, |s| s.text_at(index, at))
     }
     pub fn scaling_quality(&self) -> Option<crate::preferences::ScalingQuality> {
         match &self.engine {
@@ -549,20 +600,24 @@ impl Player {
             Engine::Native(p) => p.toggle(),
         }
     }
-    pub fn seek(&self, seconds: f64) -> Result<()> {
+    pub fn seek(&mut self, seconds: f64) -> Result<()> {
         if !self.seekable {
             return Ok(());
         }
+        self.status.buffered_ranges = Default::default();
+        self.status.buffered_end = 0.;
         match &self.engine {
             Engine::Mpv(p) => p.seek(seconds),
             Engine::Native(p) => p.seek(seconds),
         }
     }
 
-    pub fn seek_to(&self, seconds: f64) -> Result<()> {
+    pub fn seek_to(&mut self, seconds: f64) -> Result<()> {
         if !self.seekable {
             return Ok(());
         }
+        self.status.buffered_ranges = Default::default();
+        self.status.buffered_end = 0.;
         match &self.engine {
             Engine::Mpv(p) => p.seek_to(seconds.max(0.)),
             Engine::Native(p) => p.seek_to(seconds),

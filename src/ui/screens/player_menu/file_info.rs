@@ -229,7 +229,7 @@ impl Library {
     pub(in crate::ui) fn scroll_file_info(&mut self, key: &str, cx: &mut Context<Self>) {
         let scroll = &self.menu_focus.scroll;
         let before = scroll.offset();
-        let limit = scroll.max_offset().height;
+        let limit = scroll.max_offset().y;
         let page = (scroll.bounds().size.height - px(36.)).max(px(0.));
         let y = match key {
             "up" => before.y + px(48.),

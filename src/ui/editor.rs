@@ -4,7 +4,7 @@ use crate::jellyfin::edit::RemoteSubtitle;
 pub(super) struct Editor {
     pub item: Item,
     pub title: Entity<InputState>,
-    pub overview: Entity<InputState>,
+    pub overview: Entity<gpui_component::input::TextareaState>,
 }
 pub(super) struct SubtitleSearch {
     pub language: Entity<InputState>,
@@ -39,8 +39,7 @@ impl Library {
                 s.state.editor = Some(Editor {
                     title: cx.new(|cx| InputState::new(w, cx).default_value(item.name.clone())),
                     overview: cx.new(|cx| {
-                        InputState::new(w, cx)
-                            .multi_line(true)
+                        gpui_component::input::TextareaState::new(w, cx)
                             .default_value(item.overview.clone().unwrap_or_default())
                     }),
                     item,

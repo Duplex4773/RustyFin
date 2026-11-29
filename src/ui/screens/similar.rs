@@ -56,14 +56,14 @@ impl Library {
         }));
     }
 
-    pub(in crate::ui) fn focus_similar(&mut self, index: usize, w: &mut Window) {
+    pub(in crate::ui) fn focus_similar(&mut self, index: usize, w: &mut Window, cx: &mut App) {
         if let Some(handle) = self.state.similar_focus.get(index) {
             if !self.state.similar_cards(w).1.contains(&index) {
                 self.state.similar_start = index;
             }
-            handle.focus(w);
+            handle.focus(w, cx);
         } else {
-            self.focus.focus(w);
+            self.focus.focus(w, cx);
         }
     }
 
@@ -158,7 +158,7 @@ impl Library {
                         "right" => (i + 1).min(last),
                         _ => return,
                     };
-                    s.focus_similar(index, w);
+                    s.focus_similar(index, w, cx);
                     cx.stop_propagation();
                     cx.notify();
                 })),

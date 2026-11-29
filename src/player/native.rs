@@ -130,7 +130,15 @@ pub struct Native {
 }
 
 impl Native {
-    pub fn open(hwnd: HWND, request: &crate::jellyfin::PlayRequest) -> Result<Self> {
+    pub fn local_source(&self) -> Option<&LocalSource> {
+        self.source.as_ref()
+    }
+
+    pub fn open(
+        hwnd: HWND,
+        request: &crate::jellyfin::PlayRequest,
+        buffer_seconds: Option<u32>,
+    ) -> Result<Self> {
         let profile = request
             .route
             .native_profile()
@@ -156,6 +164,7 @@ impl Native {
                 request.audio_index,
                 request.allow_passthrough,
                 mel,
+                buffer_seconds.unwrap_or(u32::MAX),
             )?),
         )?;
         player.start_paused = request.start_paused;
@@ -366,12 +375,18 @@ impl Native {
                     return Err(OutputLost::BitstreamFailed.into());
                 }
             }
+            let ranges = self.buffered_ranges(position, seeking);
+            let buffered_end = ranges
+                .iter()
+                .find(|&&(start, end)| start <= position && position <= end)
+                .map_or(0., |&(_, end)| end);
             Ok(Status {
                 ready: self.started,
                 video_presented: self.video_presented,
                 position,
                 duration: self.engine.GetDuration(),
-                buffered_end: self.buffered_end(position).unwrap_or(0.),
+                buffered_end,
+                buffered_ranges: ranges,
                 paused,
                 ended: self.engine.IsEnded().as_bool(),
             })
@@ -402,14 +417,39 @@ impl Native {
         }
     }
 
-    fn buffered_end(&self, position: f64) -> Option<f64> {
+    fn buffered_ranges(&self, position: f64, seeking: bool) -> std::sync::Arc<[(f64, f64)]> {
+        if seeking {
+            return Default::default();
+        }
         unsafe {
-            self.engine.GetBuffered().ok().and_then(|ranges| {
-                (0..ranges.GetLength()).find_map(|i| {
-                    let (start, end) = (ranges.GetStart(i).ok()?, ranges.GetEnd(i).ok()?);
-                    (position >= start && position <= end && end.is_finite()).then_some(end)
+            if let Some(source) = &self.source {
+                if let Some(end) = source.buffered_end(position) {
+                    let duration = self.engine.GetDuration();
+                    let end = if duration.is_finite() && duration > 0. {
+                        end.min(duration)
+                    } else {
+                        end
+                    };
+                    if end.is_finite() && end > position {
+                        return [(position, end)].into();
+                    }
+                }
+                return Default::default();
+            }
+            self.engine
+                .GetBuffered()
+                .ok()
+                .map(|r| {
+                    (0..r.GetLength())
+                        .filter_map(|i| {
+                            let (start, end) = (r.GetStart(i).ok()?, r.GetEnd(i).ok()?);
+                            (start.is_finite() && end.is_finite() && end > start.max(0.))
+                                .then_some((start.max(0.), end))
+                        })
+                        .collect::<Vec<_>>()
                 })
-            })
+                .unwrap_or_default()
+                .into()
         }
     }
 
@@ -418,7 +458,11 @@ impl Native {
             return (None, None, None);
         }
         let position = unsafe { self.engine.GetCurrentTime() };
-        let buffered = self.buffered_end(position).map(|end| end - position);
+        let buffered = self
+            .buffered_ranges(position, unsafe { self.engine.IsSeeking().as_bool() })
+            .iter()
+            .find(|&&(start, end)| start <= position && position <= end)
+            .map(|&(_, end)| end - position);
         (
             self.frame_count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED),
             self.frame_count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED),
@@ -523,6 +567,7 @@ pub fn inspect(
                 None,
                 false,
                 mel,
+                crate::preferences::DEFAULT_BUFFER_SECONDS,
             )
         })
         .transpose()?;

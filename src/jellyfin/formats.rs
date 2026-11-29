@@ -145,6 +145,14 @@ impl Formats {
     }
 }
 
+pub(crate) fn bitrate_label(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1} Mb/s", n as f64 / 1_000_000.)
+    } else {
+        format!("{} kb/s", (n + 500) / 1000)
+    }
+}
+
 impl Item {
     pub fn format_group(&self) -> bool {
         matches!(
@@ -195,6 +203,15 @@ impl Server {
         } else {
             None
         };
+        if selected.is_none()
+            && let Some(editions) = item.media_sources.as_ref().filter(|v| v.len() > 1)
+        {
+            let mut summary = Formats::default();
+            for edition in editions {
+                summary.merge(item.file_formats(Some(&edition.id)));
+            }
+            return Ok(summary);
+        }
         Ok(item.file_formats(selected.as_deref()))
     }
 
@@ -245,6 +262,24 @@ mod tests {
     fn video(mut fields: serde_json::Value) -> Stream {
         fields["Type"] = json!("Video");
         serde_json::from_value(fields).unwrap()
+    }
+
+    #[test]
+    fn poster_strip_ignores_audio_variants_and_bitrate() {
+        let picture =
+            video(json!({"Height":2160, "Codec":"hevc", "DvProfile":8, "BitRate":34_000_000}));
+        let audio: Stream = serde_json::from_value(json!({"Type":"Audio", "Codec":"eac3",
+            "Channels":6, "AudioSpatialFormat":"DolbyAtmos", "BitRate":768000}))
+        .unwrap();
+        let mut show = Formats::from_streams(&[picture, audio], false);
+        show.merge(Formats::from_streams(
+            &[video(
+                json!({"Height":2160,"Codec":"hevc","DvProfile":8,"BitRate":22_000_000}),
+            )],
+            false,
+        ));
+        assert!(!show.mixed());
+        assert_eq!(show.labels().collect::<Vec<_>>(), ["4K", "DV", "HEVC"]);
     }
 
     #[test]

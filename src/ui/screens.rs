@@ -98,7 +98,7 @@ pub(super) fn icon(code: &'static str, size: f32) -> Div {
 }
 fn label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div()
-        .text_size(px(size))
+        .text_size(rems(size / 16.))
         .text_color(rgb(color))
         .child(text.into())
 }
@@ -150,20 +150,21 @@ fn artwork_control(button: Stateful<Div>) -> Stateful<Div> {
 }
 
 fn icon_button(id: &'static str, glyph: Div) -> Stateful<Div> {
-    tip(
-        div()
-            .id(id)
-            .size(px(36.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .hover(|d| d.bg(rgb(ACTIVE)))
-            .child(glyph),
-        id,
-    )
+    tip(icon_button_surface(id, glyph), id)
+}
+
+fn icon_button_surface(id: &'static str, glyph: Div) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(36.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .hover(|d| d.bg(rgb(ACTIVE)))
+        .child(glyph)
 }
 enum PillStyle {
     Neutral,
@@ -200,7 +201,8 @@ fn named_pill(
     style: impl Into<PillStyle>,
     accessible_name: impl Into<SharedString>,
 ) -> Stateful<Div> {
-    let control = div()
+    let style = style.into();
+    let mut control = div()
         .id(id)
         .focusable()
         .tab_stop(true)
@@ -217,9 +219,33 @@ fn named_pill(
         .border_1()
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
+        .relative();
+    if matches!(style, PillStyle::Selected | PillStyle::Neutral) {
+        let on = matches!(style, PillStyle::Selected);
+        control = control.child(div().absolute().inset_0().child(MotionFace {
+            active: on,
+            pointer: false,
+            focus: None,
+            duration: (0.16, 0.16),
+            draw: Box::new(move |t| {
+                div().size_full().relative().child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(0.12 * (1. - t)))
+                        .right_0()
+                        .rounded_full()
+                        .bg(rgb(SELECTED))
+                        .opacity(t),
+                )
+            }),
+        }));
+    }
+    let control = control
         .when_some(code, |d, code| d.child(icon(code, 13.)))
         .child(text.into());
-    let control = match style.into() {
+    let control = match style {
         PillStyle::Primary => primary_action(control),
         PillStyle::Glass => control
             .bg(rgba(GLASS_FILL))
@@ -238,7 +264,7 @@ fn named_pill(
             .border_color(rgba(REST_EDGE))
             .hover(|s| s.bg(rgba(GLASS_FILL))),
         PillStyle::Selected => control
-            .bg(rgb(SELECTED))
+            .bg(rgb(SURFACE))
             .text_color(rgb(TEXT))
             .border_color(rgba(HOVER_EDGE))
             .hover(|d| d.border_color(rgb(META))),
@@ -368,10 +394,22 @@ fn score_badge(name: &'static str) -> Stateful<Div> {
         .tooltip(move |w, cx| Tooltip::new(name).build(w, cx))
 }
 
-fn score_badges(item: &Item, imdb: Option<f64>) -> impl Iterator<Item = Stateful<Div>> {
-    // Jellyfin uses these fields for several metadata providers and omits the source.
-    let critic = item.critic_rating.filter(|r| (0.0..=100.0).contains(r));
-    let community = item.community_rating.filter(|&r| r > 0. && r <= 10.);
+#[derive(Clone, Copy, PartialEq)]
+struct PosterRatings {
+    critic: Option<f64>,
+    community: Option<f64>,
+}
+impl From<&Item> for PosterRatings {
+    fn from(item: &Item) -> Self {
+        // Jellyfin does not identify a provider for its community rating.
+        Self {
+            critic: item.critic_rating.filter(|r| (0.0..=100.0).contains(r)),
+            community: item.community_rating.filter(|&r| r > 0. && r <= 10.),
+        }
+    }
+}
+fn score_badges(ratings: PosterRatings, imdb: Option<f64>) -> impl Iterator<Item = Stateful<Div>> {
+    let PosterRatings { critic, community } = ratings;
     let critic = critic.map(|score| {
         score_badge("Critic rating")
             .child(
@@ -397,8 +435,8 @@ fn score_badges(item: &Item, imdb: Option<f64>) -> impl Iterator<Item = Stateful
     [critic, audience].into_iter().flatten()
 }
 
-fn poster_scores(item: &Item, bottom: f32) -> Option<Div> {
-    let mut badges = score_badges(item, None).peekable();
+fn poster_scores(ratings: PosterRatings, bottom: f32) -> Option<Div> {
+    let mut badges = score_badges(ratings, None).peekable();
     badges.peek()?;
     Some(
         div()
@@ -413,18 +451,28 @@ fn poster_scores(item: &Item, bottom: f32) -> Option<Div> {
     )
 }
 
-fn card_frame(face: Div, width: f32, selected: bool, id: ElementId) -> Stateful<Div> {
-    let face = if selected && scrolling::animations_enabled() {
-        face.with_animation(
-            "poster-focus-lift",
-            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
-            |d, t| d.top(px(-POSTER_LIFT * t)),
-        )
-        .into_any_element()
-    } else {
-        face.when(selected, |d| d.top(px(-POSTER_LIFT)))
-            .into_any_element()
-    };
+mod face_motion;
+use face_motion::{MotionFace, art_slot, raised_art, raised_bounds};
+
+fn quick_play_button(
+    name: &str,
+    resume: bool,
+    activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let verb = if resume { "Resume" } else { "Play" };
+    accessibility::button(
+        artwork_control(icon_button("poster-quick-play", icon(PLAY, 15.))).size(px(30.)),
+        format!("{verb} {name}"),
+        None,
+        false,
+    )
+    .focusable()
+    .tab_stop(true)
+    .focus(|d| d.border_2().border_color(rgb(FOCUS)))
+    .on_click(activate)
+}
+
+fn card_frame(face: Div, width: f32, id: ElementId) -> Stateful<Div> {
     div()
         .id(id)
         .group("media-card")
@@ -457,7 +505,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let face = self.shelf_face(item, width, layout, selected, &id, cx);
-        let card = card_frame(face, width, selected, id.clone()).when(
+        let card = card_frame(face, width, id.clone()).when(
             matches!(layout, CardLayout::Shelf(ShelfKind::Continue)),
             |card| {
                 let target = item.clone();
@@ -623,7 +671,9 @@ impl Library {
             )
         } else if matches!(layout, CardLayout::Shelf(ShelfKind::ContinueCollection)) {
             item.shelf_context.clone().unwrap_or_default()
-        } else if matches!(layout, CardLayout::Shelf(ShelfKind::BecauseYouWatched)) {
+        } else if matches!(layout, CardLayout::Shelf(ShelfKind::BecauseYouWatched))
+            && item.shelf_context.is_some()
+        {
             item.shelf_context
                 .as_deref()
                 .map(|s| format!("More like {s}"))
@@ -652,9 +702,23 @@ impl Library {
         };
         let name = title(primary.clone(), CARD_TITLE_SIZE).truncate();
         let detail = label(secondary, 13., META).line_height(px(18.));
+        let quick = (item.playable() && !continued && !live).then(|| {
+            let target = item.clone();
+            quick_play_button(
+                &item.name,
+                item.position() > 0,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.play_item(target.clone(), w, cx);
+                }),
+            )
+            .into_any_element()
+        });
         div()
             .relative()
-            .child(picture)
+            .child(face_motion::art_actions(
+                picture, width, height, selected, quick,
+            ))
             .child(name.line_height(px(20.)).mt(px(7.)))
             .child(detail.truncate())
     }
@@ -828,7 +892,7 @@ impl Library {
                     .py_1(),
             );
         }
-        tags = tags.children(score_badges(item, self.imdb_score()));
+        tags = tags.children(score_badges(item.into(), self.imdb_score()));
         for badge in item.badges() {
             tags = tags.child(label(badge, 13., TEXT).px_2().bg(rgb(SURFACE)).rounded_md());
         }
@@ -889,14 +953,16 @@ impl Library {
         } else {
             Some(item)
         };
-        if let Some(target) = resume_item.filter(|i| i.playable() && i.position() > 0) {
+        let restart = resume_item.filter(|i| i.playable() && i.position() > 0);
+        let panel_open = self.state.detail_panel == Some(DetailPanel::More);
+        if let Some(target) = restart {
             let target = target.clone();
             actions = actions.child(
-                pill("restart-title", "Play from beginning", Some(REFRESH), false).on_click(
-                    cx.listener(move |s, _, w, cx| {
+                pill("restart-title", "Play from beginning", Some(REFRESH), false)
+                    .when(panel_open, |b| b.track_focus(&self.detail_current_focus))
+                    .on_click(cx.listener(move |s, _, w, cx| {
                         s.play_item_at(target.clone(), Some(0.), w, cx);
-                    }),
-                ),
+                    })),
             );
         }
         if item.playable() {
@@ -917,31 +983,32 @@ impl Library {
                     rgba((SURFACE << 8) | 0xcb)
                 })
                 .text_color(rgb(if watched { BG } else { TEXT }))
+                .when(panel_open && restart.is_none(), |b| {
+                    b.track_focus(&self.detail_current_focus)
+                })
                 .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(false, w, cx))),
             );
         }
-        let favorite = item.user_data.as_ref().and_then(|u| u.is_favorite) == Some(true);
-        actions = actions.child(
-            detail_tool(
-                item,
-                if favorite {
-                    "Remove from favorites"
+        if !matches!(item.kind.as_str(), "Movie" | "Series") {
+            let favorite = item.user_data.as_ref().and_then(|u| u.is_favorite) == Some(true);
+            actions = actions.child(
+                glyph_button(
+                    if favorite {
+                        "Remove from favorites"
+                    } else {
+                        "Add to favorites"
+                    },
+                    "\u{eb51}",
+                )
+                .bg(if favorite {
+                    rgb(TEXT)
                 } else {
-                    "Add to favorites"
-                },
-                "\u{eb51}",
-            )
-            .bg(if favorite {
-                rgb(TEXT)
-            } else {
-                rgba((SURFACE << 8) | 0xcb)
-            })
-            .text_color(rgb(if favorite { BG } else { TEXT }))
-            .when(self.state.detail_panel == Some(DetailPanel::More), |b| {
-                b.track_focus(&self.detail_current_focus)
-            })
-            .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(true, w, cx))),
-        );
+                    rgba((SURFACE << 8) | 0xcb)
+                })
+                .text_color(rgb(if favorite { BG } else { TEXT }))
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(true, w, cx))),
+            );
+        }
         if item.playable() {
             actions = actions.child(
                 detail_tool(item, "Tracks and file info", "\u{e946}")
@@ -949,7 +1016,7 @@ impl Library {
                     .on_click(cx.listener(|s, _, w, cx| {
                         s.state.info_open = !s.state.info_open;
                         s.state.detail_panel = None;
-                        s.focus.focus(w);
+                        s.focus.focus(w, cx);
                         cx.notify();
                     })),
             );
@@ -965,11 +1032,15 @@ impl Library {
         ) {
             for (shuffle, name) in [(false, "Play all"), (true, "Shuffle")] {
                 let parent = item.clone();
-                actions = actions.child(pill(name, name, None, false).on_click(cx.listener(
-                    move |s, _, w, cx| {
-                        s.play_queue(None, Some(parent.clone()), shuffle, false, w, cx)
-                    },
-                )));
+                actions = actions.child(
+                    pill(name, name, None, false)
+                        .when(panel_open && restart.is_none() && !shuffle, |b| {
+                            b.track_focus(&self.detail_current_focus)
+                        })
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.play_queue(None, Some(parent.clone()), shuffle, false, w, cx)
+                        })),
+                );
             }
         }
         if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
@@ -1448,18 +1519,40 @@ impl Render for Library {
             .children(accessibility::frame())
             .child(Self::mouse_navigation(cx))
             .children(self.smooth_scrolling(w, cx));
+        let direction = self
+            .player
+            .as_ref()
+            .filter(|p| p.keyboard_controls() && !p.panel_open)
+            .and_then(|_| {
+                self.menu_focus
+                    .episode_transport
+                    .iter()
+                    .position(|h| h.is_focused(w))
+            })
+            .map(|i| {
+                if i == 0 {
+                    super::playback::EpisodeDirection::Previous
+                } else {
+                    super::playback::EpisodeDirection::Next
+                }
+            });
+        if direction != self.controls.episode_focus.map(|(dir, _)| dir) {
+            self.controls.episode_focus = direction.map(|dir| (dir, Instant::now()));
+        }
         let chrome_opacity = self
             .player
             .as_mut()
             .filter(|_| !self.controls.mini)
             .map(|p| {
-                let rail_focused = p.keyboard_controls() && self.menu_focus.timeline.is_focused(w);
+                let exploring =
+                    p.keyboard_controls() && !self.focus.is_focused(w) && w.focused(cx).is_some();
                 let interacting = accessibility::playback_focused(w, cx, p.keyboard_controls())
                     || self.scrub.is_some()
                     || self.controls.hover.is_some()
                     || self.controls.volume_hovered
                     || self.controls.episode_hover.is_some()
-                    || rail_focused;
+                    || self.controls.episode_focus.is_some()
+                    || exploring;
                 p.controls_opacity(interacting, self.controls.animate_chrome, w)
             });
         if self.player.is_some() {
@@ -1478,7 +1571,7 @@ impl Render for Library {
                 && self.credits_prompt().is_none()
                 && w.is_window_active()
             {
-                self.focus.focus(w);
+                self.focus.focus(w, cx);
             }
             let root = root
                 .key_context(PLAYER_KEYS)
@@ -1509,7 +1602,7 @@ impl Render for Library {
         }
         let root = root.bg(rgb(AMBIENT_BASE));
         if std::mem::take(&mut self.state.search.restore_after_playback) {
-            self.state.search.restore_focus(w);
+            self.state.search.restore_focus(w, cx);
         }
         if self.state.reload_series_target && !self.busy && self.message.is_empty() {
             self.load_series_target(false, w, cx);
@@ -1548,11 +1641,11 @@ impl Render for Library {
                 self.marquee_image(item, w)
             }
             screen if screen.catalog_preview() => {
-                self.artwork.reset_marquee();
+                let poster = CatalogGrid::for_wall(w, screen, self.prefs.poster_size).poster;
                 self.state
                     .wall
                     .item(self.state.selection)
-                    .and_then(|item| self.artwork.get(preview_art(item, screen, w)))
+                    .and_then(|item| self.artwork.update_preview(item, screen, poster, w, motion))
             }
             _ => {
                 self.artwork.reset_marquee();
@@ -1638,7 +1731,7 @@ impl Render for Library {
                                     s.flag_retry.take().filter(|r| r.message == s.message)
                                 {
                                     s.message.clear();
-                                    s.set_item_flag(retry.item, retry.favorite, retry.value, w, cx);
+                                    s.update_title_feedback(retry.item, retry.change, w, cx);
                                     cx.notify();
                                 } else {
                                     s.retry_playback(w, cx);

@@ -3,6 +3,8 @@ use crate::jellyfin::{ArtKind, featured::Reason};
 use crate::preferences::{DismissedTitle, FeaturedMedia, FeaturedMode, FeaturedPreferences};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+const FEATURED_LIMIT: usize = 6;
+
 fn title_id(i: &Item) -> &str {
     i.series_id.as_deref().unwrap_or(&i.id)
 }
@@ -89,7 +91,11 @@ pub(super) fn lineup<'a>(
     personal: impl Iterator<Item = &'a Item>,
     prefs: &FeaturedPreferences,
     day: chrono::NaiveDate,
+    keep_lead: Option<&Item>,
 ) -> Vec<Item> {
+    if prefs.modes.is_empty() {
+        return Vec::new();
+    }
     let row = |kind| {
         shelves
             .iter()
@@ -126,9 +132,21 @@ pub(super) fn lineup<'a>(
         allowed(i, prefs)
             && (prefs.include_continue || (i.position() == 0 && continuation(i).is_none()))
     };
-    if prefs.mode != FeaturedMode::ForYou {
+    let personalised = if prefs.modes.contains(&FeaturedMode::ForYou) {
+        personal_lineup(
+            personal.iter().copied().chain(movies).chain(tv),
+            watching,
+            prefs,
+            day,
+            same,
+            eligible,
+        )
+    } else {
+        Vec::new()
+    };
+    let library_lineup = |mode| {
         let mut entries = Vec::new();
-        if prefs.mode == FeaturedMode::CurrentMix {
+        if mode == FeaturedMode::CurrentMix {
             let rows = [
                 movies,
                 tv,
@@ -161,19 +179,62 @@ pub(super) fn lineup<'a>(
                 i
             };
             if allowed(target, prefs) && !result.iter().any(|r| same(r, target)) {
-                result.push(target.clone());
-                if result.len() == 6 {
+                // An exact item match can carry a personal reason and its selected edition.
+                // Media source IDs belong to one server and one playable item.
+                let pick = personalised
+                    .iter()
+                    .find(|p| p.origin == target.origin && p.id == target.id);
+                result.push(pick.unwrap_or(target).clone());
+                if result.len() == FEATURED_LIMIT {
                     break;
                 }
             }
         }
-        return result;
+        result
+    };
+    let mut sources = Vec::new();
+    for mode in [FeaturedMode::RecentlyAdded, FeaturedMode::CurrentMix] {
+        if prefs.modes.contains(&mode) {
+            sources.push(library_lineup(mode).into_iter());
+        }
     }
+    if !personalised.is_empty() {
+        sources.insert(0, personalised.into_iter());
+    }
+    let mut result = Vec::new();
+    'rounds: loop {
+        let before = result.len();
+        for source in &mut sources {
+            if let Some(item) = source.find(|item| !result.iter().any(|chosen| same(chosen, item)))
+            {
+                result.push(item);
+                if result.len() == FEATURED_LIMIT {
+                    break 'rounds;
+                }
+            }
+        }
+        if result.len() == before {
+            break;
+        }
+    }
+    if let Some(lead) = keep_lead {
+        result.retain(|item| !same(lead, item));
+        result.insert(0, lead.clone());
+        result.truncate(FEATURED_LIMIT);
+    }
+    result
+}
 
-    let favourite_shows: std::collections::HashSet<_> = personal
-        .iter()
-        .copied()
-        .chain(tv)
+fn personal_lineup<'a>(
+    candidates: impl Iterator<Item = &'a Item> + Clone,
+    watching: &'a [Item],
+    prefs: &FeaturedPreferences,
+    day: chrono::NaiveDate,
+    same: impl Fn(&Item, &Item) -> bool,
+    eligible: impl Fn(&Item) -> bool,
+) -> Vec<Item> {
+    let favourite_shows: std::collections::HashSet<_> = candidates
+        .clone()
         .filter(|i| {
             i.kind == "Series"
                 && i.user_data
@@ -183,13 +244,11 @@ pub(super) fn lineup<'a>(
         .map(|i| (&i.origin, i.id.as_str()))
         .collect();
     let mut picks = Vec::new();
-    for (i, is_continue) in watching.iter().map(|i| (i, true)).chain(
-        personal
-            .into_iter()
-            .chain(movies)
-            .chain(tv)
-            .map(|i| (i, false)),
-    ) {
+    for (i, is_continue) in watching
+        .iter()
+        .map(|i| (i, true))
+        .chain(candidates.map(|i| (i, false)))
+    {
         if !eligible(i) {
             continue;
         }
@@ -199,7 +258,7 @@ pub(super) fn lineup<'a>(
                 .as_ref()
                 .is_some_and(|u| u.played == Some(true) || u.played_percentage.unwrap_or(0.) > 0.)
                 || i.position() > 0
-                || continuation(i).is_some())
+                || watching.iter().any(|ep| same(i, ep)))
         {
             continue;
         }
@@ -250,7 +309,7 @@ pub(super) fn lineup<'a>(
         });
     }
     let mut result: Vec<Item> = Vec::new();
-    while result.len() < 6 {
+    while result.len() < FEATURED_LIMIT {
         let Some(best) = picks.iter().max_by_key(|p| {
             let mut score = p.score;
             for chosen in &result {
@@ -301,14 +360,115 @@ mod tests {
             personal.iter(),
             f,
             chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+            None,
         )
+    }
+
+    #[test]
+    fn saved_mode_migrates_and_every_combination_round_trips() {
+        use FeaturedMode::*;
+        for mode in [ForYou, RecentlyAdded, CurrentMix] {
+            let old: FeaturedPreferences = serde_json::from_value(json!({"mode": mode})).unwrap();
+            assert_eq!(old.modes, [mode].into());
+        }
+        for mask in 0..8 {
+            let selected: Vec<_> = [ForYou, RecentlyAdded, CurrentMix]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, mode)| (mask & (1 << index) != 0).then_some(mode))
+                .collect();
+            let prefs: FeaturedPreferences =
+                serde_json::from_value(json!({"modes": selected})).unwrap();
+            let encoded = serde_json::to_value(&prefs).unwrap();
+            assert_eq!(encoded["modes"], json!(selected));
+            let restored: FeaturedPreferences = serde_json::from_value(encoded).unwrap();
+            assert_eq!(restored.modes, prefs.modes);
+        }
+    }
+
+    #[test]
+    fn selected_sources_take_turns_and_skip_overlapping_titles() {
+        use FeaturedMode::*;
+        let release = |id, date: u8| Item {
+            date_created: Some(format!("2026-01-{date:02}T12:00:00Z")),
+            ..movie(id)
+        };
+        let latest = Item {
+            provider_ids: Some([("Imdb".into(), "tt123".into())].into()),
+            ..release("latest", 5)
+        };
+        let duplicate = Item {
+            origin: Some("other".into()),
+            id: "copy".into(),
+            ..latest.clone()
+        };
+        let rows = [Shelf {
+            custom_heading: None,
+            kind: ShelfKind::RecentMovies,
+            items: vec![
+                release("older", 1),
+                duplicate,
+                release("old", 2),
+                latest,
+                release("recent", 4),
+            ],
+        }];
+        let personal = [
+            Item {
+                featured_reason: Some(Reason::MoreLike("seed".into())),
+                ..movie("first-pick")
+            },
+            Item {
+                featured_reason: Some(Reason::Favourite("seed".into())),
+                ..movie("second-pick")
+            },
+        ];
+        let ids = |modes: &[FeaturedMode]| {
+            let prefs = FeaturedPreferences {
+                modes: modes.iter().copied().collect(),
+                ..Default::default()
+            };
+            pick(&rows, &personal, &prefs)
+                .into_iter()
+                .map(|i| i.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&[CurrentMix, RecentlyAdded, ForYou]),
+            [
+                "first-pick",
+                "copy",
+                "older",
+                "second-pick",
+                "recent",
+                "old"
+            ]
+        );
+        assert_eq!(
+            ids(&[RecentlyAdded, CurrentMix]),
+            ["copy", "older", "recent", "old"]
+        );
+        assert_eq!(
+            ids(&[CurrentMix, ForYou])[..4],
+            ["first-pick", "older", "second-pick", "copy"]
+        );
+        assert_eq!(
+            ids(&[ForYou, RecentlyAdded])[..4],
+            ["first-pick", "copy", "second-pick", "recent"]
+        );
+        assert!(ids(&[]).is_empty());
+        let prefs = FeaturedPreferences {
+            modes: [CurrentMix, RecentlyAdded, ForYou].into(),
+            ..Default::default()
+        };
+        assert_eq!(pick(&[], &personal, &prefs).len(), 2);
     }
 
     #[test]
     fn old_profiles_keep_mix_and_recent_orders_across_movies_and_shows() {
         let old: Preferences = serde_json::from_str(r#"{"home":{"dismissed":[]}}"#).unwrap();
         let mut f = old.home.featured;
-        assert_eq!(f.mode, FeaturedMode::CurrentMix);
+        assert_eq!(f.modes, [FeaturedMode::CurrentMix].into());
         let film = Item {
             date_created: Some("2026-11-01T13:00:00+02:00".into()),
             ..movie("film")
@@ -325,20 +485,23 @@ mod tests {
         };
         let shelves = [
             Shelf {
+                custom_heading: None,
                 kind: ShelfKind::RecentMovies,
                 items: vec![film],
             },
             Shelf {
+                custom_heading: None,
                 kind: ShelfKind::RecentTv,
                 items: vec![series],
             },
             Shelf {
+                custom_heading: None,
                 kind: ShelfKind::Continue,
                 items: vec![ep],
             },
         ];
         assert_eq!(pick(&shelves, &[], &f)[0].id, "film");
-        f.mode = FeaturedMode::RecentlyAdded;
+        f.modes = [FeaturedMode::RecentlyAdded].into();
         assert_eq!(pick(&shelves, &[], &f)[0].id, "next");
         f.include_continue = false;
         assert_eq!(pick(&shelves, &[], &f).len(), 1);
@@ -349,7 +512,7 @@ mod tests {
     #[test]
     fn for_you_leads_with_favourite_episode_and_diversifies_matching_reasons() {
         let f = FeaturedPreferences {
-            mode: FeaturedMode::ForYou,
+            modes: [FeaturedMode::ForYou].into(),
             ..Default::default()
         };
         let mut favourite = movie("show");
@@ -361,6 +524,7 @@ mod tests {
             ..movie("episode")
         };
         let rows = [Shelf {
+            custom_heading: None,
             kind: ShelfKind::Continue,
             items: vec![episode.clone(), episode],
         }];
@@ -390,9 +554,66 @@ mod tests {
     }
 
     #[test]
+    fn an_early_episode_stays_unique_when_another_server_supplies_the_same_show() {
+        let show = Item {
+            kind: "Series".into(),
+            provider_ids: Some([("Tvdb".into(), "123".into())].into()),
+            ..movie("show")
+        };
+        let copy = Item {
+            id: "show2".into(),
+            origin: Some("other".into()),
+            ..show.clone()
+        };
+        let early = Item {
+            kind: "Episode".into(),
+            series_id: Some(show.id.clone()),
+            ..movie("early")
+        };
+        let other = Item {
+            id: "other-episode".into(),
+            origin: copy.origin.clone(),
+            series_id: Some(copy.id.clone()),
+            ..early.clone()
+        };
+        let rows = [
+            Shelf {
+                custom_heading: None,
+                kind: ShelfKind::RecentTv,
+                items: vec![copy, show],
+            },
+            Shelf {
+                custom_heading: None,
+                kind: ShelfKind::Continue,
+                items: vec![other],
+            },
+        ];
+        let prefs = FeaturedPreferences {
+            modes: [
+                FeaturedMode::RecentlyAdded,
+                FeaturedMode::CurrentMix,
+                FeaturedMode::ForYou,
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let result = lineup(
+            &rows,
+            std::iter::empty(),
+            &prefs,
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+            Some(&early),
+        );
+        assert_eq!(
+            result.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["early"]
+        );
+    }
+
+    #[test]
     fn taste_precedes_art_and_disc_and_the_qualifying_edition_is_selected() {
         let f = FeaturedPreferences {
-            mode: FeaturedMode::ForYou,
+            modes: [FeaturedMode::ForYou].into(),
             genres: vec!["History".into()],
             ..Default::default()
         };
@@ -462,6 +683,7 @@ mod tests {
             ..Default::default()
         };
         let rows = [Shelf {
+            custom_heading: None,
             kind: ShelfKind::Continue,
             items: vec![ep],
         }];

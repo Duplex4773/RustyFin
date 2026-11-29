@@ -33,6 +33,16 @@ pub(super) const CONTINUE_WIDTH: f32 = 225.;
 pub(super) const HOME_POSTER_WIDTH: f32 = 150.;
 pub(super) const MICRO_FILL: u32 = 0xffffff14;
 pub(super) const GLASS_WHITE_SOFT: u32 = 0xffffff1f;
+pub(super) const DOCK_GLASS: u32 = 0x0f10166b;
+pub(super) const INK_BACKING: u32 = 0x080a106a;
+pub(super) fn tabular_font() -> Font {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    FONT.get_or_init(|| Font {
+        features: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
+        ..font("Segoe UI")
+    })
+    .clone()
+}
 pub(super) const OSD_GLASS: u32 = (BG << 8) | 0xc7;
 pub(super) const OSD_RADIUS: f32 = 14.;
 pub(super) const OSD_MARGIN_X: f32 = 24.;
@@ -65,7 +75,15 @@ pub(super) fn hero_scrim() -> Div {
             let x = ix.saturating_sub(1).min(255) as f32 / 255.;
             let y = iy.saturating_sub(1).min(143) as f32 / 143.;
             let left = 0.92 * (1. - smooth(x / 0.55));
-            let bottom = smooth((y - 0.38) / 0.62);
+            let bottom = if y < 0.40 {
+                0.
+            } else if y < 0.65 {
+                0.16 * smooth((y - 0.40) / 0.25)
+            } else if y < 0.86 {
+                0.16 + 0.48 * smooth((y - 0.65) / 0.21)
+            } else {
+                0.64 + 0.36 * smooth((y - 0.86) / 0.14)
+            };
             image::Rgba([
                 b,
                 g,
@@ -130,6 +148,7 @@ pub(super) fn primary_action(button: Stateful<Div>) -> Stateful<Div> {
 
 pub(super) fn panel_shadow() -> BoxShadow {
     BoxShadow {
+        inset: false,
         color: rgba(0x00000048).into(),
         offset: point(px(0.), px(6.)),
         blur_radius: px(18.),
@@ -150,6 +169,7 @@ pub(crate) fn apply(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     // Video is composited below GPUI. Only browsing pages paint an opaque canvas.
     theme.background = transparent_black();
+    theme.tokens.background = transparent_black().into();
     theme.foreground = rgb(TEXT).into();
     theme.popover = rgba(POPOVER_GLASS).into();
     theme.popover_foreground = rgb(TEXT).into();
@@ -171,7 +191,7 @@ pub(crate) fn apply(cx: &mut App) {
     // gpui-component uses accent as the menu row selection fill.
     theme.accent = rgb(SELECTED).into();
     theme.accent_foreground = rgb(TEXT).into();
-    theme.list = rgb(SURFACE).into();
+    theme.colors.list = rgb(SURFACE).into();
     theme.list_hover = rgb(ACTIVE).into();
     theme.list_active = rgb(SELECTED).into();
     theme.list_active_border = rgb(FOCUS).into();

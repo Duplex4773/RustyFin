@@ -1,4 +1,7 @@
 #include "media.hpp"
+#include "packet_cache.hpp"
+#include <condition_variable>
+#include "text_captions.hpp"
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 
 namespace rf
@@ -26,6 +29,40 @@ struct Decoder
 };
 using AllocatePacket = uint8_t *(__cdecl *)(void *, int);
 using ConvertMel = int(__cdecl *)(const uint8_t *, int, int, uint16_t *, void *, AllocatePacket);
+// The Media Engine opens our custom media source, so it cannot see the packets
+// already read from the underlying stream. Publish the common A/V frontier.
+struct BufferedRange
+{
+    std::mutex mutex;
+    int64_t start{}, video_end{-1}, audio_end{-1};
+    bool has_audio{}, eof{};
+    void reset(int64_t position)
+    {
+        std::lock_guard lock(mutex);
+        start = position;
+        video_end = audio_end = -1;
+        eof = false;
+    }
+    void record(bool video, bool audio_selected, int64_t end)
+    {
+        std::lock_guard lock(mutex);
+        has_audio = audio_selected;
+        auto &frontier = video ? video_end : audio_end;
+        frontier = (std::max)(frontier, end);
+    }
+    void finish()
+    {
+        std::lock_guard lock(mutex);
+        eof = true;
+    }
+    double end_at(double position)
+    {
+        std::lock_guard lock(mutex);
+        const auto end = eof ? (std::max)(video_end, audio_end)
+                             : has_audio ? (std::min)(video_end, audio_end) : video_end;
+        return position >= start / 1e7 && position <= end / 1e7 ? end / 1e7 : -1.;
+    }
+};
 struct State
 {
     std::atomic_bool closed{false}, raw{false}, failed{false};
@@ -34,11 +71,20 @@ struct State
     ConvertMel convert_mel{};
     std::atomic_int mel_error{};
     Clock clock;
+    BufferedRange buffered;
+    std::mutex packets_mutex;
+    std::condition_variable packets_changed;
+    unsigned buffer_seconds{};
+    TextCaptions captions;
     std::mutex io_mutex;
     com_ptr<IMFByteStream> io;
     void cancel()
     {
-        closed = true;
+        {
+            std::lock_guard lock(packets_mutex);
+            closed = true;
+        }
+        packets_changed.notify_all();
         com_ptr<IMFByteStream> bytes;
         {
             std::lock_guard lock(io_mutex);
@@ -87,8 +133,17 @@ class Source : public std::enable_shared_from_this<Source>
     uint16_t mel_mappings{};
     int video{-1}, audio{-1}, rate{};
     int64_t origin{}, next_audio{};
-    std::deque<Packet> video_q, audio_q;
+    std::deque<QueuedPacket> video_q, audio_q;
     size_t queued{};
+    static constexpr size_t ram_budget = 32u * 1024 * 1024;
+    std::mutex demux_mutex;
+    std::mutex &queue_mutex;
+    std::shared_ptr<PacketChunk> writer;
+    bool spill_failed{}, threaded{};
+    std::exception_ptr read_error;
+    double delivered_video{};
+    int demand{-1};
+    std::thread reader;
     bool eof{}, audio_drained{}, first_picture{true}, first_audio{true};
     std::mutex mutex;
     std::unique_ptr<Bitstream> sink;
@@ -105,33 +160,119 @@ class Source : public std::enable_shared_from_this<Source>
     {
         return static_cast<State *>(opaque)->closed.load();
     }
+    void read_packet()
+    {
+        auto p = packet();
+        int rc = av_read_frame(input.p, p.get());
+        if (rc == AVERROR_EOF)
+        {
+            std::lock_guard lock(queue_mutex);
+            eof = true;
+            state->buffered.finish();
+            return;
+        }
+        avcheck(rc);
+        const int stream = p->stream_index;
+        const bool subtitle = input.p->streams[stream]->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE;
+        if (stream != video && stream != audio && !subtitle)
+            return;
+        if (subtitle && (p->pts == AV_NOPTS_VALUE || !state->captions.supports(stream)))
+            return;
+        QueuedPacket entry{std::move(p)};
+        std::unique_lock lock(queue_mutex);
+        if (queued >= ram_budget && !spill_failed && entry.packet->size)
+        {
+            lock.unlock();
+            const bool stored = entry.spill(writer);
+            lock.lock();
+            spill_failed = !stored;
+        }
+        queued += entry.resident();
+        if (queued > 256ull * 1024 * 1024)
+            winrt::throw_hresult(MF_E_BUFFERTOOSMALL);
+        const auto &pkt = *entry.packet;
+        const auto pts = pkt.pts != AV_NOPTS_VALUE ? pkt.pts : pkt.dts;
+        if (!subtitle && pts != AV_NOPTS_VALUE)
+            state->buffered.record(stream == video, audio >= 0, stamp(pts, stream) +
+                av_rescale_q((std::max)(pkt.duration, int64_t{0}), input.p->streams[stream]->time_base, ticks));
+        (stream == audio ? audio_q : video_q).push_back(std::move(entry));
+    }
+    void read_ahead()
+    {
+        try
+        {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            std::unique_lock lock(queue_mutex);
+            while (!state->closed)
+            {
+                state->packets_changed.wait(lock, [&] {
+                    if (state->closed)
+                        return true;
+                    if (eof)
+                        return false;
+                    if (demand >= 0 && (demand == video ? video_q : audio_q).empty())
+                        return true;
+                    return (!spill_failed || queued < ram_budget) &&
+                        state->buffered.end_at(delivered_video) - delivered_video < state->buffer_seconds;
+                });
+                if (state->closed)
+                    break;
+                lock.unlock();
+                {
+                    std::lock_guard io(demux_mutex);
+                    read_packet();
+                }
+                state->packets_changed.notify_all();
+                lock.lock();
+            }
+        }
+        catch (...)
+        {
+            std::lock_guard lock(queue_mutex);
+            read_error = std::current_exception();
+            state->packets_changed.notify_all();
+        }
+    }
     Packet next(int index)
     {
         auto &q = index == video ? video_q : audio_q;
-        while (q.empty() && !eof && !state->closed)
+        for (;;)
         {
-            auto p = packet();
-            int rc = av_read_frame(input.p, p.get());
-            if (rc == AVERROR_EOF)
+            std::unique_lock lock(queue_mutex);
+            if (q.empty() && !eof && !state->closed && !read_error)
             {
-                eof = true;
-                break;
+                if (!threaded)
+                {
+                    lock.unlock();
+                    read_packet();
+                    continue;
+                }
+                demand = index;
+                state->packets_changed.notify_all();
+                state->packets_changed.wait(lock, [&]{ return !q.empty() || eof || state->closed || read_error; });
+                demand = -1;
             }
-            avcheck(rc);
-            if (p->stream_index == video || (audio >= 0 && p->stream_index == audio))
+            if (q.empty())
             {
-                queued += p->size;
-                if (queued > 256ull * 1024 * 1024)
-                    winrt::throw_hresult(MF_E_BUFFERTOOSMALL);
-                (p->stream_index == video ? video_q : audio_q).push_back(std::move(p));
+                if (read_error && !state->closed)
+                    std::rethrow_exception(read_error);
+                return {};
             }
+            auto entry = std::move(q.front());
+            q.pop_front();
+            queued -= entry.resident();
+            if (entry.packet->stream_index == video && entry.packet->pts != AV_NOPTS_VALUE)
+                delivered_video = (std::max)(delivered_video, stamp(entry.packet->pts, video) / 1e7);
+            lock.unlock();
+            state->packets_changed.notify_all();
+            auto p = entry.take();
+            if (p->stream_index == index)
+                return p;
+            // Deliver subtitles alongside the video being consumed. Reading to
+            // EOF must not evict current cues from the bounded caption history.
+            const auto tb = input.p->streams[p->stream_index]->time_base;
+            state->captions.add(*p, stamp(p->pts, p->stream_index) / 1e7, p->duration * av_q2d(tb));
         }
-        if (q.empty())
-            return {};
-        auto p = std::move(q.front());
-        q.pop_front();
-        queued -= p->size;
-        return p;
     }
     [[noreturn]] void reject_mel(int reason)
     {
@@ -238,12 +379,19 @@ class Source : public std::enable_shared_from_this<Source>
     }
     void seek(int64_t position)
     {
+        std::lock_guard io(demux_mutex);
+        state->buffered.reset(position);
         int64_t timestamp = av_rescale_q(position + origin, ticks, input.p->streams[video]->time_base);
         avcheck(av_seek_frame(input.p, video, timestamp, AVSEEK_FLAG_BACKWARD));
+        std::lock_guard lock(queue_mutex);
         video_q.clear();
         audio_q.clear();
+        writer.reset();
+        delivered_video = position / 1e7;
+        state->captions.seek(position);
         queued = 0;
         eof = false;
+        state->packets_changed.notify_all();
         audio_drained = false;
         pending_picture.reset();
         mel_mappings = 0;
@@ -307,13 +455,18 @@ class Source : public std::enable_shared_from_this<Source>
     }
 
   public:
-    explicit Source(std::shared_ptr<State> s) : state(std::move(s))
+    explicit Source(std::shared_ptr<State> s) : state(std::move(s)), queue_mutex(state->packets_mutex)
     {
     }
     ~Source()
     {
         stop_audio = true;
         ++state->generation;
+        if (reader.joinable())
+        {
+            state->cancel();
+            reader.join();
+        }
         if (raw_thread.joinable())
             raw_thread.join();
     }
@@ -337,6 +490,8 @@ class Source : public std::enable_shared_from_this<Source>
         av_dict_free(&options);
         avcheck(opened);
         avcheck(avformat_find_stream_info(input.p, nullptr));
+        origin = input.p->start_time == AV_NOPTS_VALUE ? 0 : av_rescale_q(input.p->start_time, AV_TIME_BASE_Q, ticks);
+        state->captions.configure(*input.p);
         if (!probe)
             input.configure_buffering();
         video = av_find_best_stream(input.p, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
@@ -399,7 +554,7 @@ class Source : public std::enable_shared_from_this<Source>
                 winrt::throw_hresult(MF_E_INVALID_STREAM_DATA);
             picture = VideoStreamDescriptor(video_properties(vs, p, first.get(), profile, dv->dv_profile));
             queued += first->size;
-            video_q.push_front(std::move(first));
+            video_q.push_front(QueuedPacket{std::move(first)});
         }
     }
     com_ptr<IMFMediaSource> open(const std::wstring &url, const std::wstring &expected, int track, bool allow_raw)
@@ -475,8 +630,9 @@ class Source : public std::enable_shared_from_this<Source>
                 state->channels = channels;
             }
         }
-        origin = input.p->start_time == AV_NOPTS_VALUE ? 0 : av_rescale_q(input.p->start_time, AV_TIME_BASE_Q, ticks);
         mss = sound ? MediaStreamSource(picture, sound) : MediaStreamSource(picture);
+        // This is MF's preroll threshold. Our demux reader fills the selected
+        // read-ahead target independently, including while playback is paused.
         mss.BufferTime(TimeSpan{0});
         if (input.p->duration > 0)
         {
@@ -526,6 +682,9 @@ class Source : public std::enable_shared_from_this<Source>
         });
         com_ptr<IMFMediaSource> result;
         check_hresult(mss.as<IMFGetService>()->GetService(MF_MEDIASOURCE_SERVICE, IID_PPV_ARGS(result.put())));
+        threaded = state->buffer_seconds && !(state->buffer_seconds == UINT32_MAX && url.starts_with(L"file:"));
+        if (threaded)
+            reader = std::thread([this] { read_ahead(); });
         if (sink)
             raw_thread = std::thread([this] { raw_loop(); });
         return result;
@@ -642,14 +801,15 @@ extern "C" __declspec(dllexport) HRESULT rf_probe_layer(const wchar_t *url, rf::
         return winrt::to_hresult();
     }
 }
-extern "C" __declspec(dllexport) HRESULT rf_create_v2(const wchar_t *url, const wchar_t *profile, int audio, int raw,
-                                                   rf::ConvertMel convert_mel, IMFMediaEngineExtension **ext) noexcept
+extern "C" __declspec(dllexport) HRESULT rf_create_v4(const wchar_t *url, const wchar_t *profile, int audio, int raw,
+                                       rf::ConvertMel convert_mel, unsigned buffer_seconds, IMFMediaEngineExtension **ext) noexcept
 {
     try
     {
         av_log_set_level(AV_LOG_QUIET);
         auto p = winrt::make_self<rf::Extension>(url, profile, audio, raw != 0);
         p->state->convert_mel = convert_mel;
+        p->state->buffer_seconds = buffer_seconds == UINT32_MAX ? buffer_seconds : (std::min)(buffer_seconds, 180u);
         *ext = p.as<IMFMediaEngineExtension>().detach();
         return S_OK;
     }
@@ -659,6 +819,17 @@ extern "C" __declspec(dllexport) HRESULT rf_create_v2(const wchar_t *url, const 
     }
 }
 // Keep already-running players compatible when the media module is updated.
+extern "C" __declspec(dllexport) HRESULT rf_create_v3(const wchar_t *url, const wchar_t *profile, int audio, int raw,
+                                                    rf::ConvertMel convert_mel, unsigned seconds,
+                                                    IMFMediaEngineExtension **ext) noexcept
+{
+    return rf_create_v4(url, profile, audio, raw, convert_mel, (std::min)(seconds, 60u), ext);
+}
+extern "C" __declspec(dllexport) HRESULT rf_create_v2(const wchar_t *url, const wchar_t *profile, int audio, int raw,
+                                                   rf::ConvertMel convert_mel, IMFMediaEngineExtension **ext) noexcept
+{
+    return rf_create_v3(url, profile, audio, raw, convert_mel, 0, ext);
+}
 extern "C" __declspec(dllexport) HRESULT rf_create(const wchar_t *url, const wchar_t *profile, int audio, int raw,
                                                    IMFMediaEngineExtension **ext) noexcept
 {
@@ -668,6 +839,11 @@ extern "C" __declspec(dllexport) int rf_mel_error(IMFMediaEngineExtension *ext) 
 {
     return static_cast<rf::Extension *>(ext)->state->mel_error.load();
 }
+extern "C" __declspec(dllexport) int rf_read_text(IMFMediaEngineExtension *ext, int stream, double position,
+                                                  rf::CaptionSink sink, void *context) noexcept
+{
+    return static_cast<rf::Extension *>(ext)->state->captions.read(stream, position, sink, context);
+}
 extern "C" __declspec(dllexport) int rf_clock(IMFMediaEngineExtension *ext, double pos, int active) noexcept
 {
     auto state = static_cast<rf::Extension *>(ext)->state;
@@ -675,6 +851,10 @@ extern "C" __declspec(dllexport) int rf_clock(IMFMediaEngineExtension *ext, doub
     if (state->failed)
         return -2;
     return state->raw ? -1 : state->channels.load();
+}
+extern "C" __declspec(dllexport) double rf_buffered_end(IMFMediaEngineExtension *ext, double position) noexcept
+{
+    return static_cast<rf::Extension *>(ext)->state->buffered.end_at(position);
 }
 extern "C" __declspec(dllexport) void rf_close(IMFMediaEngineExtension *ext) noexcept
 {

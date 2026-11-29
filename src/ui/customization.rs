@@ -32,7 +32,7 @@ impl Preferences {
         for &(id, _, default) in SHORTCUTS {
             let key = self.binding(id, default);
             anyhow::ensure!(
-                gpui::Keystroke::parse(&key).is_ok()
+                gpui::Keystroke::parse_with_os(&key, OperatingSystem::Windows).is_ok()
                     && !matches!(
                         key.as_str(),
                         "escape" | "backspace" | "tab" | "enter" | "f11"
@@ -60,7 +60,9 @@ impl Library {
             self.rebind = None;
         } else {
             let mut prefs = self.prefs.clone();
-            prefs.shortcuts.insert(action.to_owned(), key.unparse());
+            prefs
+                .shortcuts
+                .insert(action.to_owned(), key.unparse(OperatingSystem::Windows));
             match prefs.validate() {
                 Ok(()) => {
                     self.prefs = prefs;

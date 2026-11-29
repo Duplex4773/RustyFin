@@ -43,7 +43,7 @@ impl Library {
                             && s.state.choice.source.as_ref() == Some(&id)
                         {
                             s.state.detail_panel = None;
-                            s.edition_focus.focus(w);
+                            s.edition_focus.focus(w, cx);
                         }
                     })),
             );
@@ -519,14 +519,44 @@ impl Library {
             );
         }
         let options = |choices: Div| choices.min_h(px(54.)).px(px(13.)).py_3();
-        use super::settings::{section_card, section_stack};
+        let buffer = choices().children(
+            crate::preferences::BUFFER_CHOICES
+                .into_iter()
+                .enumerate()
+                .map(|(i, seconds)| {
+                    let active = seconds == self.prefs.playback_buffer_seconds;
+                    let label = seconds.map_or_else(|| "Until end".into(), |n| format!("{n} s"));
+                    let description =
+                        seconds.map_or_else(|| label.clone(), |n| format!("{n} seconds"));
+                    let name = format!("{description}{}", if active { ", selected" } else { "" });
+                    self.settings_button(
+                        named_pill(("playback-buffer", i), label, None, active, name),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.prefs.playback_buffer_seconds = seconds;
+                        s.save_preferences(cx);
+                    }))
+                }),
+        );
+        use super::settings::section_stack;
+        let scaling = self.scaling_settings(cx);
+        let mut section_card = |name, body| self.settings_section(name, body, cx);
         section_stack()
             .child(section_card("Playback", playback))
             .child(section_card(
                 "mpv scaling quality",
-                self.scaling_settings(cx),
+                scaling,
             ))
             .child(section_card("Video output", video_output))
+            .child(section_card(
+                "Playback buffer",
+                group().p_4().gap_2().child(buffer).child(label(
+                    "mpv and Windows Media Foundation buffer ahead while you watch. Until end uses temporary storage and defaults to 180 seconds for live streams. Applies to the next video.",
+                    14.,
+                    MUTED,
+                )),
+            ))
             .child(section_card(
                 "Subtitles",
                 group().child(options(sizes)).child(options(style)),

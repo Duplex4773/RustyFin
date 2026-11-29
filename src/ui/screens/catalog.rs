@@ -164,7 +164,7 @@ impl Library {
                 .collect()
             },
         )
-        .track_scroll(wall.scroll.clone())
+        .track_scroll(&wall.scroll)
         .with_decoration(VisibleRows {
             view: cx.weak_entity(),
             layout,
@@ -201,8 +201,21 @@ impl Library {
                 let id = ("poster", i).into();
                 let preview = self.catalog_preview_visible();
                 let selected = (focused || preview) && self.state.selection == i;
-                let mut face =
-                    self.catalog_face(item, layout.card_width, layout.poster, selected, &id, cx);
+                let mut face = self.catalog_face(
+                    item,
+                    layout.card_width,
+                    layout.poster,
+                    selected,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        if let Some(item) = s.state.wall.item(i).cloned() {
+                            s.play_item(item, w, cx);
+                        }
+                    }),
+                );
+                if self.formats.for_item(item).is_some_and(|f| f.mixed()) {
+                    face = face.children(self.card_format_strip(item, &id, layout.card_width, cx));
+                }
                 if selected && preview {
                     let source = self.state.wall.selected_bounds.clone();
                     face = face.child(
@@ -225,17 +238,18 @@ impl Library {
                 }
                 line.child(
                     accessibility::poster_button(
-                        card_frame(face, layout.card_width, selected, id),
+                        card_frame(face, layout.card_width, id),
                         item,
                         accessibility::Poster::Browse(i),
                         focused && self.state.selection == i,
+                        &self.formats,
                     )
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                         if preview && e.click_count() == 1 && !e.is_keyboard() {
                             s.state.selection = i;
                             s.state.wall.rail_focus = None;
                             s.state.wall.needs_prefetch = true;
-                            s.focus.focus(w);
+                            s.focus.focus(w, cx);
                             cx.notify();
                         } else if let Some(item) = s.state.wall.item(i).cloned() {
                             s.open_item(item, w, cx);

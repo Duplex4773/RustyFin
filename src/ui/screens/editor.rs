@@ -40,7 +40,7 @@ impl Library {
             .child(label("Title", 14., MUTED))
             .child(Input::new(&editor.title))
             .child(label("Overview", 14., MUTED))
-            .child(Input::new(&editor.overview))
+            .child(gpui_component::input::Textarea::new(&editor.overview))
             .child(buttons)
     }
     pub(super) fn subtitle_lookup(&self, item: &Item, cx: &mut Context<Self>) -> Div {

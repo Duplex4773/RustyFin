@@ -13,6 +13,15 @@ use std::{
 
 const ROOT: NodeId = NodeId(0);
 
+fn slider_value(data: Option<ActionData>) -> Option<f64> {
+    let value = match data? {
+        ActionData::NumericValue(value) => value,
+        ActionData::Value(text) => text.trim().parse().ok()?,
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
 thread_local! {
     static WINDOW: RefCell<Weak<RefCell<Bridge>>> = RefCell::default();
 }
@@ -137,7 +146,7 @@ impl Accessibility {
                             match request.action {
                                 Action::Focus => {
                                     if let Some(focus) = &entry.focus {
-                                        focus.focus(w);
+                                        focus.focus(w, cx);
                                     }
                                     let playback = view
                                         .update(cx, |s, cx| {
@@ -163,7 +172,7 @@ impl Accessibility {
                                                     _ => return false,
                                                 }
                                                 s.keyboard = true;
-                                                s.focus.focus(w);
+                                                s.focus.focus(w, cx);
                                             }
                                             let player = s.player.as_mut().filter(|_| {
                                                 !s.controls.mini
@@ -228,19 +237,19 @@ impl Accessibility {
                                             state.set_value(value.into_string(), w, cx)
                                         });
                                     }
-                                    (
-                                        Target::Seek(duration),
-                                        Some(ActionData::NumericValue(seconds)),
-                                    ) if seconds.is_finite() => {
-                                        let _ = view.update(cx, |s, cx| {
-                                            s.seek_to(seconds.clamp(0., duration), cx)
-                                        });
+                                    (Target::Seek(duration), data) => {
+                                        if let Some(seconds) = slider_value(data) {
+                                            let _ = view.update(cx, |s, cx| {
+                                                s.seek_to(seconds.clamp(0., duration), cx)
+                                            });
+                                        }
                                     }
-                                    (Target::Volume, Some(ActionData::NumericValue(percent)))
-                                        if percent.is_finite() =>
-                                    {
-                                        let _ = view
-                                            .update(cx, |s, cx| s.volume(Some(percent / 100.), cx));
+                                    (Target::Volume, data) => {
+                                        if let Some(percent) = slider_value(data) {
+                                            let _ = view.update(cx, |s, cx| {
+                                                s.volume(Some(percent.clamp(0., 100.) / 100.), cx)
+                                            });
+                                        }
                                     }
                                     _ => {}
                                 },
@@ -418,8 +427,13 @@ pub(super) fn button(
     control_button(control, name.into(), focus, Target::Button, selected, None)
 }
 
-pub(super) fn switch(control: Stateful<Div>, name: SharedString, on: bool) -> Stateful<Div> {
-    control_button(control, name, None, Target::Button, false, Some(on))
+pub(super) fn switch(
+    control: Stateful<Div>,
+    name: SharedString,
+    on: bool,
+    focus: Option<FocusHandle>,
+) -> Stateful<Div> {
+    control_button(control, name, focus, Target::Button, false, Some(on))
 }
 
 pub(super) fn window_button(
@@ -480,18 +494,27 @@ pub(super) fn poster_button(
     item: &crate::jellyfin::Item,
     poster: Poster,
     selected: bool,
+    formats: &super::formats::CardFormats,
 ) -> Stateful<Div> {
     if !active() {
         return control;
     }
-    control_button(
-        control,
-        title_name(item),
-        None,
-        Target::Poster(poster),
-        selected,
-        None,
-    )
+    let mut name = title_name(item);
+    if let Some(formats) = formats.for_item(item) {
+        let labels = if formats.mixed() {
+            "Mixed formats".to_owned()
+        } else {
+            formats
+                .labels()
+                .map(|v| if v == "DV" { "Dolby Vision" } else { v })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !labels.is_empty() {
+            name = format!("{name}. {labels}").into();
+        }
+    }
+    control_button(control, name, None, Target::Poster(poster), selected, None)
 }
 
 pub(super) fn heading(view: Div, name: SharedString, level: usize) -> Div {

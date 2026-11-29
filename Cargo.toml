@@ -7,13 +7,15 @@ repository = "https://github.com/Duplex4773/RustyFin"
 license = "MIT"
 
 [dependencies]
+rustyfin-recommendations = { path = "crates/recommendations" }
 accesskit = "0.24.1"
 accesskit_windows = { version = "0.34.0", path = "vendor/accesskit_windows" }
 anyhow = "1"
 async-channel = "2"
 base64 = "0.22"
 gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"] }
-gpui-component = "=0.5.1"
+gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "848bff5841bcd87266adf68d297c18d2000e4321", default-features = false }
+gpui-component = { version = "=0.11.0", path = "vendor/gpui-component" }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 libloading = "0.8"
 raw-window-handle = "0.6"
@@ -28,7 +30,7 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 windows-core = "0.61"
 windows = { version = "0.61", features = [
-    "Graphics", "Win32_Devices_Display", "Media", "Devices_Display_Core", "Foundation_Collections", "Win32_Foundation",
+    "Graphics", "Win32_Devices_Display", "Media", "Devices_Display_Core", "Foundation_Collections", "Foundation_Numerics", "Win32_Foundation",
     "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_MediaFoundation",
     "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
@@ -40,6 +42,13 @@ memchr = "2"
 
 [build-dependencies]
 embed-resource = "3"
+
+[patch.crates-io]
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "848bff5841bcd87266adf68d297c18d2000e4321" }
+gpui-pre = { path = "crates/gpui-component-engine" }
+
+[patch."https://github.com/sonorahq/gpui"]
+gpui_windows = { path = "vendor/gpui-windows" }
 
 [profile.dev]
 debug = 0
@@ -57,5 +66,14 @@ opt-level = 3
 [profile.dev.package.gpui-component]
 debug-assertions = false
 
+[profile.dev.package.gpui-base]
+debug-assertions = false
+
 [profile.dev.package.rustyfin]
 opt-level = 2
+
+
+# Match the UI crate when compiling the fork's split Windows backend.
+[profile.dev.package.gpui_windows]
+opt-level = 3
+debug-assertions = false

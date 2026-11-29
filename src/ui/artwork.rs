@@ -1,24 +1,114 @@
+mod disk;
+
 use super::{Library, Screen};
 use crate::jellyfin::{Art, ArtKind, Item};
 use gpui::*;
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     sync::Arc,
     time::Instant,
 };
+
+const DECODED_BUDGET: usize = 192 * 1024 * 1024;
+
+struct CachedImage {
+    image: Arc<RenderImage>,
+    bytes: usize,
+    used: Cell<u64>,
+}
+
+#[derive(Default)]
+struct DecodedCache {
+    images: HashMap<Art, CachedImage>,
+    failed: HashSet<Art>,
+    bytes: usize,
+    clock: Cell<u64>,
+    checked_plan: Option<Vec<Art>>,
+}
+
+impl DecodedCache {
+    fn tick(&self) -> u64 {
+        let next = self.clock.get() + 1;
+        self.clock.set(next);
+        next
+    }
+
+    fn get(&self, key: &Art) -> Option<Arc<RenderImage>> {
+        let entry = self.images.get(key)?;
+        entry.used.set(self.tick());
+        Some(entry.image.clone())
+    }
+
+    fn contains(&self, key: &Art) -> bool {
+        self.images.contains_key(key) || self.failed.contains(key)
+    }
+
+    fn insert(&mut self, key: Art, image: Option<Arc<RenderImage>>) {
+        debug_assert!(
+            !self.contains(&key),
+            "artwork requests are deduplicated while pending"
+        );
+        self.checked_plan = None;
+        if let Some(image) = image {
+            let bytes = (0..image.frame_count())
+                .filter_map(|i| image.as_bytes(i))
+                .map(<[u8]>::len)
+                .sum();
+            let used = Cell::new(self.tick());
+            self.bytes += bytes;
+            self.images.insert(key, CachedImage { image, bytes, used });
+        } else {
+            self.failed.insert(key);
+        }
+    }
+
+    fn trim(&mut self, plan: &[Art], budget: usize, mut release: impl FnMut(Arc<RenderImage>)) {
+        if (self.bytes <= budget && self.failed.is_empty())
+            || self.checked_plan.as_deref() == Some(plan)
+        {
+            return;
+        }
+        let active: HashSet<_> = plan.iter().collect();
+        self.failed.retain(|key| active.contains(key));
+        if self.bytes > budget {
+            let mut idle: Vec<_> = self
+                .images
+                .iter()
+                .filter(|(key, _)| !active.contains(key))
+                .map(|(key, entry)| (entry.used.get(), key.clone()))
+                .collect();
+            idle.sort_unstable_by_key(|(used, _)| *used);
+            for (_, key) in idle {
+                let entry = self.images.remove(&key).unwrap();
+                self.bytes -= entry.bytes;
+                release(entry.image);
+                if self.bytes <= budget {
+                    break;
+                }
+            }
+        }
+        // The current view can exceed the budget. Keep its images resident and
+        // recheck when the plan or cache changes, rather than evicting and decoding in a loop.
+        if self.bytes > budget || !self.failed.is_empty() {
+            self.checked_plan = Some(plan.to_vec());
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Artwork {
     pub(super) trickplay: super::trickplay::Trickplay,
     pub(super) glass: super::glass::ArtworkGlass,
     marquee: MarqueeArtwork,
-    entries: HashMap<Art, Option<Arc<RenderImage>>>,
+    cache: DecodedCache,
     pending: HashSet<Art>,
     session: u64,
 }
 
 #[derive(Default)]
 struct MarqueeArtwork {
+    preview: bool,
     current: Option<Art>,
     outgoing: Option<Art>,
     started: Option<Instant>,
@@ -27,7 +117,12 @@ struct MarqueeArtwork {
 impl MarqueeArtwork {
     fn progress(&self) -> f32 {
         self.started.map_or(1., |start| {
-            ease_in_out((start.elapsed().as_secs_f32() / 0.4).min(1.))
+            let seconds = start.elapsed().as_secs_f32();
+            if self.preview {
+                1. - (1. - (seconds / 0.20).min(1.)).powi(5)
+            } else {
+                ease_in_out((seconds / 0.36).min(1.))
+            }
         })
     }
 }
@@ -41,11 +136,11 @@ impl Artwork {
     pub fn detail_has_backdrop(&self, item: &Item, w: &Window) -> bool {
         item.art(ArtKind::Backdrop).is_some()
             && super::screens::marquee_art(item, w)
-                .is_some_and(|art| !matches!(self.entries.get(&art), Some(None)))
+                .is_some_and(|art| !self.cache.failed.contains(&art))
     }
 
     pub fn get(&self, key: Option<Art>) -> Option<Arc<RenderImage>> {
-        self.entries.get(&key?)?.as_ref().cloned()
+        self.cache.get(&key?)
     }
 
     pub fn update_marquee(
@@ -55,15 +150,39 @@ impl Artwork {
         animate: bool,
     ) -> Option<Arc<RenderImage>> {
         let preferred = super::screens::marquee_art(item, w);
-        let preferred_loading = preferred
-            .as_ref()
-            .is_some_and(|art| !self.entries.contains_key(art));
-        let next = [preferred, background(item)]
-            .into_iter()
-            .flatten()
-            .find(|art| self.entries.get(art).is_some_and(Option::is_some));
-        let waiting = next.is_none() && preferred_loading;
+        self.update_layers([preferred, background(item)], false, animate, w)
+    }
+
+    pub fn update_preview(
+        &mut self,
+        item: &Item,
+        screen: &Screen,
+        poster: ArtKind,
+        w: &Window,
+        animate: bool,
+    ) -> Option<Arc<RenderImage>> {
+        let backdrop = super::screens::preview_art(item, screen, w);
+        self.update_layers([backdrop, item.art(poster)], true, animate, w)
+    }
+
+    fn update_layers(
+        &mut self,
+        candidates: [Option<Art>; 2],
+        preview: bool,
+        animate: bool,
+        w: &Window,
+    ) -> Option<Arc<RenderImage>> {
+        let mut candidates = candidates.into_iter().flatten();
+        let pending = candidates.clone().any(|art| !self.cache.contains(&art));
+        let next = candidates.find(|art| self.cache.images.contains_key(art));
+        let waiting = next.is_none() && pending;
         let marquee = &mut self.marquee;
+        if marquee.preview != preview {
+            *marquee = MarqueeArtwork {
+                preview,
+                ..Default::default()
+            };
+        }
         if !animate || marquee.progress() >= 1. {
             marquee.outgoing = None;
             marquee.started = None;
@@ -84,9 +203,17 @@ impl Artwork {
 
     pub fn marquee_layers(&self) -> impl Iterator<Item = (Arc<RenderImage>, f32)> {
         let t = self.marquee.progress();
-        // Hold the outgoing image under the incoming frame until late in the blend.
+        // Full hero frames cover one another. Preview images have different
+        // feathered footprints, so fade the outgoing art out over the colour wash.
         [
-            (&self.marquee.outgoing, 1. - t.powi(3)),
+            (
+                &self.marquee.outgoing,
+                if !self.marquee.preview && self.marquee.current.is_some() {
+                    1.
+                } else {
+                    1. - t
+                },
+            ),
             (&self.marquee.current, t),
         ]
         .into_iter()
@@ -99,8 +226,8 @@ impl Artwork {
     }
 
     pub fn clear(&mut self, w: &mut Window, cx: &mut App) {
-        for img in self.entries.drain().filter_map(|(_, img)| img) {
-            cx.drop_image(img, Some(w));
+        for entry in std::mem::take(&mut self.cache).images.into_values() {
+            cx.drop_image(entry.image, Some(w));
         }
         self.trickplay.clear(w, cx);
         self.glass.clear(w, cx);
@@ -114,7 +241,7 @@ impl Artwork {
     }
 
     pub fn retry(&mut self) {
-        self.entries.retain(|_, v| v.is_some());
+        self.cache.failed.clear();
     }
 }
 
@@ -133,9 +260,9 @@ impl Library {
         Some((index, &chapters[index], at))
     }
     pub(super) fn load_artwork(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(server) = self.server.as_ref() else {
+        if self.server.is_none() {
             return;
-        };
+        }
         if self.downloads.playing.is_some() && !self.controls.mini {
             return;
         }
@@ -188,18 +315,21 @@ impl Library {
                 }
                 plan.extend(self.artwork.marquee.current.iter().cloned());
                 plan.extend(self.artwork.marquee.outgoing.iter().cloned());
-                // Load the first visible cards from each shelf before the off-screen cards.
-                for start in [0..6, 6..24] {
-                    for shelf in &self.shelves {
-                        for item in shelf.items.iter().skip(start.start).take(start.len()) {
-                            plan.extend(shelf.kind.art(item));
-                        }
-                    }
-                    if start.start == 0 && self.featured.len() > 1 {
-                        let next = &self.featured[(self.hero + 1) % self.featured.len()];
-                        plan.extend(super::screens::marquee_art(next, w));
-                        plan.extend(next.art(ArtKind::Logo));
-                    }
+                let available =
+                    f32::from(w.viewport_size().width) - 2. * crate::ui::theme::CONTENT_GUTTER;
+                for (shelf, scroll) in self.shelves.iter().zip(&self.shelf_scroll) {
+                    let layout = super::home::ShelfLayout::new(shelf.kind, available);
+                    let visible = layout.range(scroll.offset().x, shelf.items.len());
+                    plan.extend(
+                        shelf.items[visible]
+                            .iter()
+                            .filter_map(|item| shelf.kind.art(item)),
+                    );
+                }
+                if self.featured.len() > 1 {
+                    let next = &self.featured[(self.hero + 1) % self.featured.len()];
+                    plan.extend(super::screens::marquee_art(next, w));
+                    plan.extend(next.art(ArtKind::Logo));
                 }
             }
             Screen::Detail(item, _) => {
@@ -255,6 +385,8 @@ impl Library {
                     && let Some(item) = self.state.wall.item(self.state.selection)
                 {
                     plan.extend(super::screens::preview_art(item, &self.state.screen, w));
+                    plan.extend(self.artwork.marquee.current.iter().cloned());
+                    plan.extend(self.artwork.marquee.outgoing.iter().cloned());
                     if self.state.screen.spotlight() {
                         plan.extend(item.art(ArtKind::Logo));
                     }
@@ -284,61 +416,102 @@ impl Library {
                 }
             }
         }
-        // Keep adjacent pages warm, but release decoded images and their GPU atlas entries
-        // as the user moves through a long library.
-        if self.artwork.entries.len() > 65 {
-            let keep: HashSet<_> = plan.iter().collect();
-            self.artwork.entries.retain(|k, image| {
-                if keep.contains(k) {
-                    return true;
-                }
-                if let Some(image) = image.take() {
-                    cx.drop_image(image, Some(w));
-                }
-                false
-            });
-        }
+        self.artwork
+            .cache
+            .trim(&plan, DECODED_BUDGET, |image| cx.drop_image(image, Some(w)));
         for key in plan {
             if self.artwork.pending.len() >= 5 {
                 break;
             }
-            if self.artwork.entries.contains_key(&key) || !self.artwork.pending.insert(key.clone())
-            {
+            if self.artwork.cache.contains(&key) || self.artwork.pending.contains(&key) {
                 continue;
             }
-            let server = key
-                .origin
-                .as_ref()
-                .and_then(|origin| {
-                    self.connected
-                        .iter()
-                        .find(|s| s.identity().is_some_and(|a| &a.key() == origin))
-                })
-                .unwrap_or(server)
-                .clone();
+            let Some(server) = self.source_server(key.origin.as_deref()) else {
+                continue;
+            };
+            self.artwork.pending.insert(key.clone());
             let session = self.artwork.session;
             let svg = cx.svg_renderer();
             let fetch = key.clone();
             let work = cx.background_executor().spawn(async move {
-                let bytes = server.artwork(&fetch).ok()?;
-                let format = if fetch.kind == ArtKind::Logo {
-                    ImageFormat::Png
-                } else {
-                    ImageFormat::Jpeg
-                };
-                Image::from_bytes(format, bytes).to_image_data(svg).ok()
+                disk::load(&server, &fetch, |image| {
+                    image.to_image_data(svg.clone()).ok()
+                })
             });
             cx.spawn_in(w, async move |view, cx| {
                 let image = work.await;
                 let _ = view.update(cx, |s, cx| {
                     if s.artwork.session == session {
                         s.artwork.pending.remove(&key);
-                        s.artwork.entries.insert(key, image);
+                        s.artwork.cache.insert(key, image);
                         cx.notify();
                     }
                 });
             })
             .detach();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Art, ArtKind, DecodedCache, Item};
+    use gpui::RenderImage;
+    use image::{Frame, RgbaImage};
+    use std::sync::Arc;
+
+    fn poster(id: &str) -> Art {
+        let item: Item = serde_json::from_value(serde_json::json!({
+            "Id": id, "Type": "Movie", "Name": id, "ImageTags": { "Primary": "tag" }
+        }))
+        .unwrap();
+        item.art(ArtKind::Poster).unwrap()
+    }
+
+    #[test]
+    fn navigation_retains_posters_and_evicts_by_decoded_bytes_and_last_use() {
+        let mut cache = DecodedCache::default();
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(poster);
+        for (key, width) in [(&a, 3), (&b, 1), (&c, 1), (&d, 1)] {
+            let image = RenderImage::new(vec![Frame::new(RgbaImage::new(width, 1))]);
+            cache.insert(key.clone(), Some(Arc::new(image)));
+        }
+        assert_eq!(cache.bytes, 24);
+        cache.trim(std::slice::from_ref(&c), 24, |_| panic!("under budget"));
+        assert!(cache.get(&a).is_some());
+        cache.trim(std::slice::from_ref(&c), 20, |_| ());
+        assert!(!cache.contains(&b));
+        assert_eq!(cache.bytes, 20);
+        assert!(cache.get(&d).is_some());
+        // C is on screen, D was just accessed, and evicting A frees 12 bytes.
+        cache.trim(std::slice::from_ref(&c), 12, |_| ());
+        assert_eq!(cache.bytes, 8);
+        assert!(!cache.contains(&a));
+        // Pin C even when one image needs more than this test budget.
+        cache.trim(std::slice::from_ref(&c), 2, |_| ());
+        assert_eq!(cache.bytes, 4);
+        assert!(cache.contains(&c));
+        cache.trim(&[], 2, |_| ());
+        assert_eq!(cache.bytes, 0);
+    }
+
+    #[test]
+    fn disk_keys_distinguish_accounts_and_image_variants() {
+        let art = poster("same-item");
+        let key = art.cache_key("account-a").unwrap();
+        assert_ne!(art.cache_key("account-b").unwrap(), key);
+        let mut resized = art.clone();
+        resized.max_width += 1;
+        assert_ne!(resized.cache_key("account-a").unwrap(), key);
+        let mut chapter = art.clone();
+        chapter.kind = ArtKind::Chapter(2);
+        assert_ne!(chapter.cache_key("account-a").unwrap(), key);
+        chapter.kind = ArtKind::Chapter(3);
+        let mut other_chapter = chapter.clone();
+        other_chapter.kind = ArtKind::Chapter(4);
+        assert_ne!(
+            chapter.cache_key("account-a"),
+            other_chapter.cache_key("account-a")
+        );
     }
 }

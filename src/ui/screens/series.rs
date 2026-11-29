@@ -19,10 +19,10 @@ fn panel() -> Div {
         .w_full()
         .min_w_0()
         .px(px(14.))
-        .py(px(11.))
+        .py(px(9.))
         .flex()
         .flex_col()
-        .gap(px(7.))
+        .gap(px(5.))
         .rounded(px(12.))
 }
 
@@ -97,7 +97,7 @@ fn spec_row(key: String, values: Vec<String>) -> Option<Div> {
         .children(values.into_iter().map(|value| {
             label(value, 12., BODY)
                 .flex_none()
-                .whitespace_nowrap()
+                .max_w_full()
                 .line_height(px(17.))
                 .px(px(6.))
                 .py(px(1.))
@@ -121,41 +121,49 @@ fn spec_row(key: String, values: Vec<String>) -> Option<Div> {
 }
 
 fn track_specs(streams: &[Stream], kind: &str, label: &str) -> Option<Div> {
-    let mut values = Vec::new();
-    let mut count = 0;
-    for track in streams.iter().filter(|s| s.kind == kind) {
-        count += 1;
-        let mut parts = Vec::new();
-        if let Some(language) = &track.language {
-            parts.push(language.to_uppercase());
-        }
-        if let Some(codec) = &track.codec {
-            parts.push(codec.to_uppercase());
-        }
-        if kind == "Audio" {
-            if let Some(layout) = &track.channel_layout {
-                parts.push(layout.clone());
-            } else if let Some(n) = track.channels {
-                parts.push(format!("{n} ch"));
+    let values: Vec<_> = streams
+        .iter()
+        .filter(|s| s.kind == kind)
+        .enumerate()
+        .map(|(index, track)| {
+            let number = track
+                .index
+                .map_or_else(|| (index + 1).to_string(), |i| i.to_string());
+            let mut parts = vec![format!("#{number}")];
+            parts.extend(
+                track
+                    .display_title
+                    .as_ref()
+                    .or(track.title.as_ref())
+                    .cloned(),
+            );
+            for value in [
+                track.language.clone(),
+                track.codec.as_ref().map(|c| c.to_uppercase()),
+                track
+                    .channel_layout
+                    .clone()
+                    .or_else(|| track.channels.map(|n| format!("{n} ch"))),
+                track.spatial_audio(),
+                track
+                    .sample_rate
+                    .map(|n| format!("{} kHz", n as f64 / 1000.)),
+                track.bitrate.map(crate::jellyfin::formats::bitrate_label),
+                track.is_default.then(|| "Default".into()),
+                track.is_forced.then(|| "Forced".into()),
+                track.is_hearing_impaired.then(|| "SDH".into()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !parts.iter().any(|s| s.eq_ignore_ascii_case(&value)) {
+                    parts.push(value);
+                }
             }
-        }
-        let name = if parts.is_empty() {
-            track.label()
-        } else {
-            parts.join(" ")
-        };
-        for value in std::iter::once(name).chain(track.spatial_audio()) {
-            if !values.contains(&value) {
-                values.push(value);
-            }
-        }
-    }
-    if values.len() > 4 {
-        let more = values.len() - 3;
-        values.truncate(3);
-        values.push(format!("+{more}"));
-    }
-    spec_row(format!("{label} ({count})"), values)
+            parts.join(" · ")
+        })
+        .collect();
+    spec_row(format!("{label} ({})", values.len()), values)
 }
 
 fn technical_specs(episode: &Item) -> Option<Div> {
@@ -168,10 +176,33 @@ fn technical_specs(episode: &Item) -> Option<Div> {
     if streams.is_empty() {
         return None;
     }
-    let video = crate::jellyfin::formats::Formats::from_streams(streams, false)
+    let mut video = crate::jellyfin::formats::Formats::from_streams(streams, false)
         .labels()
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    if let Some(track) = streams
+        .iter()
+        .find(|s| s.kind == "Video" && !s.is_attached_pic)
+    {
+        video.extend(
+            [
+                track
+                    .width
+                    .zip(track.height)
+                    .map(|(x, y)| format!("{x}×{y}")),
+                track
+                    .average_frame_rate
+                    .or(track.real_frame_rate)
+                    .map(|n| format!("{n:.3} fps")),
+                track.bit_depth.map(|n| format!("{n}-bit")),
+                track.bitrate.map(crate::jellyfin::formats::bitrate_label),
+                track.profile.clone(),
+                track.pixel_format.clone(),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
     let caption = match (episode.parent_index_number, episode.index_number) {
         (Some(s), Some(e)) => format!("S{s} • E{e} · {}", episode.name),
         _ => episode.name.clone(),
@@ -213,7 +244,7 @@ impl Library {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.state.series_focus = SeriesFocus::Seasons;
-                        s.focus.focus(w);
+                        s.focus.focus(w, cx);
                         s.select_season(&id, w, cx);
                     }))
                 }));
@@ -385,10 +416,22 @@ impl Library {
                 }
                 cx.notify();
             }))
-            .child(still)
+            .child(art_slot(
+                still,
+                image_width,
+                (image_width * 9. / 16.).round(),
+                selected,
+            ))
             .child(copy)
             .when(played, |d| {
-                d.child(icon("\u{e73e}", 15.).text_color(rgb(0xa7d5c7)))
+                d.child(
+                    div()
+                        .flex_none()
+                        .rounded_full()
+                        .bg(rgba(INK_BACKING))
+                        .p(px(3.))
+                        .child(icon("\u{e73e}", 15.).text_color(rgb(0xa7d5c7))),
+                )
             })
             .on_click(cx.listener(move |s, _, w, cx| s.open_item(target.clone(), w, cx)))
     }

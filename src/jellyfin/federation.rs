@@ -24,10 +24,16 @@ pub enum HomeFeed {
     RecentMovies,
     Discovery(ShelfKind),
     Featured,
+    Ranked(rustyfin_recommendations::MediaKind),
+}
+
+pub enum HomePayload {
+    Items(Vec<Item>),
+    Rows(Vec<Shelf>),
 }
 
 impl HomeFeed {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Resume,
         Self::NextUp,
         Self::RecentTv,
@@ -39,6 +45,8 @@ impl HomeFeed {
         Self::Discovery(ShelfKind::TopUnwatched),
         Self::Discovery(ShelfKind::LiveNow),
         Self::Featured,
+        Self::Ranked(rustyfin_recommendations::MediaKind::Movie),
+        Self::Ranked(rustyfin_recommendations::MediaKind::Series),
     ];
 
     pub fn index(self) -> usize {
@@ -56,6 +64,8 @@ impl HomeFeed {
             Self::RecentMovies => ShelfKind::RecentMovies.title(),
             Self::Discovery(kind) => kind.title(),
             Self::Featured => "Featured on Discover",
+            Self::Ranked(rustyfin_recommendations::MediaKind::Movie) => "Movie recommendations",
+            Self::Ranked(rustyfin_recommendations::MediaKind::Series) => "TV recommendations",
         }
     }
 }
@@ -88,14 +98,17 @@ pub fn home_shelves<'a>(
     }
     let mut shelves = vec![
         Shelf {
+            custom_heading: None,
             kind: ShelfKind::Continue,
             items: copies(watching),
         },
         Shelf {
+            custom_heading: None,
             kind: ShelfKind::RecentTv,
             items: shows,
         },
         Shelf {
+            custom_heading: None,
             kind: ShelfKind::RecentMovies,
             items: films,
         },
@@ -139,49 +152,132 @@ pub fn home_shelves<'a>(
             items = copies(items);
         }
         items.truncate(24);
-        shelves.push(Shelf { kind, items });
+        shelves.push(Shelf {
+            kind,
+            items,
+            custom_heading: None,
+        });
     }
     shelves.retain(|row| !row.items.is_empty());
     shelves
 }
 
-// Jellyfin installations can have different subsets of provider IDs for the same title.
-fn copies(items: Vec<Item>) -> Vec<Item> {
-    let mut groups: Vec<(HashSet<String>, Item)> = vec![];
-    for item in items {
-        let mut ids: HashSet<_> = item
-            .provider_ids
+// Contextual slots choose one seed/recipe per refresh. Never put recommendations
+// for one seed under the heading chosen by a different account or media kind.
+pub fn ranked_shelves<'a>(sources: impl Iterator<Item = [&'a [Shelf]; 2]>) -> Vec<Shelf> {
+    use super::recommendations::LIMIT;
+    let sources: Vec<_> = sources.collect();
+    let mut shelves = Vec::new();
+    for kind in ShelfKind::ALL.into_iter().filter(|k| k.ranked()) {
+        let rows = sources
             .iter()
+            .map(|pair| pair.map(|rows| rows.iter().find(|r| r.kind == kind)));
+        let mut heading = None;
+        let mut feeds: [Vec<std::slice::Iter<'_, Item>>; 2] = Default::default();
+        let has_ranked = rows
+            .clone()
             .flatten()
-            .filter(|(provider, id)| {
-                !id.is_empty()
-                    && matches!(
-                        provider.to_ascii_lowercase().as_str(),
-                        "tmdb" | "imdb" | "tvdb"
-                    )
-            })
-            .map(|(provider, id)| format!("{}:{}:{id}", item.kind, provider.to_ascii_lowercase()))
-            .collect();
-        let matches: Vec<_> = groups
-            .iter()
-            .enumerate()
-            .filter(|(_, (keys, _))| !keys.is_disjoint(&ids))
-            .map(|(i, _)| i)
-            .collect();
-        let Some((&first, rest)) = matches.split_first() else {
-            groups.push((ids, item));
-            continue;
-        };
-        for &i in rest.iter().rev() {
-            let (keys, mut group) = groups.remove(i);
-            ids.extend(keys);
-            groups[first].1.copies.append(&mut group.copies);
-            groups[first].1.copies.push(group);
+            .flatten()
+            .any(|r| r.custom_heading.is_none());
+        for pair in rows {
+            for (media, row) in pair.into_iter().enumerate() {
+                let Some(row) = row else { continue };
+                if kind.contextual() && heading.is_some() {
+                    continue;
+                }
+                // A cold-start fallback has its own heading. Give actual Top Picks
+                // priority if another connected catalogue produced them.
+                if has_ranked && row.custom_heading.is_some() {
+                    continue;
+                }
+                heading = row.custom_heading.clone();
+                feeds[media].push(row.items.iter());
+            }
         }
-        groups[first].0.extend(ids);
-        groups[first].1.copies.push(item);
+        let [movies, shows] = feeds.map(|mut accounts| {
+            let mut items = Vec::new();
+            loop {
+                let start = items.len();
+                items.extend(accounts.iter_mut().filter_map(Iterator::next).cloned());
+                if items.len() == start {
+                    break;
+                }
+            }
+            copies(items)
+        });
+        let mut items = rustyfin_recommendations::interleave(movies, shows);
+        items.truncate(LIMIT);
+        if !items.is_empty() {
+            shelves.push(Shelf {
+                kind,
+                custom_heading: heading,
+                items,
+            });
+        }
     }
-    groups.into_iter().map(|(_, item)| item).collect()
+    shelves
+}
+
+// Jellyfin installations can have different subsets of provider IDs for the same title.
+pub(super) fn copies(items: Vec<Item>) -> Vec<Item> {
+    // Provider aliases can bridge two previously separate groups. Keep the earliest
+    // ranked representative and its position, even when the bridge arrives in the reserve.
+    fn root(parents: &mut [usize], mut i: usize) -> usize {
+        while parents[i] != i {
+            parents[i] = parents[parents[i]];
+            i = parents[i];
+        }
+        i
+    }
+    let mut parents: Vec<_> = (0..items.len()).collect();
+    let mut owners = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        for copy in std::iter::once(item).chain(&item.copies) {
+            let local = format!(
+                "local:{}:{}:{}",
+                copy.kind,
+                copy.origin.as_deref().unwrap_or(""),
+                copy.id
+            );
+            let keys = copy
+                .provider_ids
+                .iter()
+                .flatten()
+                .filter_map(|(provider, id)| {
+                    let provider = provider.to_ascii_lowercase();
+                    (!id.is_empty() && matches!(provider.as_str(), "imdb" | "tmdb" | "tvdb"))
+                        .then(|| format!("{}:{provider}:{id}", copy.kind))
+                })
+                .chain(std::iter::once(local));
+            for key in keys {
+                if let Some(&earlier) = owners.get(&key) {
+                    let a = root(&mut parents, earlier);
+                    let b = root(&mut parents, i);
+                    parents[a.max(b)] = a.min(b);
+                } else {
+                    owners.insert(key, i);
+                }
+            }
+        }
+    }
+    let mut groups: Vec<Option<Item>> = (0..items.len()).map(|_| None).collect();
+    for (i, mut item) in items.into_iter().enumerate() {
+        let slot = &mut groups[root(&mut parents, i)];
+        if let Some(first) = slot {
+            let editions = std::mem::take(&mut item.copies);
+            for copy in std::iter::once(item).chain(editions) {
+                if !std::iter::once(&*first)
+                    .chain(&first.copies)
+                    .any(|i| i.id == copy.id && i.origin == copy.origin)
+                {
+                    first.copies.push(copy);
+                }
+            }
+        } else {
+            *slot = Some(item);
+        }
+    }
+    groups.into_iter().flatten().collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

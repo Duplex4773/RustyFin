@@ -16,6 +16,7 @@ pub mod formats;
 pub mod live;
 mod media;
 pub mod offline;
+pub(crate) mod recommendations;
 pub mod trickplay;
 pub use catalog::catalog_initial;
 pub use catalog::{Art, ArtKind, CatalogQuery, LIBRARY_PAGE_SIZE, PAGE_SIZE, Shelf, ShelfKind};
@@ -78,6 +79,14 @@ pub struct Item {
     pub community_rating: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub critic_rating: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub production_locations: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play_access: Option<String>,
     pub genres: Option<Vec<String>>,
     pub media_streams: Option<Vec<Stream>>,
     pub media_sources: Option<Vec<Source>>,
@@ -136,9 +145,28 @@ pub struct UserData {
     pub played_percentage: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unplayed_item_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub play_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_played_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub likes: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rating: Option<f64>,
     pub playback_position_ticks: Option<u64>,
     pub played: Option<bool>,
     pub is_favorite: Option<bool>,
+}
+
+impl UserData {
+    pub fn thumb(&self) -> Option<bool> {
+        // Some Jellyfin versions return only Rating. Likes is derived at 6.5/10.
+        self.likes.or_else(|| {
+            self.rating
+                .filter(|r| (0.0..=10.0).contains(r))
+                .map(|r| r >= 6.5)
+        })
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]

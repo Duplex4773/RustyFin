@@ -1,0 +1,11 @@
+[package]
+name = "rustyfin-recommendations"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Taste profiles and recommendation rows for the RustyFin media library"
+publish = false
+
+[dependencies]
+indexmap = "2"
+rand = "0.9"

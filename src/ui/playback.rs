@@ -40,6 +40,7 @@ pub(super) struct MenuFocus {
     pub volume: FocusHandle,
     pub timeline: FocusHandle,
     pub play_pause: FocusHandle,
+    pub episode_transport: [FocusHandle; 2],
     pub fullscreen: FocusHandle,
     pub next: FocusHandle,
     pub credits: FocusHandle,
@@ -62,6 +63,7 @@ impl MenuFocus {
             volume: cx.focus_handle().tab_stop(true),
             timeline: cx.focus_handle().tab_stop(true),
             play_pause: cx.focus_handle().tab_stop(true),
+            episode_transport: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             fullscreen: cx.focus_handle().tab_stop(true),
             next: cx.focus_handle().tab_stop(true),
             credits: cx.focus_handle().tab_stop(true),
@@ -100,6 +102,27 @@ impl MenuFocus {
     }
 }
 
+#[derive(Clone, Default)]
+pub(super) struct SeekRail(std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>);
+impl SeekRail {
+    pub fn measure(&self, hit: Bounds<Pixels>) -> Bounds<Pixels> {
+        let inset = px(super::theme::SEEK_THUMB / 2.).min(hit.size.width / 2.);
+        let rail = Bounds::new(
+            hit.origin + point(inset, px(0.)),
+            size(hit.size.width - inset * 2., hit.size.height),
+        );
+        self.0.set(Some(rail));
+        rail
+    }
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.0.get()
+    }
+    pub fn fraction_at(&self, x: Pixels) -> Option<f32> {
+        let rail = self.bounds()?;
+        (rail.size.width > px(0.)).then(|| ((x - rail.left()) / rail.size.width).clamp(0., 1.))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Controls {
     pub segments: Vec<Segment>,
@@ -108,6 +131,7 @@ pub(super) struct Controls {
     pub source: String,
     pub choice: MediaChoice,
     pub hover: Option<f32>,
+    pub seek_rail: SeekRail,
     pub volume_hovered: bool,
     pub animate_chrome: bool,
     pub remote_scrub: bool,
@@ -128,6 +152,7 @@ pub(super) struct Controls {
     pub next_episode: Option<Item>,
     pub previous_episode: Option<Item>,
     pub episode_hover: Option<(EpisodeDirection, Instant)>,
+    pub episode_focus: Option<(EpisodeDirection, Instant)>,
     pub next_lookup_finished: bool,
     pub watching_credits: bool,
     pub sleep: Option<Instant>,
@@ -600,8 +625,49 @@ impl Library {
         let (Some(item), Some(index)) = (self.playing.clone(), track.index) else {
             return;
         };
+        self.controls.subtitle_job = None;
+        // Downloaded editions may already have a complete, seekable sidecar.
+        if self.downloads.playing.is_some() && !self.controls.captions.is_empty() {
+            return;
+        }
+        if !track.is_external
+            && self
+                .player
+                .as_ref()
+                .and_then(Player::caption_source)
+                .is_some_and(|s| s.has_text(index))
+        {
+            self.set_native_captions(index, Captions::embedded(index));
+            if let Some(choice) = choice {
+                self.save_subtitle_choice(choice, &server, &item);
+            }
+            cx.notify();
+            return;
+        }
+        if self.downloads.playing.is_some() {
+            return;
+        }
+        self.load_caption_file(server, source, track, choice, w, cx);
+    }
+
+    pub(super) fn load_caption_file(
+        &mut self,
+        server: Server,
+        source: String,
+        track: crate::jellyfin::Stream,
+        choice: Option<MediaChoice>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(item), Some(index)) = (self.playing.clone(), track.index) else {
+            return;
+        };
+        let seek_recovery =
+            matches!(self.controls.captions, Captions::Embedded { index: i, .. } if i == index);
         let (request_server, id) = (server.clone(), item.id.clone());
-        self.controls.subtitle_notice = format!("Loading {}…", track.label());
+        if !seek_recovery {
+            self.controls.subtitle_notice = format!("Loading {} from Jellyfin…", track.label());
+        }
         let work = cx.background_executor().spawn(async move {
             let text = request_server.playback_captions(&id, &source, &track)?;
             let captions = Captions::parse(&text);
@@ -618,6 +684,9 @@ impl Library {
                         if let Some(choice) = choice {
                             s.save_subtitle_choice(choice, &server, &item);
                         }
+                    }
+                    Err(_) if seek_recovery => {
+                        // Subsequent packets still supply captions if the seek index is unavailable.
                     }
                     Err(error) => {
                         let detail = if error
@@ -975,7 +1044,7 @@ impl Library {
 
     pub(super) fn watch_credits(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.controls.watching_credits = true;
-        self.focus.focus(w);
+        self.focus.focus(w, cx);
         cx.notify();
     }
 
@@ -1074,6 +1143,33 @@ impl Library {
         if self.busy || self.player.is_some() {
             return;
         }
+        if item.kind == "Series" {
+            let Some(server) = self.source_server(item.origin.as_deref()) else {
+                return;
+            };
+            self.work(
+                w,
+                cx,
+                move || {
+                    let mut episode = match server.series_target(&item.id)? {
+                        Some(episode) => episode,
+                        None => {
+                            let seasons = server.seasons(&item.id)?;
+                            let first = first_season(&seasons).map(|season| season.id.as_str());
+                            first_playable_episode(&server.children(&item, first, 0)?.items)
+                                .context("This series has no playable episodes.")?
+                        }
+                    };
+                    episode.origin = item.origin;
+                    Ok(episode)
+                },
+                move |s, episode, w, cx| {
+                    s.play_item_at(episode, position, w, cx);
+                    Ok(())
+                },
+            );
+            return;
+        }
         self.controls = Controls::default();
         self.begin(item, position, w, cx);
     }
@@ -1153,5 +1249,27 @@ mod tests {
         assert_eq!(controls.auto_skip_target(120., false), None);
         controls.watching_credits = false;
         assert_eq!(controls.auto_skip_target(120., false), Some(140.));
+    }
+}
+
+#[cfg(test)]
+mod seek_rail_tests {
+    use super::SeekRail;
+    use gpui::{Bounds, point, px, size};
+    #[test]
+    fn seek_uses_measured_endpoints_after_resizing_and_clamps_release_outside() {
+        let rail = SeekRail::default();
+        assert!(rail.fraction_at(px(0.)).is_none());
+        for (x, width) in [(49., 650.), (112., 2000.)] {
+            let b = rail.measure(Bounds::new(
+                point(px(x), px(400.)),
+                size(px(width), px(32.)),
+            ));
+            assert_eq!(rail.fraction_at(b.left() - px(90.)), Some(0.));
+            assert_eq!(rail.fraction_at(b.right() + px(90.)), Some(1.));
+            assert_eq!(rail.fraction_at(b.center().x), Some(0.5));
+        }
+        rail.measure(Bounds::default());
+        assert!(rail.fraction_at(px(20.)).is_none());
     }
 }

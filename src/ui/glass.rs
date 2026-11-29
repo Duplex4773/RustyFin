@@ -86,6 +86,7 @@ fn ambient_dither() -> impl IntoElement {
                     let origin = bounds.origin + point(side * x as f32, side * y as f32);
                     let _ = w.paint_image(
                         Bounds::new(origin, size(side, side)),
+                        Bounds::new(origin, size(side, side)),
                         px(0.).into(),
                         tile.clone(),
                         0,
@@ -214,24 +215,20 @@ fn hero_glow_frame(palette: &Palette) -> image::RgbaImage {
     })
 }
 
-struct DiscoverLayers {
-    wash: Arc<RenderImage>,
-    frost: Arc<RenderImage>,
-}
-
 struct ArtworkLayers {
     ambient: Arc<RenderImage>,
     glow: Arc<RenderImage>,
-    discover: Option<DiscoverLayers>,
+    wash: Option<Arc<RenderImage>>,
+    diffuse: Arc<RenderImage>,
 }
 
 impl ArtworkLayers {
     fn release(self, w: &mut Window, cx: &mut App) {
         cx.drop_image(self.ambient, Some(w));
         cx.drop_image(self.glow, Some(w));
-        if let Some(layers) = self.discover {
-            cx.drop_image(layers.wash, Some(w));
-            cx.drop_image(layers.frost, Some(w));
+        cx.drop_image(self.diffuse, Some(w));
+        if let Some(wash) = self.wash {
+            cx.drop_image(wash, Some(w));
         }
     }
 }
@@ -332,13 +329,11 @@ impl ArtworkGlass {
                 self.layers = Some(ArtworkLayers {
                     ambient: texture(ambient_frame(Some(&palette))),
                     glow: texture(hero_glow_frame(&palette)),
-                    discover: discover.then(|| DiscoverLayers {
-                        wash: texture(wash_frame(&palette)),
-                        frost: texture(frosted_frame(bytes, width, height)),
-                    }),
+                    wash: discover.then(|| texture(wash_frame(&palette))),
+                    diffuse: texture(frosted_frame(bytes, width, height)),
                 });
             }
-            self.duration = if discover { 1. } else { 0.32 };
+            self.duration = if discover { 1. } else { 0.20 };
             self.start = Instant::now();
         }
         if !animate {
@@ -417,11 +412,6 @@ impl ArtworkGlass {
             }))
     }
 
-    fn discover_layers(&self) -> impl Iterator<Item = (&DiscoverLayers, f32)> {
-        self.visible_layers()
-            .filter_map(|(layers, weight)| Some((layers.discover.as_ref()?, weight)))
-    }
-
     pub fn wash(&self, start: f32, end: f32) -> Div {
         let span = end - start;
         let pad_x = 1. / WASH_WIDTH as f32;
@@ -430,31 +420,32 @@ impl ArtworkGlass {
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .children(self.discover_layers().map(|(layers, weight)| {
-                img(layers.wash.clone())
-                    .absolute()
-                    // Map the visible slice to the unpadded part of the image.
-                    .left(relative(-pad_x))
-                    .w(relative(1. + 2. * pad_x))
-                    .top(relative(-(start + pad_y) / span))
-                    .h(relative((1. + 2. * pad_y) / span))
-                    .object_fit(ObjectFit::Fill)
-                    .opacity(weight)
+            .children(self.visible_layers().filter_map(|(layers, weight)| {
+                Some(
+                    img(layers.wash.clone()?)
+                        .absolute()
+                        // Map the visible slice to the unpadded part of the image.
+                        .left(relative(-pad_x))
+                        .w(relative(1. + 2. * pad_x))
+                        .top(relative(-(start + pad_y) / span))
+                        .h(relative((1. + 2. * pad_y) / span))
+                        .object_fit(ObjectFit::Fill)
+                        .opacity(weight),
+                )
             }))
     }
 
-    pub fn frost_layer(&self) -> Div {
+    pub fn diffuse_art(&self, opacity: f32) -> Div {
         div()
             .absolute()
             .inset_0()
-            .children(self.discover_layers().map(|(layers, weight)| {
-                img(layers.frost.clone())
+            .children(self.visible_layers().map(|(layers, weight)| {
+                img(layers.diffuse.clone())
                     .absolute()
                     .inset_0()
                     .size_full()
-                    .rounded(px(16.))
                     .object_fit(ObjectFit::Fill)
-                    .opacity(weight * 0.07)
+                    .opacity(weight * opacity)
             }))
     }
 }

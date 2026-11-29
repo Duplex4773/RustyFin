@@ -1,0 +1,16 @@
+[package]
+name = "gpui-pre"
+version = "0.3.14"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = { version = "=0.2.2", default-features = false }
+
+[features]
+inspector = ["gpui/inspector"]
+test-support = ["gpui/test-support"]
+windows-manifest = ["gpui/windows-manifest"]
+font-kit = ["gpui/font-kit"]
+wayland = ["gpui/wayland"]
+x11 = ["gpui/x11"]

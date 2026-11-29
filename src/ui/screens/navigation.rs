@@ -1,5 +1,7 @@
 use super::*;
 
+const BUTTON_HEIGHT: f32 = 36.;
+
 #[derive(Clone)]
 struct Link {
     name: SharedString,
@@ -15,7 +17,7 @@ fn nav_button(id: ElementId, width: f32, active: bool) -> Stateful<Div> {
         .tab_stop(true)
         .flex_none()
         .w(px(width))
-        .h(px(34.))
+        .h(px(BUTTON_HEIGHT))
         .flex()
         .items_center()
         .justify_center()
@@ -25,18 +27,27 @@ fn nav_button(id: ElementId, width: f32, active: bool) -> Stateful<Div> {
         .cursor_pointer()
         .relative()
         .text_color(rgb(BODY))
-        .when(active, |d| {
-            d.text_color(rgb(TEXT)).child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left(px(9.))
-                    .right(px(9.))
-                    .h(px(2.))
-                    .rounded_full()
-                    .bg(rgb(TEXT)),
-            )
-        })
+        .when(active, |d| d.text_color(rgb(TEXT)))
+        .child(div().absolute().inset_0().child(MotionFace {
+            active,
+            pointer: false,
+            focus: None,
+            duration: (0.20, 0.16),
+            draw: Box::new(|t| {
+                div().size_full().rounded_md().when(t > 0., |d| {
+                    d.bg(rgba(MICRO_FILL)).opacity(t).child(
+                        div()
+                            .absolute()
+                            .bottom(px(2.))
+                            .left(relative(0.5 - t * 0.37))
+                            .right(relative(0.5 - t * 0.37))
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(rgb(TEXT)),
+                    )
+                })
+            }),
+        }))
         .hover(|d| d.bg(rgba(HOVER_FILL)).text_color(rgb(TEXT)))
         .focus(|d| d.border_1().border_color(rgb(FOCUS)))
 }
@@ -167,20 +178,27 @@ impl Library {
             ));
         }
         let inset = (width * 0.014).clamp(6., 22.);
+        let controls_width = if w.is_fullscreen() {
+            0.
+        } else {
+            titlebar::BUTTONS_WIDTH
+        };
+        let gutter = inset + margin * floating;
+        let vertical_padding = (NAV_HEIGHT - BUTTON_HEIGHT) / 2.;
+        let button_top = NAV_TOP_INSET * floating + vertical_padding;
+        // Explicit spacers give Windows caption hitboxes between the clickable controls.
+        let space = |width| titlebar::drag_area(w).flex_none().w(px(width)).h_full();
         let mut bar = div()
             .track_focus(&self.navigation_focus)
             .tab_group()
             .tab_stop(false)
-            .absolute()
-            .top(px(NAV_TOP_INSET * floating))
-            .left(px(margin * floating))
-            .right(px(margin * floating))
+            .relative()
+            .w_full()
             .block_mouse_except_scroll()
-            .h(px(NAV_HEIGHT))
-            .px(px(inset))
+            .h(px(BUTTON_HEIGHT))
             .flex()
             .items_center()
-            .gap(px(4.))
+            .child(space(gutter))
             .child(
                 accessibility::keyboard_focus(tip(home, "Home"), cx)
                     .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Discover, w, cx))),
@@ -203,10 +221,16 @@ impl Library {
         } else {
             20.
         };
-        let mut remaining =
-            width - 2. * (inset + margin + 1.) - 112. - 76. - 4. * 36. - 36. - status_width;
+        let mut remaining = width
+            - controls_width
+            - 2. * (inset + margin + 1.)
+            - 112.
+            - 76.
+            - 4. * 36.
+            - 36.
+            - status_width;
         if !w.is_fullscreen() {
-            remaining -= titlebar::BUTTONS_WIDTH + titlebar::MIN_DRAG_WIDTH + 4.;
+            remaining -= titlebar::MIN_DRAG_WIDTH + 4.;
         }
         for (i, link) in tabs.into_iter().enumerate() {
             // Keep the library names legible on small windows. The two fixed shortcuts have distinct icons.
@@ -217,7 +241,12 @@ impl Library {
                 36.
             };
             if remaining >= tab_width && overflow.is_empty() {
-                bar = bar.child(link.button(("nav-tab", i).into(), tab_width, show_name, cx));
+                bar = bar.child(space(4.)).child(link.button(
+                    ("nav-tab", i).into(),
+                    tab_width,
+                    show_name,
+                    cx,
+                ));
                 remaining -= tab_width + 4.;
             } else {
                 overflow.push(link);
@@ -268,6 +297,7 @@ impl Library {
             cx,
         );
         bar = bar
+            .child(space(4.))
             .child(self.popup_trigger(
                 more,
                 more_button,
@@ -289,36 +319,40 @@ impl Library {
                 },
                 cx,
             ))
-            .map(|d| {
-                if w.is_fullscreen() {
-                    d.child(div().flex_1())
-                } else {
-                    d.child(titlebar::drag_area())
-                }
-            })
+            .child(space(4.))
+            .child(
+                titlebar::drag_area(w)
+                    .flex_1()
+                    .h_full()
+                    .when(!w.is_fullscreen(), |d| {
+                        d.min_w(px(titlebar::MIN_DRAG_WIDTH))
+                    }),
+            )
             .when_some(connection, |d, (state, text)| {
                 let dot = if state == "Connected" { 0xa7d5c7 } else { META };
-                d.child(
-                    div()
-                        .id("home-server-status")
-                        .relative()
-                        .max_w(px(status_width))
-                        .h(px(26.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_1()
-                        .px(px(6.))
-                        .rounded_full()
-                        .bg(rgba(OSD_GLASS))
-                        .border_1()
-                        .border_color(rgba(REST_EDGE))
-                        .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(dot)))
-                        .when(width >= 920., |p| {
-                            p.child(label(text.clone(), 12., BODY).min_w_0().truncate())
-                        })
-                        .children(accessibility::status(&text))
-                        .tooltip(move |w, cx| Tooltip::new(text.clone()).build(w, cx)),
+                d.child(space(4.)).child(
+                    titlebar::drag_area(w).flex().items_center().h_full().child(
+                        div()
+                            .id("home-server-status")
+                            .relative()
+                            .max_w(px(status_width))
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
+                            .px(px(6.))
+                            .rounded_full()
+                            .bg(rgba(OSD_GLASS))
+                            .border_1()
+                            .border_color(rgba(REST_EDGE))
+                            .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(dot)))
+                            .when(width >= 920., |p| {
+                                p.child(label(text.clone(), 12., BODY).min_w_0().truncate())
+                            })
+                            .children(accessibility::status(&text))
+                            .tooltip(move |w, cx| Tooltip::new(text.clone()).build(w, cx)),
+                    ),
                 )
             });
         for link in [
@@ -347,7 +381,7 @@ impl Library {
                 matches!(section, Screen::Settings(SettingsPage::Profiles)),
             ),
         ] {
-            bar = bar.child(
+            bar = bar.child(space(4.)).child(
                 link.button(link.glyph.into(), 36., false, cx)
                     .when(matches!(link.screen, Screen::Search(_)), |b| {
                         accessibility::focus(b, &self.search_link_focus)
@@ -355,21 +389,19 @@ impl Library {
             );
         }
         // Programmatic keyboard/Back scrolls can settle in prepaint, after render read the handle.
-        let bar = bar
-            .when(!w.is_fullscreen(), |d| d.child(titlebar::buttons(w)))
-            .child(
-                canvas(
-                    move |_, w, _| {
-                        let actual = progress(scroll.offset().y);
-                        if (actual - docked).abs() > 0.001 {
-                            w.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size(px(1.)),
-            );
+        let bar = bar.child(space(gutter + controls_width)).child(
+            canvas(
+                move |_, w, _| {
+                    let actual = progress(scroll.offset().y);
+                    if (actual - docked).abs() > 0.001 {
+                        w.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size(px(1.)),
+        );
         let height = NAV_HEIGHT + 48.;
         div()
             .absolute()
@@ -382,7 +414,16 @@ impl Library {
                 linear_color_stop(rgba((BG << 8) | (199. + 50. * docked) as u32), 0.22),
                 linear_color_stop(rgba(BG << 8), 1.),
             ))
-            .child(bar)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(titlebar::drag_area(w).h(px(button_top)))
+                    .child(bar)
+                    .child(titlebar::drag_area(w).h(px(vertical_padding))),
+            )
+            .when(!w.is_fullscreen(), |d| d.child(titlebar::buttons(w)))
             .when(!w.is_maximized() && !w.is_fullscreen(), |d| {
                 d.child(titlebar::top_resize_edge())
             })

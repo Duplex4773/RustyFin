@@ -278,9 +278,35 @@ impl Library {
                 .scroll_to_item_strict(index / wall.columns, ScrollStrategy::Top);
             wall.rail_focus = None;
             self.keyboard = true;
-            self.focus.focus(w);
+            self.focus.focus(w, cx);
             cx.notify();
         }
+    }
+
+    pub(super) fn preview_action_key(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.catalog_preview_visible()
+            || !(self.preview_play_focus.is_focused(w) || self.preview_details_focus.is_focused(w))
+        {
+            return false;
+        }
+        let can_play = self
+            .state
+            .wall
+            .item(self.state.selection)
+            .is_some_and(|item| item.playable() || item.kind == "Series");
+        match key {
+            "left" if can_play => self.preview_play_focus.focus(w, cx),
+            "right" => self.preview_details_focus.focus(w, cx),
+            "up" | "down" | "escape" | "backspace" => self.focus.focus(w, cx),
+            _ => return false,
+        }
+        self.keyboard = true;
+        true
     }
 
     pub(super) fn catalog_key(
@@ -290,6 +316,8 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> bool {
         let alphabetical = self.state.screen.alphabetical();
+        let preview = self.catalog_preview_visible();
+        let top_preview = self.state.screen.spotlight();
         let wall = &mut self.state.wall;
         let descending = matches!(&self.state.screen, Screen::Library(_,q) if q.descending);
         if let Some(letter) = wall.rail_focus {
@@ -333,6 +361,20 @@ impl Library {
         } else {
             self.state.selection
         };
+        if preview
+            && ((top_preview && key == "up" && selected < columns)
+                || (!top_preview && key == "down" && selected / columns == (count - 1) / columns))
+            && let Some(item) = wall.item(selected)
+        {
+            let handle = if item.playable() || item.kind == "Series" {
+                &self.preview_play_focus
+            } else {
+                &self.preview_details_focus
+            };
+            self.state.selection = selected;
+            handle.focus(w, cx);
+            return true;
+        }
         let stride = (wall.visible.len() / columns).max(1) * columns;
         self.state.selection = match key {
             "right"

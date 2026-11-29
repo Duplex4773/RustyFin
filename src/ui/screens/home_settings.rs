@@ -1,41 +1,73 @@
 use super::{
-    settings::{group, section_card, section_stack, settings_columns, toggle},
+    settings::{group, section_stack, settings_columns, toggle},
     *,
 };
+
+struct DraggedShelf(ShelfKind);
+impl Render for DraggedShelf {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        glass_panel(div())
+            .px_3()
+            .py_2()
+            .child(title(self.0.title(), 14.))
+    }
+}
 
 impl Library {
     fn featured_settings(&self, cx: &mut Context<Self>) -> Div {
         use crate::preferences::{FeaturedMedia, FeaturedMode};
         let prefs = &self.prefs.home.featured;
         let choices = || div().flex().flex_wrap().gap_2();
-        let modes = choices().children(
-            [
-                (FeaturedMode::ForYou, "For You"),
-                (FeaturedMode::RecentlyAdded, "Recently Added"),
-                (FeaturedMode::CurrentMix, "Current Mix"),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (mode, name))| {
-                let on = prefs.mode == mode;
-                self.settings_button(
-                    named_pill(
-                        ("featured-mode", i),
-                        name,
-                        None,
-                        on,
-                        format!("{name}{}", if on { ", selected" } else { "" }),
-                    ),
-                    cx,
+        let mut controls = group()
+            .child(
+                label(
+                    "Choose any combination. Turn all three off to hide the banner.",
+                    13.,
+                    META,
                 )
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    if s.prefs.home.featured.mode != mode {
-                        s.prefs.home.featured.mode = mode;
-                        s.change_featured(true, w, cx);
-                    }
-                }))
-            }),
-        );
+                .p_3(),
+            )
+            .children(
+                [
+                    (
+                        FeaturedMode::ForYou,
+                        "For You",
+                        "\u{eb51}",
+                        "Picks based on your favourites, watch history and feedback",
+                    ),
+                    (
+                        FeaturedMode::RecentlyAdded,
+                        "Recently Added",
+                        "\u{e823}",
+                        "The latest additions to your movie and TV libraries",
+                    ),
+                    (
+                        FeaturedMode::CurrentMix,
+                        "Current Mix",
+                        "\u{e8b1}",
+                        "A rotation of recent movies, TV and Continue Watching",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (mode, name, glyph, description))| {
+                    self.settings_row(
+                        cx,
+                        ("featured-mode", i),
+                        glyph,
+                        name,
+                        description,
+                        toggle(prefs.modes.contains(&mode)),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        let modes = &mut s.prefs.home.featured.modes;
+                        if !modes.remove(&mode) {
+                            modes.insert(mode);
+                        }
+                        s.change_featured(mode == FeaturedMode::ForYou, w, cx);
+                    }))
+                }),
+            );
         let media = choices().children(
             [
                 (FeaturedMedia::All, "Movies and shows"),
@@ -64,25 +96,14 @@ impl Library {
                 }))
             }),
         );
-        let description = match prefs.mode {
-            FeaturedMode::ForYou => {
-                "Recommended · Picks from your favourites, watch history and feedback."
-            }
-            FeaturedMode::RecentlyAdded => "The newest additions to your movie and TV libraries.",
-            FeaturedMode::CurrentMix => {
-                "Alternates recently added movies, TV and Continue Watching."
-            }
-        };
-        let mut controls = group()
+        controls = controls
             .child(
                 div()
                     .p_3()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(modes)
-                    .child(label(description, 13., META))
-                    .child(title("Content", 14.).mt_2())
+                    .child(title("Content", 14.))
                     .child(media),
             )
             .child(
@@ -100,7 +121,7 @@ impl Library {
                     s.change_featured(false, w, cx);
                 })),
             );
-        if prefs.mode == FeaturedMode::ForYou {
+        if prefs.modes.contains(&FeaturedMode::ForYou) {
             let mut genres: std::collections::BTreeSet<&str> = [
                 "Action",
                 "Adventure",
@@ -218,12 +239,15 @@ impl Library {
                         }
                         s.home_undo = None;
                         s.change_featured(!hidden, w, cx);
-                        s.focus_page_button(("featured-mode", 0usize), w);
+                        if !hidden {
+                            s.refresh_recommendations(w, cx);
+                        }
+                        s.focus_page_button(("featured-mode", 0usize), w, cx);
                     })),
                 );
             }
         }
-        section_card("Featured on Discover", controls)
+        self.settings_section("Featured on Discover", controls, cx)
     }
 
     pub(super) fn home_pin_libraries(&self) -> impl Iterator<Item = &Item> {
@@ -235,18 +259,58 @@ impl Library {
         })
     }
 
+    fn home_shelf_order(&self) -> Vec<ShelfKind> {
+        self.prefs
+            .home
+            .layout
+            .shelf_order()
+            .into_iter()
+            .filter(|k| {
+                self.prefs.home.recommendations != crate::preferences::RecommendationMode::Jellyfin
+                    || !k.ranked()
+                    || *k == ShelfKind::BecauseYouWatched
+            })
+            .collect()
+    }
+
+    fn reorder_home(
+        &mut self,
+        kind: ShelfKind,
+        target: ShelfKind,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if kind == target {
+            return;
+        }
+        self.prefs.home.layout.move_shelf_to(kind, target);
+        let order = self.home_shelf_order();
+        if let Some(index) = order.iter().position(|&k| k == kind) {
+            self.state.settings_nav.shelf_announcement =
+                format!("{}, {} of {}", kind.title(), index + 1, order.len());
+        }
+        self.save_home(cx);
+        self.focus_page_button(kind.title(), w, cx);
+    }
+
     pub(super) fn home_settings(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         let layout = &self.prefs.home.layout;
-        let order = layout.shelf_order();
+        let order = self.home_shelf_order();
         let mut shelves = group();
+        if !self.state.settings_nav.shelf_announcement.is_empty() {
+            shelves = shelves.children(accessibility::status(
+                &self.state.settings_nav.shelf_announcement,
+            ));
+        }
         for (index, kind) in order.iter().copied().enumerate() {
-            let visible = layout.visible(kind);
+            let visible = self.prefs.home.shelf_visible(kind);
             let mut controls = div().flex_none().flex().items_center().gap_1().pr_2();
             for (direction, name, available) in [
                 (-1, "Move up", index > 0),
                 (1, "Move down", index + 1 < order.len()),
             ] {
                 if available {
+                    let target = order[index.checked_add_signed(direction).unwrap()];
                     let action = SharedString::from(format!("{name} {}", kind.title()));
                     controls = controls.child(
                         self.settings_button(
@@ -278,9 +342,7 @@ impl Library {
                             cx,
                         )
                         .on_click(cx.listener(move |s, _, w, cx| {
-                            s.prefs.home.layout.move_shelf(kind, direction);
-                            s.save_home(cx);
-                            s.focus_page_button(kind.title(), w);
+                            s.reorder_home(kind, target, w, cx);
                         })),
                     );
                 } else {
@@ -288,33 +350,52 @@ impl Library {
                     controls = controls.child(div().flex_none().size(px(34.)));
                 }
             }
+            let row_id = SharedString::from(format!("shelf-reorder-{kind:?}"));
+            let scope = self.state.settings_nav.scope(row_id.clone().into(), cx);
+            let shelf_toggle = self
+                .settings_row(
+                    cx,
+                    kind.title(),
+                    "\u{e8fd}",
+                    kind.title(),
+                    if kind == ShelfKind::HdrShowcase {
+                        "4K HDR Blu-ray discs and remuxes"
+                    } else if visible {
+                        "Shown on Home"
+                    } else {
+                        "Hidden on Home"
+                    },
+                    toggle(visible),
+                )
+                .flex_1()
+                .min_w_0()
+                .w_auto()
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.toggle_home_shelf(kind, w, cx);
+                }));
             shelves = shelves.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        self.settings_row(
-                            cx,
-                            kind.title(),
-                            "\u{e8fd}",
-                            kind.title(),
-                            if kind == ShelfKind::HdrShowcase {
-                                "4K HDR Blu-ray discs and remuxes"
-                            } else if visible {
-                                "Shown on Home"
-                            } else {
-                                "Hidden on Home"
-                            },
-                            toggle(visible),
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .w_auto()
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.toggle_home_shelf(kind, w, cx);
-                        })),
-                    )
-                    .child(controls),
+                    .id(row_id)
+                    .track_focus(&scope)
+                    .on_drag(kind, |kind, _, _, cx| cx.new(|_| DraggedShelf(*kind)))
+                    .drag_over::<ShelfKind>(|d, _, _, _| d.bg(rgba(MICRO_FILL)))
+                    .on_drop(cx.listener(move |s, from: &ShelfKind, w, cx| {
+                        s.reorder_home(*from, kind, w, cx)
+                    }))
+                    .child(MotionFace {
+                        active: false,
+                        pointer: true,
+                        focus: Some(scope),
+                        duration: (0.1, 0.08),
+                        draw: Box::new(move |t| {
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .child(shelf_toggle)
+                                .child(controls.opacity(t))
+                        }),
+                    }),
             );
             if kind == ShelfKind::LiveNow && visible {
                 shelves = shelves.child(
@@ -381,9 +462,52 @@ impl Library {
             );
         }
 
+        use crate::preferences::RecommendationMode::{PersonalAdditions, Personalised};
+        let local = self.prefs.home.use_rustyfin();
+        let mut modes = group().child(
+            self.settings_row(
+                cx,
+                "use-rustyfin-recommendations",
+                PLAY,
+                "Use RustyFin recommendations",
+                if local {
+                    "Use watch history, favourites and thumbs ratings. Switch off to use Jellyfin."
+                } else {
+                    "Jellyfin supplies Because You Watched from this profile’s watch history."
+                },
+                toggle(local),
+            )
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.prefs.home.set_use_rustyfin(!s.prefs.home.use_rustyfin());
+                s.refresh_recommendations(w, cx);
+                s.save_home(cx);
+            })),
+        );
+        if local {
+            modes = modes.child(
+                self.settings_row(
+                    cx,
+                    "prioritise-library-additions",
+                    PLAY,
+                    "Prioritise my library additions",
+                    "Give the first three Top Picks to your newest eligible additions",
+                    toggle(self.prefs.home.recommendations == PersonalAdditions),
+                )
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.prefs.home.recommendations =
+                        if s.prefs.home.recommendations == PersonalAdditions {
+                            Personalised
+                        } else {
+                            PersonalAdditions
+                        };
+                    s.refresh_recommendations(w, cx);
+                    s.save_home(cx);
+                })),
+            );
+        }
         let mut shortcuts = section_stack()
             .child(self.featured_settings(cx))
-            .child(section_card("Pinned shortcuts", pins));
+            .child(self.settings_section("Pinned shortcuts", pins, cx));
         let reset = group().child(
             self.settings_row(
                 cx,
@@ -393,8 +517,9 @@ impl Library {
                 "",
                 div(),
             )
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.prefs.home.layout = Default::default();
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.prefs.home.reset_layout();
+                s.refresh_recommendations(w, cx);
                 s.save_home(cx);
             })),
         );
@@ -413,11 +538,15 @@ impl Library {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.restore_continue(&title, cx);
-                        s.focus_page_button("reset-home", w);
+                        s.focus_page_button("reset-home", w, cx);
                     })),
                 );
             }
-            shortcuts = shortcuts.child(section_card("Removed from Continue Watching", dismissed));
+            shortcuts = shortcuts.child(self.settings_section(
+                "Removed from Continue Watching",
+                dismissed,
+                cx,
+            ));
         }
         div()
             .w_full()
@@ -425,7 +554,8 @@ impl Library {
             .child(settings_columns(
                 wide,
                 section_stack()
-                    .child(section_card("Shelves", shelves))
+                    .child(self.settings_section("Discover recommendations", modes, cx))
+                    .child(self.settings_section("Shelves", shelves, cx))
                     .child(reset),
                 shortcuts,
             ))

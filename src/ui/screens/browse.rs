@@ -163,7 +163,7 @@ impl Library {
             }
         })
         .detach();
-        menu.focus_handle(cx).focus(w);
+        menu.focus_handle(cx).focus(w, cx);
         self.popup_menu = Some((id, menu));
         cx.notify();
     }

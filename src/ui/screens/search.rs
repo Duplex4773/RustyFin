@@ -116,7 +116,7 @@ impl SearchState {
         true
     }
 
-    pub(in crate::ui) fn restore_focus(&mut self, window: &mut Window) -> bool {
+    pub(in crate::ui) fn restore_focus(&mut self, window: &mut Window, cx: &mut App) -> bool {
         let Some(mut focus) = self.return_focus.clone() else {
             return false;
         };
@@ -124,7 +124,7 @@ impl SearchState {
             if self.target.is_none() {
                 focus = self.hero[0].clone();
             }
-            focus.focus(window);
+            focus.focus(window, cx);
             return true;
         }
         for group in &mut self.groups {
@@ -133,7 +133,7 @@ impl SearchState {
                 if !group.visible(columns).contains(&index) {
                     group.first = index.saturating_sub(columns - 1);
                 }
-                focus.focus(window);
+                focus.focus(window, cx);
                 return true;
             }
         }
@@ -327,7 +327,7 @@ impl Library {
         let loaded = group.start + group.page.items.len();
         if start >= group.start && start < loaded && needed <= loaded {
             group.first = start - group.start;
-            group.handles[group.first].focus(w);
+            group.handles[group.first].focus(w, cx);
             cx.notify();
             return;
         }
@@ -347,13 +347,13 @@ impl Library {
             move |s, (start, page), w, cx| {
                 if page.items.is_empty() {
                     s.state.search.groups.remove(index);
-                    s.search.read(cx).focus_handle(cx).focus(w);
+                    s.search.read(cx).focus_handle(cx).focus(w, cx);
                     return Ok(());
                 }
                 let server = s.state.search.groups[index].server.clone();
                 let group = ResultGroup::new(kind, server, page, start, cx);
                 if let Some(first) = group.handles.first() {
-                    first.focus(w);
+                    first.focus(w, cx);
                 }
                 s.state.search.groups[index] = group;
                 Ok(())
@@ -454,7 +454,7 @@ impl Library {
             None => return false,
             Some(_) if key == "enter" => return false,
             Some((0, _)) if key == "up" => {
-                self.search.read(cx).focus_handle(cx).focus(w);
+                self.search.read(cx).focus_handle(cx).focus(w, cx);
                 return true;
             }
             Some((r, c)) => match key {
@@ -465,7 +465,7 @@ impl Library {
             },
         };
         let (row, handles) = rows[r];
-        handles[c.min(handles.len() - 1)].focus(w);
+        handles[c.min(handles.len() - 1)].focus(w, cx);
         self.state.scroll.scroll_to_item(row);
         true
     }
@@ -629,6 +629,20 @@ impl Library {
         let selected = handle.is_focused(w);
         let width = layout.card_width;
         let person = group.kind == SearchGroup::People;
+        let return_handle = handle.clone();
+        let play = cx.listener(move |s, _: &ClickEvent, w, cx| {
+            cx.stop_propagation();
+            if let Some(item) = s
+                .state
+                .search
+                .groups
+                .get(g)
+                .and_then(|group| group.page.items.get(index))
+                .cloned()
+            {
+                s.search_action(item, true, &return_handle, w, cx);
+            }
+        });
         let face = if person || matches!(group.kind, SearchGroup::Episodes | SearchGroup::Videos) {
             let key = if person {
                 item.art(ArtKind::Poster)
@@ -680,7 +694,15 @@ impl Library {
             }
             div()
                 .relative()
-                .child(pic)
+                .child(face_motion::art_actions(
+                    pic,
+                    width,
+                    if person { width } else { width * 9. / 16. },
+                    selected,
+                    item.playable().then(|| {
+                        quick_play_button(&item.name, item.position() > 0, play).into_any_element()
+                    }),
+                ))
                 .child(
                     title(item.name.clone(), 14.)
                         .mt_1()
@@ -691,11 +713,16 @@ impl Library {
                     d.child(label(item.caption(), 12., MUTED).line_clamp(1))
                 })
         } else {
-            self.catalog_face(item, width, layout.poster, selected, &id, cx)
+            let face = self.catalog_face(item, width, layout.poster, selected, play);
+            if self.formats.for_item(item).is_some_and(|f| f.mixed()) {
+                face.children(self.card_format_strip(item, &id, width, cx))
+            } else {
+                face
+            }
         };
         let item = item.clone();
         accessibility::title_button(
-            card_frame(face, width, selected, id),
+            card_frame(face, width, id),
             &item,
             Some(handle.clone()),
             selected,
@@ -758,7 +785,7 @@ impl Library {
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     s.recent_searches.clear();
                                     s.save_recent_searches();
-                                    s.search.read(cx).focus_handle(cx).focus(w);
+                                    s.search.read(cx).focus_handle(cx).focus(w, cx);
                                     cx.notify();
                                 })),
                         ),
@@ -771,7 +798,7 @@ impl Library {
                             cx.listener(move |s, _, w, cx| {
                                 s.search
                                     .update(cx, |input, cx| input.set_value(term.clone(), w, cx));
-                                s.search.read(cx).focus_handle(cx).focus(w);
+                                s.search.read(cx).focus_handle(cx).focus(w, cx);
                             }),
                         ),
                     );

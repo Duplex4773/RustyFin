@@ -176,7 +176,7 @@ fn action_row(
         })
         .child(label(name.clone(), 15., TEXT).min_w_0().flex_1().truncate());
     match state {
-        Some(on) => accessibility::switch(button.child(switch(on)), name, on),
+        Some(on) => accessibility::switch(button.child(switch(on)), name, on, None),
         None => accessibility::button(button, name, None, false),
     }
 }
@@ -871,14 +871,14 @@ impl Library {
                     {
                         let focus = &s.menu_focus;
                         if page == Info {
-                            focus.close.focus(w);
+                            focus.close.focus(w, cx);
                         } else if focus.selected.get() {
-                            focus.current.focus(w);
+                            focus.current.focus(w, cx);
                         } else {
-                            focus.close.focus(w);
-                            w.focus_next();
+                            focus.close.focus(w, cx);
+                            w.focus_next(cx);
                             if !focus.scope.contains_focused(w, cx) {
-                                focus.close.focus(w);
+                                focus.close.focus(w, cx);
                             }
                         }
                         focus.reveal(
@@ -888,7 +888,7 @@ impl Library {
                             page == Episodes,
                         );
                         if !p.keyboard_controls() {
-                            focus.scope.focus(w);
+                            focus.scope.focus(w, cx);
                         }
                         cx.notify();
                     }

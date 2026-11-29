@@ -2,7 +2,12 @@ use super::*;
 use crate::jellyfin::formats::Formats;
 
 pub(super) fn strip(formats: &Formats, compact: bool) -> Option<Div> {
-    let mut values = formats.labels().peekable();
+    let labels = if formats.mixed() {
+        vec!["Mixed formats"]
+    } else {
+        formats.labels().collect()
+    };
+    let mut values = labels.into_iter().peekable();
     values.peek()?;
     let mut bar = div()
         .flex()

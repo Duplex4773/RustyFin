@@ -3,6 +3,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -203,6 +204,9 @@ pub struct Preferences {
     pub subtitle_size: u32,
     pub passthrough: bool,
     pub windows_dolby: bool,
+    /// None reads ahead to the end of a finite title.
+    #[serde(alias = "windows_buffer_seconds")]
+    pub playback_buffer_seconds: Option<u32>,
     pub mel_to_81: bool,
     pub shortcuts: std::collections::BTreeMap<String, String>,
     pub home: HomePreferences,
@@ -223,6 +227,7 @@ impl Default for Preferences {
             subtitle_size: 36,
             passthrough: true,
             windows_dolby: true,
+            playback_buffer_seconds: Some(DEFAULT_BUFFER_SECONDS),
             mel_to_81: true,
             shortcuts: Default::default(),
             home: Default::default(),
@@ -230,20 +235,114 @@ impl Default for Preferences {
     }
 }
 
+pub const DEFAULT_BUFFER_SECONDS: u32 = 10;
+pub const MAX_BUFFER_SECONDS: u32 = 180;
+pub const BUFFER_CHOICES: [Option<u32>; 7] = [
+    Some(3),
+    Some(DEFAULT_BUFFER_SECONDS),
+    Some(30),
+    Some(60),
+    Some(120),
+    Some(MAX_BUFFER_SECONDS),
+    None,
+];
+
+impl Preferences {
+    pub fn playback_buffer(&self, live: bool) -> Option<u32> {
+        self.playback_buffer_seconds
+            .map(|seconds| seconds.clamp(1, MAX_BUFFER_SECONDS))
+            .or_else(|| live.then_some(MAX_BUFFER_SECONDS))
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HomePreferences {
+    pub recommendations: RecommendationMode,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    prefer_additions_on_return: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jellyfin_because_visible: Option<bool>,
     pub layout: HomeLayout,
     pub dismissed: Vec<DismissedTitle>,
     pub featured: FeaturedPreferences,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecommendationMode {
+    #[default]
+    Personalised,
+    PersonalAdditions,
+    Jellyfin,
+}
+
+impl HomePreferences {
+    pub fn use_rustyfin(&self) -> bool {
+        self.recommendations != RecommendationMode::Jellyfin
+    }
+
+    pub fn set_use_rustyfin(&mut self, enabled: bool) {
+        if enabled == self.use_rustyfin() {
+            return;
+        }
+        self.recommendations = if enabled {
+            if self.prefer_additions_on_return {
+                RecommendationMode::PersonalAdditions
+            } else {
+                RecommendationMode::Personalised
+            }
+        } else {
+            self.prefer_additions_on_return =
+                self.recommendations == RecommendationMode::PersonalAdditions;
+            self.jellyfin_because_visible.get_or_insert(true);
+            RecommendationMode::Jellyfin
+        };
+    }
+
+    pub fn shelf_visible(&self, kind: ShelfKind) -> bool {
+        if !self.use_rustyfin() && kind.ranked() {
+            return kind == ShelfKind::BecauseYouWatched
+                && self
+                    .jellyfin_because_visible
+                    .unwrap_or_else(|| self.layout.visible(kind));
+        }
+        self.layout.visible(kind)
+    }
+
+    pub fn toggle_shelf(&mut self, kind: ShelfKind) {
+        if !self.use_rustyfin() && kind == ShelfKind::BecauseYouWatched {
+            self.jellyfin_because_visible = Some(!self.shelf_visible(kind));
+        } else {
+            self.layout.toggle(kind);
+        }
+    }
+
+    pub fn reset_layout(&mut self) {
+        self.layout = HomeLayout::default();
+        self.jellyfin_because_visible = Some(true);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FeaturedMode {
     ForYou,
     RecentlyAdded,
-    #[default]
     CurrentMix,
+}
+
+fn read_featured_modes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<FeaturedMode>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Multiple(BTreeSet<FeaturedMode>),
+        Single(FeaturedMode),
+    }
+    Ok(match Saved::deserialize(deserializer)? {
+        Saved::Multiple(modes) => modes,
+        Saved::Single(mode) => [mode].into(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,7 +356,8 @@ pub enum FeaturedMedia {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeaturedPreferences {
-    pub mode: FeaturedMode,
+    #[serde(alias = "mode", deserialize_with = "read_featured_modes")]
+    pub modes: BTreeSet<FeaturedMode>,
     pub media: FeaturedMedia,
     pub include_continue: bool,
     pub prefer_disc: bool,
@@ -269,7 +369,7 @@ pub struct FeaturedPreferences {
 impl Default for FeaturedPreferences {
     fn default() -> Self {
         Self {
-            mode: FeaturedMode::CurrentMix,
+            modes: [FeaturedMode::CurrentMix].into(),
             media: FeaturedMedia::All,
             include_continue: true,
             prefer_disc: false,
@@ -336,14 +436,16 @@ impl HomeLayout {
         shelves
     }
 
-    pub fn move_shelf(&mut self, kind: ShelfKind, direction: isize) {
+    pub fn move_shelf_to(&mut self, kind: ShelfKind, target: ShelfKind) {
         let mut order = self.shelf_order();
-        let index = order.iter().position(|&shelf| shelf == kind).unwrap();
-        if let Some(target) = index
-            .checked_add_signed(direction)
-            .filter(|&i| i < order.len())
+        if kind != target
+            && let (Some(from), Some(to)) = (
+                order.iter().position(|&k| k == kind),
+                order.iter().position(|&k| k == target),
+            )
         {
-            order.swap(index, target);
+            order.remove(from);
+            order.insert(to, kind);
             self.shelves = order;
         }
     }
@@ -391,6 +493,9 @@ pub fn shader_cache_path() -> Result<PathBuf> {
     fs::create_dir_all(&path)?;
     Ok(path)
 }
+pub fn artwork_cache_path() -> Result<PathBuf> {
+    Ok(directory()?.join("artwork-cache-v1"))
+}
 pub fn item_key(id: &str) -> String {
     format!("{:x}", Sha256::digest(id.as_bytes()))
 }
@@ -414,4 +519,25 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     temp.flush()?;
     temp.persist(path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_windows_target_and_keeps_until_end_across_restarts() {
+        let legacy: Preferences = serde_json::from_str(r#"{"windows_buffer_seconds":30}"#).unwrap();
+        assert_eq!(legacy.playback_buffer(false), Some(30));
+        let default: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.playback_buffer(false), Some(DEFAULT_BUFFER_SECONDS));
+        let full = Preferences {
+            playback_buffer_seconds: None,
+            ..default
+        };
+        let saved = serde_json::to_value(full).unwrap();
+        let restored: Preferences = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.playback_buffer(false), None);
+        assert_eq!(restored.playback_buffer(true), Some(MAX_BUFFER_SECONDS));
+    }
 }

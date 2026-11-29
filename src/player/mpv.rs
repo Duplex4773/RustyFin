@@ -62,6 +62,7 @@ union NodeValue {
     string: *const c_char,
     list: *mut NodeList,
     integer: i64,
+    double: f64,
 }
 
 #[repr(C)]
@@ -75,6 +76,33 @@ struct NodeList {
     count: c_int,
     values: *mut Node,
     keys: *mut *mut c_char,
+}
+
+impl Node {
+    // Node pointers and keys remain owned by libmpv until the root node is freed.
+    unsafe fn field(&self, key: &[u8]) -> Option<&Node> {
+        if self.format != FORMAT_NODE_MAP {
+            return None;
+        }
+        unsafe {
+            let map = self.value.list.as_ref()?;
+            (0..map.count).find_map(|i| {
+                let i = i as usize;
+                (CStr::from_ptr(*map.keys.add(i)).to_bytes() == key).then(|| &*map.values.add(i))
+            })
+        }
+    }
+
+    fn number(&self) -> Option<f64> {
+        let value = unsafe {
+            match self.format {
+                FORMAT_DOUBLE => self.value.double,
+                FORMAT_INT64 => self.value.integer as f64,
+                _ => return None,
+            }
+        };
+        value.is_finite().then_some(value)
+    }
 }
 
 #[repr(C)]
@@ -94,6 +122,7 @@ struct EventProperty {
 
 const FORMAT_STRING: c_int = 1;
 const FORMAT_INT64: c_int = 4;
+const FORMAT_DOUBLE: c_int = 5;
 const FORMAT_NODE: c_int = 6;
 const FORMAT_NODE_ARRAY: c_int = 7;
 const FORMAT_NODE_MAP: c_int = 8;
@@ -226,6 +255,7 @@ pub struct Mpv {
     set_property: SetProperty,
     request_log: RequestLog,
     free: unsafe extern "C" fn(*mut c_void),
+    free_node: unsafe extern "C" fn(*mut Node),
     event: unsafe extern "C" fn(Handle, f64) -> *const Event,
     loaded: bool,
     video_presented: bool,
@@ -254,6 +284,7 @@ impl Mpv {
         hwnd: HWND,
         request: &crate::jellyfin::PlayRequest,
         settings: &MpvSettings,
+        buffer_seconds: Option<u32>,
     ) -> Result<Self> {
         let dir = env::current_exe()?
             .parent()
@@ -282,6 +313,7 @@ impl Mpv {
             let request_log = *lib.get::<RequestLog>(b"mpv_request_log_messages\0")?;
             let event = *lib.get(b"mpv_wait_event\0")?;
             let create = *lib.get::<unsafe extern "C" fn() -> Handle>(b"mpv_create\0")?;
+            let free_node = *lib.get(b"mpv_free_node_contents\0")?;
             let handle = NonNull::new(create()).context("Creating an mpv player")?;
             let mut player = Self {
                 handle,
@@ -292,6 +324,7 @@ impl Mpv {
                 set_property,
                 request_log,
                 free,
+                free_node,
                 event,
                 loaded: false,
                 video_presented: false,
@@ -322,8 +355,36 @@ impl Mpv {
                 )),
                 _library: lib,
             };
+            // The demuxer uses the larger of the local and network read-ahead targets.
+            // Keep either target independent of initial playback and underrun recovery.
+            let local = request.url.scheme() == "file";
+            let seconds = buffer_seconds.unwrap_or(if local { 1 } else { i32::MAX as u32 });
+            let ahead = seconds.to_string();
+            let bitrate = request.source.bitrate.unwrap_or(64_000_000);
+            let estimated_bytes = bitrate.saturating_mul(seconds.into()) / 8;
+            let disk_cache = !local
+                && request.seekable
+                && (buffer_seconds.is_none() || estimated_bytes > 256 * 1024 * 1024);
+            let byte_limit = if disk_cache {
+                // mpv counts only packet metadata against this limit with disk caching.
+                1024 * 1024 * 1024
+            } else {
+                estimated_bytes
+                    .saturating_mul(2)
+                    .clamp(128 * 1024 * 1024, 1024 * 1024 * 1024)
+            };
             for (key, value) in [
                 ("wid", (hwnd.0 as usize).to_string()),
+                ("cache", if disk_cache { "yes" } else { "auto" }.into()),
+                ("cache-secs", ahead.clone()),
+                ("demuxer-readahead-secs", ahead),
+                ("demuxer-max-bytes", byte_limit.to_string()),
+                (
+                    "cache-on-disk",
+                    if disk_cache { "yes" } else { "no" }.into(),
+                ),
+                ("cache-pause-initial", "no".into()),
+                ("cache-pause-wait", "1".into()),
                 ("hwdec", "auto-safe".into()),
                 ("vo", "gpu-next".into()),
                 ("vid", if request.audio_only { "no" } else { "auto" }.into()),
@@ -814,6 +875,7 @@ impl Mpv {
             position: self.number(c"time-pos"),
             duration: self.number(c"duration"),
             buffered_end: self.number(c"demuxer-cache-time"),
+            buffered_ranges: self.buffered_ranges().into(),
             paused: paused != 0,
             ended,
         };
@@ -855,6 +917,46 @@ impl Mpv {
             }
         }
         Ok(())
+    }
+
+    fn buffered_ranges(&self) -> Vec<(f64, f64)> {
+        let mut node = Node {
+            format: 0,
+            value: NodeValue { integer: 0 },
+        };
+        // seekable-ranges is a field of the returned map, not an mpv subproperty.
+        unsafe {
+            if (self.property)(
+                self.handle.as_ptr(),
+                c"demuxer-cache-state".as_ptr(),
+                FORMAT_NODE,
+                (&raw mut node).cast(),
+            ) < 0
+            {
+                return Vec::new();
+            }
+            let mut ranges = Vec::new();
+            if let Some(array) = node.field(b"seekable-ranges")
+                && array.format == FORMAT_NODE_ARRAY
+                && let Some(list) = array.value.list.as_ref()
+            {
+                for i in 0..list.count {
+                    let entry = &*list.values.add(i as usize);
+                    if let Some((start, end)) = entry
+                        .field(b"start")
+                        .and_then(Node::number)
+                        .zip(entry.field(b"end").and_then(Node::number))
+                    {
+                        let start = start.max(0.);
+                        if end > start {
+                            ranges.push((start, end));
+                        }
+                    }
+                }
+            }
+            (self.free_node)(&mut node);
+            ranges
+        }
     }
 
     fn string_property(&self, name: &std::ffi::CStr) -> Option<String> {

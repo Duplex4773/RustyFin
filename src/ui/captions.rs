@@ -1,10 +1,38 @@
 #[derive(Default)]
-pub(super) struct Captions(Vec<Cue>);
-struct Cue {
+pub(super) enum Captions {
+    #[default]
+    Off,
+    Embedded {
+        index: i32,
+        seek_index_requested: bool,
+    },
+    File(Vec<Cue>),
+}
+pub(super) struct Cue {
     start: f64,
     end: f64,
     text: String,
     latest_end: f64,
+}
+fn plain_text(raw: &str) -> String {
+    let mut tag = false;
+    raw.chars()
+        .filter(|&c| match c {
+            '<' => {
+                tag = true;
+                false
+            }
+            '>' if tag => {
+                tag = false;
+                false
+            }
+            _ => !tag && c != '\r',
+        })
+        .collect::<String>()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 fn time(value: &str) -> Option<f64> {
@@ -21,6 +49,27 @@ fn time(value: &str) -> Option<f64> {
         .then_some(hours as f64 * 3600. + minutes as f64 * 60. + seconds)
 }
 impl Captions {
+    pub(super) fn embedded(index: i32) -> Self {
+        Self::Embedded {
+            index,
+            seek_index_requested: false,
+        }
+    }
+
+    pub(super) fn recover_seek(&mut self, missing: impl FnOnce(i32) -> bool) -> Option<i32> {
+        if let Self::Embedded {
+            index,
+            seek_index_requested,
+        } = self
+            && !*seek_index_requested
+            && missing(*index)
+        {
+            *seek_index_requested = true;
+            return Some(*index);
+        }
+        None
+    }
+
     pub(super) fn parse(vtt: &str) -> Self {
         let mut cues = Vec::new();
         let normalized = vtt.trim_start_matches('\u{feff}').replace("\r\n", "\n");
@@ -36,27 +85,7 @@ impl Captions {
             if end <= start {
                 continue;
             }
-            let mut tag = false;
-            let text = lines
-                .collect::<Vec<_>>()
-                .join("\n")
-                .chars()
-                .filter(|&c| {
-                    if c == '<' {
-                        tag = true;
-                        return false;
-                    }
-                    if c == '>' && tag {
-                        tag = false;
-                        return false;
-                    }
-                    !tag
-                })
-                .collect::<String>()
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&nbsp;", " ")
-                .replace("&amp;", "&");
+            let text = plain_text(&lines.collect::<Vec<_>>().join("\n"));
             cues.push(Cue {
                 start,
                 end,
@@ -70,11 +99,20 @@ impl Captions {
             last_end = last_end.max(cue.end);
             cue.latest_end = last_end;
         }
-        Self(cues)
+        if cues.is_empty() {
+            Self::Off
+        } else {
+            Self::File(cues)
+        }
     }
-    pub(super) fn active(&self, at: f64) -> String {
-        let start = self.0.partition_point(|c| c.latest_end <= at);
-        self.0[start..]
+    pub(super) fn active(&self, at: f64, read: impl FnOnce(i32, f64) -> String) -> String {
+        let cues = match self {
+            Self::Off => return String::new(),
+            Self::Embedded { index, .. } => return plain_text(&read(*index, at)),
+            Self::File(cues) => cues,
+        };
+        let start = cues.partition_point(|c| c.latest_end <= at);
+        cues[start..]
             .iter()
             .take_while(|c| c.start <= at)
             .filter(|c| at < c.end)
@@ -83,7 +121,7 @@ impl Captions {
             .join("\n")
     }
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        matches!(self, Self::Off)
     }
 }
 #[cfg(test)]
@@ -94,9 +132,30 @@ mod tests {
         let c = Captions::parse(
             "WEBVTT\r\n\r\n1\r\n00:01.000 --> 00:08.100\r\n<i>A</i>\r\n\r\n00:02.000 --> 00:03.000 align:start\r\nB &amp; C",
         );
-        assert_eq!(c.active(2.5), "A\nB & C");
-        assert_eq!(c.active(7.), "A");
-        assert_eq!(c.active(8.1), "");
-        assert_eq!(c.active(0.), "");
+        let active = |at| c.active(at, |_, _| unreachable!());
+        assert_eq!(active(2.5), "A\nB & C");
+        assert_eq!(active(7.), "A");
+        assert_eq!(active(8.1), "");
+        assert_eq!(active(0.), "");
+    }
+
+    #[test]
+    fn embedded_text_uses_the_selected_stream_and_subtitle_clock() {
+        let text = Captions::embedded(4).active(12.5, |index, at| {
+            assert_eq!((index, at), (4, 12.5));
+            "<i>Line one</i>\r\nA &amp; B".into()
+        });
+        assert_eq!(text, "Line one\nA & B");
+    }
+
+    #[test]
+    fn an_unseen_seek_requests_one_index_and_keeps_live_cues_available() {
+        let mut captions = Captions::embedded(3);
+        assert_eq!(captions.recover_seek(|_| false), None);
+        assert_eq!(captions.recover_seek(|i| i == 3), Some(3));
+        assert_eq!(captions.recover_seek(|_| unreachable!()), None);
+        assert_eq!(captions.active(42., |_, _| "Dialogue".into()), "Dialogue");
+        assert_eq!(Captions::embedded(5).recover_seek(|_| true), Some(5));
+        assert_eq!(Captions::Off.recover_seek(|_| unreachable!()), None);
     }
 }

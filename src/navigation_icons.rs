@@ -30,6 +30,30 @@ macro_rules! glyph {
 
 const ICONS: &[(&str, &str)] = &[
     (
+        "window/minimize",
+        glyph!(
+            r#"<path d="M5 12h14" fill="none" stroke="black" stroke-width="2.15" stroke-linecap="round"/>"#
+        ),
+    ),
+    (
+        "window/maximize",
+        glyph!(
+            r#"<rect x="3" y="3" width="18" height="18" rx="2" fill="none" stroke="black" stroke-width="2.15"/>"#
+        ),
+    ),
+    (
+        "window/restore",
+        glyph!(
+            r#"<g fill="none" stroke="black" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></g>"#
+        ),
+    ),
+    (
+        "window/close",
+        glyph!(
+            r#"<path d="m6 6 12 12M18 6 6 18" fill="none" stroke="black" stroke-width="2.15" stroke-linecap="round"/>"#
+        ),
+    ),
+    (
         "icons/check.svg",
         glyph!(
             r#"<path d="m4 12 5 5L20 6" fill="none" stroke="black" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>"#

@@ -8,9 +8,19 @@ pub(in crate::ui) struct SettingsNavigation {
     handles: RefCell<HashMap<ElementId, FocusHandle>>,
     painted: Rc<RefCell<Vec<Target>>>,
     return_to: Option<FocusHandle>,
+    pub(super) shelf_announcement: String,
+    pub(super) collapsed: std::collections::HashSet<&'static str>,
 }
 
 impl SettingsNavigation {
+    pub(super) fn scope(&self, id: ElementId, cx: &App) -> FocusHandle {
+        self.handles
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
     pub(super) fn begin_layout(&self) {
         self.painted.borrow_mut().clear();
     }
@@ -34,11 +44,11 @@ impl SettingsNavigation {
             .filter(|h| self.painted.borrow().iter().any(|(f, _)| f == h));
     }
 
-    pub(in crate::ui) fn restore(&mut self, w: &mut Window) -> bool {
+    pub(in crate::ui) fn restore(&mut self, w: &mut Window, cx: &mut App) -> bool {
         let Some(handle) = self.return_to.take() else {
             return false;
         };
-        handle.focus(w);
+        handle.focus(w, cx);
         true
     }
 }
@@ -114,9 +124,9 @@ impl Library {
             .child(nav.marker(&handle))
     }
 
-    pub(super) fn focus_page_button(&self, id: impl Into<ElementId>, w: &mut Window) {
+    pub(super) fn focus_page_button(&self, id: impl Into<ElementId>, w: &mut Window, cx: &mut App) {
         if let Some(handle) = self.state.settings_nav.handles.borrow().get(&id.into()) {
-            handle.focus(w);
+            handle.focus(w, cx);
         }
     }
 
@@ -172,7 +182,7 @@ impl Library {
                 .map(|(_, target)| target),
         };
         if let Some((handle, bounds)) = target {
-            handle.focus(w);
+            handle.focus(w, cx);
             let scroll = &self.state.scroll;
             let viewport = scroll.bounds();
             let offset = scroll.offset();
@@ -185,13 +195,13 @@ impl Library {
             };
             scroll.set_offset(point(
                 offset.x,
-                (offset.y + delta).clamp(-scroll.max_offset().height, px(0.)),
+                (offset.y + delta).clamp(-scroll.max_offset().y, px(0.)),
             ));
         } else if discover && key == "down" {
             return false;
         } else if key == "up" && current.is_some() {
-            self.navigation_focus.focus(w);
-            w.focus_next();
+            self.navigation_focus.focus(w, cx);
+            w.focus_next(cx);
         }
         self.keyboard = true;
         cx.notify();

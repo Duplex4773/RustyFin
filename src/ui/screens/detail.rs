@@ -8,6 +8,29 @@ pub(super) fn detail_tool(item: &Item, name: &'static str, glyph: &'static str) 
     }
 }
 
+fn feedback_icon(
+    name: &'static str,
+    glyph: &'static str,
+    selected: bool,
+    hint: &'static str,
+    focus: &FocusHandle,
+) -> Stateful<Div> {
+    let button = artwork_control(icon_button_surface(name, icon(glyph, 17.)))
+        .track_focus(focus)
+        .tab_stop(true)
+        .when(selected, |b| {
+            b.bg(rgb(TEXT))
+                .text_color(rgb(BG))
+                .hover(|b| b.bg(rgb(0xe9ecf1)))
+        })
+        .focus(|b| {
+            b.border_2()
+                .border_color(rgb(if selected { MUTED } else { FOCUS }))
+        })
+        .tooltip(move |w, cx| Tooltip::new(hint).build(w, cx));
+    accessibility::switch(button, name.into(), selected, Some(focus.clone()))
+}
+
 pub(super) fn episode_timing(ep: &Item) -> (Option<String>, Option<f32>) {
     let Some(duration) = ep.run_time_ticks.filter(|n| *n > 0) else {
         return (None, None);
@@ -30,6 +53,46 @@ pub(super) fn episode_timing(ep: &Item) -> (Option<String>, Option<f32>) {
 }
 
 impl Library {
+    fn detail_feedback_and_more(&self, item: &Item, cx: &mut Context<Self>) -> Div {
+        let current = item.user_data.as_ref().and_then(|d| d.thumb());
+        let favourite = item.user_data.as_ref().and_then(|d| d.is_favorite) == Some(true);
+        let [up, down, heart] = &self.feedback_focus;
+        let mut group = div().flex_none().flex().items_center().gap_2();
+        for (likes, name, glyph, focus) in [
+            (true, "Thumbs up", "\u{e8e1}", up),
+            (false, "Thumbs down", "\u{e8e0}", down),
+        ] {
+            let selected = current == Some(likes);
+            let hint = if selected { "Clear your rating" } else { name };
+            group = group.child(
+                feedback_icon(name, glyph, selected, hint, focus)
+                    .on_click(cx.listener(move |s, _, w, cx| s.toggle_thumb(likes, w, cx))),
+            );
+        }
+        group
+            .child(
+                feedback_icon(
+                    "Favourite",
+                    if favourite { "\u{eb52}" } else { "\u{eb51}" },
+                    favourite,
+                    if favourite {
+                        "Remove from favourites"
+                    } else {
+                        "Add to favourites"
+                    },
+                    heart,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(true, w, cx))),
+            )
+            .child(
+                pill("detail-more", "More", Some("\u{e712}"), PillStyle::Glass)
+                    .track_focus(&self.more_focus)
+                    .on_click(
+                        cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
+                    ),
+            )
+    }
+
     pub(super) fn cinematic_header(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
         let width = f32::from(w.viewport_size().width);
         let height = (f32::from(w.viewport_size().height) * 0.54).clamp(280., 760.);
@@ -64,7 +127,7 @@ impl Library {
         } else if let Some(ticks) = item.run_time_ticks.filter(|t| *t > 0) {
             meta.push(format!("{} min", ticks.div_ceil(600_000_000)));
         }
-        let mut scores = score_badges(item, self.imdb_score()).peekable();
+        let mut scores = score_badges(item.into(), self.imdb_score()).peekable();
         let metadata = (!meta.is_empty() || scores.peek().is_some()).then(|| {
             div()
                 .max_w_full()
@@ -115,7 +178,6 @@ impl Library {
                     .children(
                         self.formats
                             .for_item(ep)
-                            .filter(|formats| !formats.mixed())
                             .and_then(|formats| format_strip::strip(&formats, false)),
                     ),
             );
@@ -183,13 +245,7 @@ impl Library {
                 actions = actions.child(strip);
             }
         }
-        actions = actions.child(
-            pill("detail-more", "More", Some("\u{e712}"), PillStyle::Glass)
-                .track_focus(&self.more_focus)
-                .on_click(
-                    cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
-                ),
-        );
+        actions = actions.child(self.detail_feedback_and_more(item, cx));
         let overview = item.overview.as_deref().unwrap_or("").trim();
         let copy = div()
             .min_w_0()
@@ -344,13 +400,13 @@ impl Library {
             w.on_next_frame(move |w, cx| {
                 let _ = view.update(cx, |s, cx| {
                     if s.state.detail_panel == Some(panel) {
-                        s.detail_current_focus.focus(w);
+                        s.detail_current_focus.focus(w, cx);
                         cx.notify();
                     }
                 });
             });
         } else {
-            self.detail_launcher(panel).focus(w);
+            self.detail_launcher(panel).focus(w, cx);
         }
         cx.notify();
     }
@@ -377,34 +433,40 @@ impl Library {
         if let Some(panel) = self.state.detail_panel {
             if matches!(key, "left" | "right" | "up" | "down") {
                 if matches!(key, "left" | "up") {
-                    w.focus_prev();
+                    w.focus_prev(cx);
                 } else {
-                    w.focus_next();
+                    w.focus_next(cx);
                 }
                 if !self.detail_panel_focus.contains_focused(w, cx) {
                     self.state.detail_panel = None;
-                    self.detail_launcher(panel).focus(w);
+                    self.detail_launcher(panel).focus(w, cx);
                 }
                 return true;
             }
             return key == "enter" && self.focus.is_focused(w);
         }
-        if self.state.info_open || self.state.series_focus != SeriesFocus::Hero {
+        if self.state.info_open
+            || self.state.series_focus != SeriesFocus::Hero
+            || !matches!(key, "left" | "right")
+        {
             return false;
         }
         let editions =
             item.kind == "Movie" && item.media_sources.as_ref().is_some_and(|v| v.len() > 1);
-        let more = self.more_focus.is_focused(w);
-        let edition = self.edition_focus.is_focused(w);
-        match key {
-            "right" if edition || (self.focus.is_focused(w) && !editions) => {
-                self.more_focus.focus(w)
-            }
-            "right" if editions && self.focus.is_focused(w) => self.edition_focus.focus(w),
-            "left" if more && editions => self.edition_focus.focus(w),
-            "left" if more || edition => self.focus.focus(w),
-            _ => return false,
-        }
+        let order: Vec<_> = std::iter::once(&self.focus)
+            .chain(editions.then_some(&self.edition_focus))
+            .chain(&self.feedback_focus)
+            .chain(std::iter::once(&self.more_focus))
+            .collect();
+        let Some(index) = order.iter().position(|f| f.is_focused(w)) else {
+            return false;
+        };
+        let next = if key == "right" {
+            (index + 1).min(order.len() - 1)
+        } else {
+            index.saturating_sub(1)
+        };
+        order[next].focus(w, cx);
         self.keyboard = true;
         true
     }

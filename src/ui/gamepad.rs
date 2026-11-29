@@ -123,9 +123,9 @@ pub(super) fn listen(w: &Window, cx: &mut Context<Library>) {
                                     if s.player.is_some() && !s.controls.mini {
                                         s.step_player_focus(name == "tab", w, cx);
                                     } else if name == "tab" {
-                                        w.focus_next();
+                                        w.focus_next(cx);
                                     } else {
-                                        w.focus_prev();
+                                        w.focus_prev(cx);
                                     }
                                 });
                             }

@@ -39,14 +39,14 @@ fn main() -> anyhow::Result<()> {
             ),
         }
     }
-    Application::new()
+    gpui_platform::application()
         .with_assets(navigation_icons::NavigationIcons)
         .run(|cx| {
             gpui_component::init(cx);
             ui::bind_player_keys(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             ui::theme::apply(cx);
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
@@ -56,6 +56,9 @@ fn main() -> anyhow::Result<()> {
             cx.open_window(
                 WindowOptions {
                     show: false,
+                    // The native video HWND supplies the picture under the GPUI overlay.
+                    // Browsing pages and the playback startup cover paint their own backgrounds.
+                    window_background: WindowBackgroundAppearance::Transparent,
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(650.), px(460.))),
                     titlebar: Some(TitlebarOptions {

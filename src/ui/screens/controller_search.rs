@@ -43,7 +43,7 @@ impl Library {
         self.search_keyboard = None;
         self.remember_search();
         self.keyboard = true;
-        self.focus.focus(w);
+        self.focus.focus(w, cx);
         self.search_key("down", w, cx);
         if self.search_delay.take().is_some() {
             self.load(w, cx);
@@ -53,12 +53,12 @@ impl Library {
 
     pub(super) fn open_search_keyboard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.search_keyboard = Some(SearchKeyboard::new());
-        self.search.read(cx).focus_handle(cx).focus(w);
+        self.search.read(cx).focus_handle(cx).focus(w, cx);
         cx.notify();
     }
 
     fn press_search_key(&mut self, text: &'static str, w: &mut Window, cx: &mut Context<Self>) {
-        self.search.read(cx).focus_handle(cx).focus(w);
+        self.search.read(cx).focus_handle(cx).focus(w, cx);
         match text {
             "Close" => self.back(w, cx),
             "Search" => self.submit_search(w, cx),

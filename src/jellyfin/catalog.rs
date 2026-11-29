@@ -27,6 +27,18 @@ pub struct Art {
     tag: String,
 }
 
+impl Art {
+    pub(crate) fn cache_key(&self, profile: &str) -> Option<String> {
+        if self.tag.is_empty() {
+            return None;
+        }
+        let variant =
+            serde_json::to_string(&(profile, &self.owner, self.kind, self.max_width, &self.tag))
+                .ok()?;
+        Some(crate::preferences::item_key(&variant))
+    }
+}
+
 impl super::Person {
     pub fn portrait(&self, origin: Option<&str>) -> Option<Art> {
         Some(Art {
@@ -39,7 +51,7 @@ impl super::Person {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum ArtKind {
     Poster,
     LargePoster,
@@ -152,10 +164,20 @@ pub enum ShelfKind {
     Under90,
     TopUnwatched,
     LiveNow,
+    TopPicks,
+    MoviePicks,
+    SeriesPicks,
+    LovedPicks,
+    LikedPicks,
+    Creators,
+    CoreTheme,
+    BlendTheme,
+    DiscoveryTheme,
+    Rewatch,
 }
 
 impl ShelfKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 19] = [
         Self::Continue,
         Self::RecentTv,
         Self::RecentMovies,
@@ -165,7 +187,41 @@ impl ShelfKind {
         Self::Under90,
         Self::TopUnwatched,
         Self::LiveNow,
+        Self::TopPicks,
+        Self::MoviePicks,
+        Self::SeriesPicks,
+        Self::LovedPicks,
+        Self::LikedPicks,
+        Self::Creators,
+        Self::CoreTheme,
+        Self::BlendTheme,
+        Self::DiscoveryTheme,
+        Self::Rewatch,
     ];
+
+    pub fn ranked(self) -> bool {
+        matches!(
+            self,
+            Self::BecauseYouWatched
+                | Self::TopPicks
+                | Self::MoviePicks
+                | Self::SeriesPicks
+                | Self::LovedPicks
+                | Self::LikedPicks
+                | Self::Creators
+                | Self::CoreTheme
+                | Self::BlendTheme
+                | Self::DiscoveryTheme
+                | Self::Rewatch
+        )
+    }
+
+    pub fn contextual(self) -> bool {
+        matches!(
+            self,
+            Self::BecauseYouWatched | Self::CoreTheme | Self::BlendTheme | Self::DiscoveryTheme
+        )
+    }
 
     pub fn optional(self) -> bool {
         !matches!(self, Self::Continue | Self::RecentTv | Self::RecentMovies)
@@ -182,6 +238,16 @@ impl ShelfKind {
             Self::Under90 => "Under 90 Minutes",
             Self::TopUnwatched => "Top Rated Unwatched",
             Self::LiveNow => "Live Now",
+            Self::TopPicks => "Top Picks",
+            Self::MoviePicks => "Top Picks in Movies",
+            Self::SeriesPicks => "Top Picks in TV",
+            Self::LovedPicks => "Based on What You Loved",
+            Self::LikedPicks => "Based on What You Liked",
+            Self::Creators => "From Your Favourite Creators",
+            Self::CoreTheme => "Favourite Genre",
+            Self::BlendTheme => "Genre Mix",
+            Self::DiscoveryTheme => "Explore a Theme",
+            Self::Rewatch => "Watch It Again",
         }
     }
 
@@ -207,12 +273,16 @@ impl ShelfKind {
 }
 
 pub struct Shelf {
+    pub custom_heading: Option<String>,
     pub kind: ShelfKind,
     pub items: Vec<Item>,
 }
 
 impl Shelf {
     pub fn heading(&self) -> String {
+        if let Some(heading) = &self.custom_heading {
+            return heading.clone();
+        }
         if self.kind == ShelfKind::BecauseYouWatched
             && let Some(reason) = self.items.first().and_then(|i| i.shelf_context.as_deref())
             && self
@@ -357,13 +427,17 @@ impl CatalogQuery {
 
 impl Server {
     pub fn similar_titles(&self, id: &str) -> Result<Vec<Item>> {
+        self.similar_with_fields(
+            id,
+            "MediaSources,MediaStreams,DateLastMediaAdded,ProviderIds,Genres,Overview",
+        )
+    }
+
+    pub(super) fn similar_with_fields(&self, id: &str, fields: &str) -> Result<Vec<Item>> {
         let page: Page = read(self.get(&["Items", id, "Similar"]).query(&[
             ("userId", self.user_id()?),
             ("limit", "24"),
-            (
-                "fields",
-                "MediaSources,MediaStreams,DateLastMediaAdded,ProviderIds,Genres,Overview",
-            ),
+            ("fields", fields),
         ]))?;
         let origin = self.identity().map(|account| account.key());
         let mut seen = HashSet::from([id.to_owned()]);
@@ -520,9 +594,9 @@ impl Server {
         feed: super::federation::HomeFeed,
         cancelled: &std::sync::atomic::AtomicBool,
         sport_only: bool,
-        featured: &crate::preferences::FeaturedPreferences,
-    ) -> Result<Vec<Item>> {
-        use super::federation::HomeFeed;
+        prefs: &crate::preferences::HomePreferences,
+    ) -> Result<super::federation::HomePayload> {
+        use super::federation::{HomeFeed, HomePayload};
         let user = self.user_id()?;
         let query = [("userId", user), ("fields", FIELDS), ("limit", "12")];
         let request = match feed {
@@ -553,12 +627,26 @@ impl Server {
                         "DateCreated,Genres,People,Overview,MediaSources,MediaStreams,ProviderIds",
                     ),
                     ("limit", "24"),
-                ]));
+                ]))
+                .map(HomePayload::Items);
             }
-            HomeFeed::Discovery(kind) => return self.discovery_items(kind, cancelled, sport_only),
-            HomeFeed::Featured => return self.featured_candidates(featured, cancelled),
+            HomeFeed::Discovery(kind) => {
+                return self
+                    .discovery_items(kind, cancelled, sport_only)
+                    .map(HomePayload::Items);
+            }
+            HomeFeed::Featured => {
+                return self
+                    .featured_candidates(&prefs.featured, cancelled)
+                    .map(HomePayload::Items);
+            }
+            HomeFeed::Ranked(kind) => {
+                return self
+                    .recommendation_rows(kind, prefs, cancelled)
+                    .map(HomePayload::Rows);
+            }
         };
-        Ok(read::<Page>(request)?.items)
+        Ok(HomePayload::Items(read::<Page>(request)?.items))
     }
 
     pub fn set_user_flag(&self, id: &str, favorite: bool, value: bool) -> Result<super::UserData> {
@@ -576,6 +664,22 @@ impl Server {
             self.request(method, &[path, id])
                 .query(&[("userId", self.user_id()?)]),
         )
+    }
+
+    pub fn set_personal_rating(&self, id: &str, likes: Option<bool>) -> Result<super::UserData> {
+        let path = ["UserItems", id, "Rating"];
+        let request = match likes {
+            Some(value) => self
+                .request(reqwest::Method::POST, &path)
+                .query(&[("likes", value)]),
+            None => self.request(reqwest::Method::DELETE, &path),
+        };
+        let data: super::UserData = read(request.query(&[("userId", self.user_id()?)]))?;
+        anyhow::ensure!(
+            data.thumb() == likes,
+            "The server did not save the requested rating."
+        );
+        Ok(data)
     }
 
     pub fn series_target(&self, series: &str) -> Result<Option<Item>> {
