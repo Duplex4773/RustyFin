@@ -191,6 +191,20 @@ fn speed_label(speed: f64) -> String {
     }
 }
 
+fn playback_quality(
+    server_tone_mapped: bool,
+    source_bitrate: Option<u64>,
+) -> (&'static str, Option<String>) {
+    if server_tone_mapped {
+        ("Jellyfin SDR transcode", None)
+    } else {
+        (
+            "Original",
+            source_bitrate.map(|bitrate| format!("{:.1} Mbps", bitrate as f64 / 1_000_000.)),
+        )
+    }
+}
+
 impl Library {
     pub(super) fn current_source(&self) -> Option<&Source> {
         self.player
@@ -278,16 +292,17 @@ impl Library {
             }))
             .into_any_element(),
         );
-        if let Some(source) = self.current_source() {
-            let quality = source
-                .bitrate
-                .map(|b| format!("Original {:.1} Mbps", b as f64 / 1_000_000.))
-                .unwrap_or_else(|| "Original".into());
-            rows.push(
-                self.navigate_setting(Quality, quality, cx)
-                    .into_any_element(),
-            );
-        }
+        let request = &p.opening_request;
+        let (quality, bitrate) =
+            playback_quality(request.server_tone_mapped(), request.source.bitrate);
+        let summary = match bitrate {
+            Some(bitrate) => format!("{quality} {bitrate}"),
+            None => quality.into(),
+        };
+        rows.push(
+            self.navigate_setting(Quality, summary, cx)
+                .into_any_element(),
+        );
         rows.push(
             self.navigate_setting(Timer, self.sleep_label(), cx)
                 .into_any_element(),
@@ -667,15 +682,12 @@ impl Library {
                 rows
             }
             Quality => {
-                let mut rows = Vec::new();
-                if let Some(source) = self.current_source() {
-                    rows.push(readout("Quality", "Original").into_any_element());
-                    if let Some(b) = source.bitrate {
-                        rows.push(
-                            readout("Bitrate", format!("{:.1} Mbps", b as f64 / 1_000_000.))
-                                .into_any_element(),
-                        );
-                    }
+                let request = &p.opening_request;
+                let (quality, bitrate) =
+                    playback_quality(request.server_tone_mapped(), request.source.bitrate);
+                let mut rows = vec![readout("Quality", quality).into_any_element()];
+                if let Some(bitrate) = bitrate {
+                    rows.push(readout("Bitrate", bitrate).into_any_element());
                 }
                 if self.downloads.playing.is_none()
                     && let Some(sources) =
@@ -1066,5 +1078,24 @@ impl Library {
                 ),
             height + 2.,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::playback_quality;
+
+    #[test]
+    fn quality_readout_distinguishes_the_transcode_from_the_original() {
+        let bitrate = Some(21_600_000);
+        assert_eq!(
+            playback_quality(true, bitrate),
+            ("Jellyfin SDR transcode", None)
+        );
+        assert_eq!(
+            playback_quality(false, bitrate),
+            ("Original", Some("21.6 Mbps".into()))
+        );
+        assert_eq!(playback_quality(false, None), ("Original", None));
     }
 }

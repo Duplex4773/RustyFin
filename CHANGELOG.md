@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.16 - 2026-11-29
+
+- Show Jellyfin SDR transcodes in Playback Settings and Quality, without showing the original file bitrate as the stream bitrate.
+
 ## 0.1.15 - 2026-11-29
 
 - Use one shared three-part version for Windows, Linux and Android. Each Main / Windows fix advances the patch number. Linux and Android can append independent hotfix counters on an unchanged shared base.
