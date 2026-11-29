@@ -17,7 +17,6 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -37,7 +36,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
@@ -458,7 +456,7 @@ private fun Choice(label: String, selected: String, options: List<String>, enabl
     }
 }
 
-private fun clock(seconds: Double): String {
+internal fun clock(seconds: Double): String {
     val time = seconds.toInt().coerceAtLeast(0)
     return if (time >= 3600) String.format(Locale.ROOT, "%d:%02d:%02d", time / 3600, time / 60 % 60, time % 60)
     else String.format(Locale.ROOT, "%d:%02d", time / 60, time % 60)
@@ -467,12 +465,9 @@ private fun clock(seconds: Double): String {
 @Composable
 private fun VideoScreen(model: PhoneModel, title: Title) {
     val status = model.status
-    var controls by rememberSaveable { mutableStateOf(true) }
-    var dragPosition by remember { mutableStateOf<Float?>(null) }
     var aspect by remember { mutableStateOf<Float?>(null) }
     val view = LocalView.current
     val displayHdr10Plus = if (model.nativePlayback) supportsHdr10Plus(view.display) else false
-    LaunchedEffect(controls) { model.controls(controls) }
     LaunchedEffect(status?.videoAspect) {
         status?.videoAspect?.takeIf { it.isFinite() && it > 0.0 }?.let { aspect = it.toFloat() }
     }
@@ -517,103 +512,7 @@ private fun VideoScreen(model: PhoneModel, title: Title) {
             modifier = surfaceBounds,
             update = { view -> view.keepScreenOn = status?.paused == false },
         )
-        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { controls = !controls } })
-        if (status?.playing != true) CircularProgressIndicator(Modifier.align(Alignment.Center))
-        if (controls) {
-            Row(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.88f), Color.Transparent)))
-                    .windowInsetsPadding(WindowInsets.displayCutout).padding(horizontal = 12.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = { model.stop() }) { Text("‹ Back") }
-                Column(Modifier.weight(1f)) {
-                    Text(title.name, color = Color.White, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleLarge)
-                    if (model.nativePlayback) {
-                        val route = status?.videoOutput ?: "starting"
-                        val decoder = status?.hardwareDecoder ?: "pending"
-                        val transfer = status?.sourceTransfer ?: "unknown"
-                        val display = if (displayHdr10Plus) "HDR10+ advertised" else "HDR10+ unavailable"
-                        Text("$route · $decoder · Source $transfer · Display $display",
-                            color = Color.White, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                if (model.playbackTracks.audio.size > 1) {
-                    var menuOpen by remember { mutableStateOf(false) }
-                    Box {
-                        TextButton(onClick = { menuOpen = true }, enabled = status?.playing == true) {
-                            Text("Audio: ${status?.audioLabel ?: "Default"}")
-                        }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            for (track in model.playbackTracks.audio) {
-                                DropdownMenuItem(text = { Text(track.name) }, onClick = {
-                                    menuOpen = false
-                                    model.chooseAudio(track)
-                                })
-                            }
-                        }
-                    }
-                }
-                if (model.playbackTracks.subtitles.isNotEmpty() || model.nativePlayback ||
-                    (status != null && status.subtitleLabel != "Off")
-                ) {
-                    var menuOpen by remember { mutableStateOf(false) }
-                    Box {
-                        TextButton(onClick = { menuOpen = true }, enabled = status?.playing == true) {
-                            Text("Captions: ${status?.subtitleLabel ?: "Initial track"}")
-                        }
-                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(text = { Text("Off") }, onClick = {
-                                menuOpen = false
-                                model.chooseEmbeddedSubtitle(null)
-                            })
-                            for (track in model.playbackTracks.subtitles) {
-                                DropdownMenuItem(text = { Text(track.name) }, onClick = {
-                                    menuOpen = false
-                                    model.chooseEmbeddedSubtitle(track)
-                                })
-                            }
-                        }
-                    }
-                }
-                TextButton(onClick = model::sleepAtEnd, enabled = status?.playing == true) {
-                    Text(if (status?.sleepAtEnd == true) "Sleep at end on" else "Sleep at end")
-                }
-                TextButton(onClick = { controls = false }) { Text("Hide controls") }
-            }
-            if (status?.offerNext == true) {
-                Row(Modifier.align(Alignment.CenterEnd).padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = model::watchCredits) { Text("Watch credits") }
-                    Button(onClick = model::playNext) { Text("Next episode") }
-                }
-            }
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.92f))))
-                    .windowInsetsPadding(WindowInsets.displayCutout).padding(horizontal = 24.dp, vertical = 8.dp),
-            ) {
-                val duration = status?.duration?.toFloat()?.coerceAtLeast(0f) ?: 0f
-                val position = dragPosition ?: (status?.position?.toFloat() ?: 0f)
-                Slider(
-                    value = position.coerceIn(0f, duration.coerceAtLeast(1f)), enabled = duration > 0f,
-                    valueRange = 0f..duration.coerceAtLeast(1f), onValueChange = { dragPosition = it },
-                    onValueChangeFinished = { dragPosition?.let { model.seek(it.toDouble()) }; dragPosition = null },
-                )
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(clock(position.toDouble()), color = Color.White)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { model.seek((status?.position ?: 0.0) - 10) }) { Text("‹ 10 s") }
-                    FilledTonalButton(onClick = model::pause, enabled = status?.playing == true) {
-                        Text(if (status?.paused == true) "Play" else "Pause")
-                    }
-                    TextButton(onClick = { model.seek((status?.position ?: 0.0) + 10) }) { Text("10 s ›") }
-                    Spacer(Modifier.weight(1f))
-                    Text(clock(duration.toDouble()), color = Color.White)
-                }
-            }
-        }
+        PlaybackOverlay(model, title, displayHdr10Plus)
     }
 }
 

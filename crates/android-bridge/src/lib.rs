@@ -2,8 +2,8 @@ use anyhow::Result;
 use rustyfin_core::{
     downloads::Coordinator,
     jellyfin::{
-        Account, AccountProfile, ArtKind, CatalogQuery, ClientConfig, CredentialStore, Item,
-        MediaChoice, OriginalPlayback, Segment, Server, Stream,
+        Account, AccountProfile, ArtKind, CatalogQuery, Chapter, ClientConfig, CredentialStore,
+        Item, MediaChoice, OriginalPlayback, Segment, Server, Stream,
     },
     preferences::{self, StorageRoots},
     timeline::seconds_from_ticks,
@@ -90,7 +90,7 @@ impl From<AccountProfile> for Profile {
     }
 }
 
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TitleKey {
     pub origin: String,
     pub id: String,
@@ -194,6 +194,12 @@ pub struct Details {
 #[derive(uniffi::Object)]
 pub struct Prepared {
     request: OriginalPlayback,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    title: Title,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    chapters: Vec<Chapter>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    previous: Option<Title>,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     segments: Vec<Segment>,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -529,6 +535,29 @@ impl Client {
         let item = action(owner.item(&key.id), "Could not open the next episode.")?;
         self.prepare_online(owner, item, true, None)
     }
+
+    pub fn playback_episodes(
+        &self,
+        key: TitleKey,
+        offline: bool,
+    ) -> Result<Vec<Title>, BridgeError> {
+        if offline {
+            return self.downloaded_episodes(&key);
+        }
+        let owner = self.owner(Some(&key.origin))?;
+        action(
+            (|| {
+                let episode = owner.item(&key.id)?;
+                Ok(owner
+                    .episode_group(&episode, vec![], 0)?
+                    .episodes
+                    .into_iter()
+                    .map(Title::from)
+                    .collect())
+            })(),
+            "Could not load episodes for this season.",
+        )
+    }
 }
 
 impl Client {
@@ -551,18 +580,21 @@ impl Client {
             }),
             "Could not save the selected edition and tracks.",
         )?;
+        let (previous, next) = if prepared.item.kind == "Episode" {
+            owner
+                .episode_neighbors(&prepared.item)
+                .unwrap_or_else(|_| (None, owner.next_episode(&prepared.item).ok().flatten()))
+        } else {
+            (None, None)
+        };
+        let chapters = prepared.item.chapters.clone().unwrap_or_default();
         Ok(Arc::new(Prepared {
             request: prepared.request,
+            title: prepared.item.into(),
+            chapters,
+            previous: previous.map(Title::from),
             segments: prepared.segments,
-            next: (prepared.item.kind == "Episode")
-                .then(|| {
-                    owner
-                        .next_episode(&prepared.item)
-                        .ok()
-                        .flatten()
-                        .map(Title::from)
-                })
-                .flatten(),
+            next: next.map(Title::from),
             offline: None,
             preference: Some((path, prepared.choice)),
             warning: prepared.warning.map(|warning| warning.message().into()),

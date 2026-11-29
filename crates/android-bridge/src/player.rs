@@ -11,18 +11,18 @@ use jni::{
 use libloading::{Library, Symbol};
 use rustyfin_core::{
     downloads::Coordinator,
-    jellyfin::{MediaChoice, OriginalPlayback, Segment},
-    preferences::{self, MpvSettings},
+    jellyfin::{Chapter, MediaChoice, OriginalPlayback, Segment},
+    preferences::{self, MpvSettings, Shader},
     session::{
         EndAction, PendingReport, ReportQueue, ResumeState, SessionReports, SessionRules,
-        seek_position,
+        playback_volume, seek_position,
     },
 };
-use rustyfin_mpv::{Mpv, NumericProperty, OutputOptions};
+use rustyfin_mpv::{Metric, Mpv, NumericProperty, OutputOptions};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::{CStr, CString, c_char, c_int, c_void},
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr,
     sync::{
         Arc, Mutex, OnceLock,
@@ -108,6 +108,8 @@ impl Renderer {
         native: bool,
         surface: &GlobalRef,
         overlay: Option<&GlobalRef>,
+        shader_directory: &Path,
+        shader: PlayerShader,
     ) -> Result<Self> {
         let wid = |surface: &GlobalRef| (surface.as_obj().as_raw() as usize).to_string();
         let mut options = [
@@ -143,10 +145,13 @@ impl Renderer {
             Ok(Self(Mpv::initialize(
                 Library::new("libmpv.so")?,
                 request,
-                &MpvSettings::default(),
+                &MpvSettings {
+                    shader: shader.shared(),
+                    ..MpvSettings::default()
+                },
                 OutputOptions {
                     renderer_options: options,
-                    shader_directory: Default::default(),
+                    shader_directory: shader_directory.to_path_buf(),
                     audio_device: "auto".into(),
                     buffer_seconds: Some(12),
                     allow_passthrough: false,
@@ -200,6 +205,125 @@ impl Renderer {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, uniffi::Enum)]
+pub enum PlayerShader {
+    #[default]
+    Off,
+    Sharpen,
+    Soften,
+}
+
+impl PlayerShader {
+    fn shared(self) -> Shader {
+        match self {
+            Self::Off => Shader::Off,
+            Self::Sharpen => Shader::Sharpen,
+            Self::Soften => Shader::Soften,
+        }
+    }
+
+    fn install(self, directory: &Path) -> Result<()> {
+        let bytes: &[u8] = match self {
+            Self::Off => return Ok(()),
+            Self::Sharpen => include_bytes!("../../../assets/shaders/sharpen.glsl"),
+            Self::Soften => include_bytes!("../../../assets/shaders/soften.glsl"),
+        };
+        let name = self.shared().asset().expect("bundled shader");
+        let path = directory.join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(bytes) {
+            std::fs::create_dir_all(directory)?;
+            std::fs::write(path, bytes)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, uniffi::Record)]
+pub struct PlaybackOptions {
+    pub speed: f64,
+    pub volume: f64,
+    pub zoom: f64,
+    pub fill: bool,
+    pub audio_delay_ms: i32,
+    pub subtitle_delay_ms: i32,
+    pub shader: PlayerShader,
+    pub performance: bool,
+    pub autoplay: bool,
+}
+
+impl Default for PlaybackOptions {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            volume: 1.0,
+            zoom: 1.0,
+            fill: false,
+            audio_delay_ms: 0,
+            subtitle_delay_ms: 0,
+            shader: PlayerShader::Off,
+            performance: false,
+            autoplay: true,
+        }
+    }
+}
+
+impl PlaybackOptions {
+    fn apply(self, old: Self, mpv: &Mpv, native: bool) -> Result<()> {
+        for (property, value, previous) in [
+            (NumericProperty::Speed, self.speed, old.speed),
+            (
+                NumericProperty::AudioDelay,
+                f64::from(self.audio_delay_ms) / 1000.,
+                f64::from(old.audio_delay_ms) / 1000.,
+            ),
+            (
+                NumericProperty::SubtitleDelay,
+                f64::from(self.subtitle_delay_ms) / 1000.,
+                f64::from(old.subtitle_delay_ms) / 1000.,
+            ),
+        ] {
+            if value != previous {
+                mpv.set_numeric(property, value)?;
+            }
+        }
+        if self.volume != old.volume {
+            mpv.set_volume(self.volume)?;
+        }
+        if !native && self.zoom != old.zoom {
+            mpv.set_numeric(NumericProperty::VideoZoom, self.zoom.log2())?;
+        }
+        if !native && self.fill != old.fill {
+            mpv.set_number("panscan", if self.fill { 1.0 } else { 0.0 })?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct ChapterCue {
+    pub name: Option<String>,
+    pub position: f64,
+}
+
+#[derive(uniffi::Record)]
+pub struct PlaybackInfo {
+    pub seekable: bool,
+    pub bitrate: Option<u64>,
+    pub format: String,
+    pub chapters: Vec<ChapterCue>,
+    pub previous: Option<Title>,
+    pub next: Option<Title>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PlaybackMetrics {
+    pub size: Option<String>,
+    pub fps: Option<String>,
+    pub decoder: Option<String>,
+    pub dropped: Option<String>,
+    pub buffer: Option<String>,
+}
+
 #[derive(uniffi::Record)]
 pub struct PlayerStatus {
     pub position: f64,
@@ -217,6 +341,10 @@ pub struct PlayerStatus {
     pub audio_label: Option<String>,
     pub subtitle_label: String,
     pub track_warning: Option<String>,
+    pub options: PlaybackOptions,
+    pub queue: Vec<Title>,
+    pub buffered_end: f64,
+    pub metrics: Option<PlaybackMetrics>,
 }
 
 #[derive(uniffi::Record)]
@@ -233,8 +361,14 @@ struct Session {
     worker: Option<ReportQueue>,
     preference: Option<(PathBuf, MediaChoice)>,
     track_warning: Option<String>,
+    title: Title,
+    chapters: Vec<Chapter>,
     segments: Vec<Segment>,
+    previous: Option<Title>,
     next: Option<Title>,
+    queue: VecDeque<Title>,
+    options: PlaybackOptions,
+    shader_directory: PathBuf,
     offline: Option<LocalMedia>,
     downloads: Coordinator,
     surfaces: Option<(u64, Option<u64>)>,
@@ -245,13 +379,14 @@ struct Session {
     played: bool,
     ended: bool,
     natural_end: bool,
-    advance: bool,
+    advance_to: Option<Title>,
     sleep_at_end: bool,
     foreground: bool,
     user_paused: bool,
     controls_visible: bool,
     position: f64,
     duration: f64,
+    buffered_end: f64,
 }
 
 impl Session {
@@ -354,12 +489,29 @@ impl Session {
 
     fn offer_next(&self) -> bool {
         self.rules.offer_next_during_credits(
-            self.next.is_some(),
+            self.next_candidate().is_some(),
             self.sleep_at_end,
             self.position,
             self.duration,
             &self.segments,
         )
+    }
+
+    fn next_candidate(&self) -> Option<Title> {
+        self.queue.front().or(self.next.as_ref()).cloned()
+    }
+
+    fn advance_to(&mut self, title: Title) {
+        self.queue.retain(|queued| queued.key != title.key);
+        self.advance_to = Some(title);
+    }
+
+    fn play_episode(&mut self, title: Title) {
+        if !self.ended && self.rules.claim_end() {
+            self.detach_video();
+            self.ended = true;
+            self.advance_to(title);
+        }
     }
 
     fn active_player(&self) -> Result<&Mpv, BridgeError> {
@@ -393,7 +545,13 @@ pub struct Player(Mutex<Session>);
 
 #[uniffi::export]
 impl Prepared {
-    pub fn player(&self, native: bool) -> Arc<Player> {
+    pub fn player(
+        &self,
+        native: bool,
+        options: Option<PlaybackOptions>,
+        shader_directory: String,
+        queue: Vec<Title>,
+    ) -> Arc<Player> {
         let request = self.request.clone();
         Arc::new(Player(Mutex::new(Session {
             renderer: None,
@@ -402,8 +560,14 @@ impl Prepared {
             worker: None,
             preference: self.preference.clone(),
             track_warning: self.warning.clone(),
+            title: self.title.clone(),
+            chapters: self.chapters.clone(),
             segments: self.segments.clone(),
+            previous: self.previous.clone(),
             next: self.next.clone(),
+            queue: queue.into(),
+            options: options.unwrap_or_default(),
+            shader_directory: PathBuf::from(shader_directory),
             offline: self.offline.clone(),
             downloads: Coordinator::default(),
             position: request.resume,
@@ -416,12 +580,13 @@ impl Prepared {
             played: false,
             ended: false,
             natural_end: false,
-            advance: false,
+            advance_to: None,
             sleep_at_end: false,
             foreground: false,
             user_paused: false,
             controls_visible: true,
             duration: 0.0,
+            buffered_end: 0.0,
         })))
     }
 }
@@ -469,11 +634,33 @@ impl Player {
         };
         let mut request = session.request.clone();
         request.resume = session.position;
+        let shader = if session.native {
+            PlayerShader::Off
+        } else {
+            session.options.shader
+        };
+        action(
+            shader.install(&session.shader_directory),
+            "Could not load the bundled shader.",
+        )?;
         let mut renderer = action(
-            Renderer::open(&request, session.native, &surface, overlay_surface.as_ref()),
+            Renderer::open(
+                &request,
+                session.native,
+                &surface,
+                overlay_surface.as_ref(),
+                &session.shader_directory,
+                shader,
+            ),
             "Android could not initialize the selected libmpv output.",
         )?;
         action(resize(&renderer), "Could not size the playback surfaces.")?;
+        action(
+            session
+                .options
+                .apply(PlaybackOptions::default(), &renderer.0, session.native),
+            "Could not restore playback settings.",
+        )?;
         action(renderer.0.load(), "Could not open the original file.")?;
         session.renderer = Some(renderer);
         session.surfaces = Some((token, overlay));
@@ -510,6 +697,77 @@ impl Player {
             session.apply_pause(),
             "Could not update the playback state.",
         )
+    }
+
+    pub fn set_paused(&self, paused: bool) -> Result<(), BridgeError> {
+        let mut session = self.0.lock().unwrap();
+        session.user_paused = paused;
+        action(
+            session.apply_pause(),
+            "Could not update the playback state.",
+        )
+    }
+
+    pub fn info(&self) -> PlaybackInfo {
+        let session = self.0.lock().unwrap();
+        PlaybackInfo {
+            seekable: session.request.seekable,
+            bitrate: session.request.source.bitrate,
+            format: session.request.format.clone(),
+            chapters: session
+                .chapters
+                .iter()
+                .map(|chapter| ChapterCue {
+                    name: chapter.name.clone(),
+                    position: chapter.start_seconds(),
+                })
+                .collect(),
+            previous: session.previous.clone(),
+            next: session.next.clone(),
+        }
+    }
+
+    pub fn options(&self) -> PlaybackOptions {
+        self.0.lock().unwrap().options
+    }
+
+    pub fn set_options(&self, mut options: PlaybackOptions) -> Result<(), BridgeError> {
+        let mut session = self.0.lock().unwrap();
+        if !(0.25..=3.0).contains(&options.speed)
+            || !(1.0..=2.0).contains(&options.zoom)
+            || !(-5_000..=5_000).contains(&options.audio_delay_ms)
+            || !(-5_000..=5_000).contains(&options.subtitle_delay_ms)
+        {
+            return Err(failure("This playback setting is out of range."));
+        }
+        options.volume = action(playback_volume(options.volume), "Invalid volume.")?;
+        if session.native {
+            options.shader = PlayerShader::Off;
+            options.fill = false;
+            options.zoom = 1.0;
+        }
+        let old = session.options;
+        if options.shader != old.shader {
+            action(
+                options.shader.install(&session.shader_directory),
+                "Could not load the bundled shader.",
+            )?;
+        }
+        let native = session.native;
+        if let Some(renderer) = &mut session.renderer {
+            action(
+                options.apply(old, &renderer.0, native),
+                "Could not change the playback setting.",
+            )?;
+            if options.shader != old.shader {
+                action(
+                    renderer.0.set_shader(options.shader.shared()),
+                    "Could not change the shader.",
+                )?;
+            }
+        }
+        session.options = options;
+        Ok(())
     }
 
     pub fn show_controls(&self, visible: bool) -> Result<(), BridgeError> {
@@ -600,25 +858,62 @@ impl Player {
 
     pub fn play_next(&self) {
         let mut session = self.0.lock().unwrap();
-        if session.offer_next() && session.rules.claim_end() {
-            session.detach_video();
-            session.ended = true;
-            session.advance = true;
+        if let Some(next) = session.next_candidate() {
+            session.play_episode(next);
         }
+    }
+
+    pub fn play_previous(&self) {
+        let mut session = self.0.lock().unwrap();
+        if let Some(previous) = session.previous.clone() {
+            session.play_episode(previous);
+        }
+    }
+
+    pub fn choose_episode(&self, title: Title, enqueue: bool) {
+        let mut session = self.0.lock().unwrap();
+        if session.ended
+            || title.kind != "Episode"
+            || title.key.origin != session.title.key.origin
+            || title.key == session.title.key
+        {
+            return;
+        }
+        if enqueue {
+            if session.queue.iter().all(|queued| queued.key != title.key) {
+                session.queue.push_back(title);
+            }
+        } else {
+            session.play_episode(title);
+        }
+    }
+
+    pub fn remove_queued_episode(&self, title: Title) {
+        self.0
+            .lock()
+            .unwrap()
+            .queue
+            .retain(|queued| queued.key != title.key);
     }
 
     pub fn poll(&self) -> Result<PlayerStatus, BridgeError> {
         let mut session = self.0.lock().unwrap();
+        let inspect_shader = session.options.shader != PlayerShader::Off;
+        let performance = session.options.performance;
         if !session.ended
             && let Some(renderer) = &mut session.renderer
         {
+            if performance {
+                renderer.0.probe_performance();
+            }
             let frame = action(
-                renderer.0.poll(false),
+                renderer.0.poll(inspect_shader),
                 "libmpv could not play this original file or its selected tracks.",
             )?;
             if let Some(warning) = renderer.0.track_warning.take() {
                 session.track_warning = Some(warning);
             }
+            session.buffered_end = frame.buffered_end;
             if frame.ready && !session.renderer_ready {
                 session.renderer_ready = true;
                 action(session.apply_pause(), "Could not start playback.")?;
@@ -628,12 +923,17 @@ impl Player {
                 session.duration = frame.duration;
             }
             if frame.ended {
-                let advance = session.next.is_some();
+                let advance = session.options.autoplay && session.next.is_some();
+                let queued = !session.queue.is_empty();
                 let sleep = session.sleep_at_end;
-                if let Some(end) = session.rules.on_end(advance, false, sleep) {
+                if let Some(end) = session.rules.on_end(advance, queued, sleep) {
                     session.ended = true;
                     session.natural_end = true;
-                    session.advance = end == EndAction::Advance;
+                    if end == EndAction::Advance
+                        && let Some(next) = session.next_candidate()
+                    {
+                        session.advance_to(next);
+                    }
                     session.position = session.position.max(session.duration);
                 }
             } else if session.rendered && frame.position.is_finite() && frame.position >= 0.0 {
@@ -643,6 +943,7 @@ impl Player {
                 action(session.observe(), "Could not save offline progress.")?;
             }
         }
+        let track_warning = session.track_warning.take();
         let renderer = session.renderer.as_ref();
         Ok(PlayerStatus {
             position: session.position,
@@ -650,11 +951,7 @@ impl Player {
             paused: session.paused(),
             playing: session.rendered,
             ended: session.ended,
-            next: if session.advance {
-                session.next.clone()
-            } else {
-                None
-            },
+            next: session.advance_to.clone(),
             offer_next: session.offer_next(),
             sleep_at_end: session.sleep_at_end,
             video_output: renderer.and_then(|mpv| mpv.text(c"current-vo")),
@@ -679,7 +976,22 @@ impl Player {
                 .and_then(|_| session.request.subtitle_track.as_ref())
                 .and_then(Track::from_stream)
                 .map_or_else(|| "Off".into(), |track| track.name),
-            track_warning: session.track_warning.take(),
+            track_warning,
+            options: session.options,
+            queue: session.queue.iter().cloned().collect(),
+            buffered_end: session.buffered_end,
+            metrics: renderer.filter(|_| performance).map(|renderer| {
+                let metric = |key| renderer.0.metric(key).map(str::to_owned);
+                PlaybackMetrics {
+                    size: metric(Metric::Width)
+                        .zip(metric(Metric::Height))
+                        .map(|(w, h)| format!("{w} × {h}")),
+                    fps: metric(Metric::SourceFps),
+                    decoder: metric(Metric::Decoder),
+                    dropped: metric(Metric::DroppedFrames),
+                    buffer: metric(Metric::BufferDuration),
+                }
+            }),
         })
     }
 
