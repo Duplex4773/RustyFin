@@ -112,7 +112,6 @@ impl Renderer {
         shader: PlayerShader,
         subtitle_size: u32,
     ) -> Result<Self> {
-        let wid = |surface: &GlobalRef| (surface.as_obj().as_raw() as usize).to_string();
         let mut options = [
             ("msg-level", "all=no"),
             ("load-scripts", "no"),
@@ -125,7 +124,7 @@ impl Renderer {
         ]
         .map(|(key, value)| (key.into(), value.into()))
         .to_vec();
-        options.push(("wid".into(), wid(surface)));
+        options.push(("wid".into(), window_id(surface)));
         if request.resume > 0.0
             && request.format.eq_ignore_ascii_case("mkv")
             && request.subtitle_index.is_some()
@@ -138,7 +137,7 @@ impl Renderer {
             ]);
         }
         if let Some(overlay) = overlay {
-            options.push(("android-osd-wid".into(), wid(overlay)));
+            options.push(("android-osd-wid".into(), window_id(overlay)));
             options.push(("vd-lavc-software-fallback".into(), "no".into()));
         }
         // The JNI refs outlive the renderer. Both packaged libraries use libmpv's v2 ABI.
@@ -204,6 +203,10 @@ impl Renderer {
             Some(value)
         }
     }
+}
+
+fn window_id(surface: &GlobalRef) -> String {
+    (surface.as_obj().as_raw() as usize).to_string()
 }
 
 #[derive(Clone, Copy, Default, PartialEq, uniffi::Enum)]
@@ -385,7 +388,7 @@ struct Session {
     sleep_at_end: bool,
     foreground: bool,
     user_paused: bool,
-    controls_visible: bool,
+    subtitle_position: f64,
     position: f64,
     duration: f64,
     buffered_end: f64,
@@ -431,7 +434,7 @@ impl Session {
         Ok(())
     }
 
-    fn detach_video(&mut self) {
+    fn detach_video(&mut self, keep_decoder: bool) {
         if self.rendered && !self.ended {
             let position = self
                 .renderer
@@ -442,16 +445,24 @@ impl Session {
             self.position =
                 ResumeState::capture(self.request.seekable, position, self.paused()).position;
         }
-        // MediaCodec and the OSD release their Surface references during mpv destruction.
-        self.renderer.take();
-        self.surface_refs.take();
+        // Park the GPU output without reopening the file or dropping its subtitle decoder.
+        let parked = keep_decoder
+            && !self.native
+            && self.renderer.as_ref().is_some_and(|renderer| {
+                renderer.0.set_paused(true).is_ok() && renderer.property(c"vo", "null").is_ok()
+            });
+        if !parked {
+            // MediaCodec and the OSD release their surfaces during renderer destruction.
+            self.renderer.take();
+            self.surface_refs.take();
+        }
         self.surfaces = None;
         self.renderer_ready = false;
         self.rendered = false;
     }
 
     fn finish(&mut self) -> Result<Option<ReportQueue>> {
-        self.detach_video();
+        self.detach_video(false);
         self.ended = true;
         let report = self.reports.finish(self.position, self.paused());
         self.send(report);
@@ -481,10 +492,9 @@ impl Session {
                 Some("subrip" | "srt" | "webvtt" | "vtt" | "mov_text")
             )
         {
-            renderer.0.set_numeric(
-                NumericProperty::SubtitlePosition,
-                if self.controls_visible { 80.0 } else { 100.0 },
-            )?;
+            renderer
+                .0
+                .set_numeric(NumericProperty::SubtitlePosition, self.subtitle_position)?;
         }
         Ok(())
     }
@@ -510,7 +520,7 @@ impl Session {
 
     fn play_episode(&mut self, title: Title) {
         if !self.ended && self.rules.claim_end() {
-            self.detach_video();
+            self.detach_video(false);
             self.ended = true;
             self.advance_to(title);
         }
@@ -591,7 +601,7 @@ impl Prepared {
             sleep_at_end: false,
             foreground: false,
             user_paused: false,
-            controls_visible: true,
+            subtitle_position: 80.0,
             duration: 0.0,
             buffered_end: 0.0,
         })))
@@ -629,7 +639,9 @@ impl Player {
         {
             return action(resize(renderer), "Could not resize the video surface.");
         }
-        session.detach_video();
+        if session.surfaces.is_some() {
+            session.detach_video(true);
+        }
         let (surface, overlay_surface) = {
             let refs = surfaces().lock().unwrap();
             let get = |key| {
@@ -639,6 +651,18 @@ impl Player {
             };
             (get(token)?, overlay.map(get).transpose()?)
         };
+        if let Some(renderer) = &session.renderer {
+            let rebound = resize(renderer)
+                .and_then(|()| renderer.property(c"options/wid", &window_id(&surface)))
+                .and_then(|()| renderer.property(c"vo", "gpu"));
+            if rebound.is_ok() {
+                // Keep the previous JNI reference until mpv has accepted the replacement.
+                session.surface_refs = Some((surface, overlay_surface));
+                session.surfaces = Some((token, overlay));
+                return Ok(());
+            }
+            session.detach_video(false);
+        }
         let mut request = session.request.clone();
         request.resume = session.position;
         let shader = if session.native {
@@ -685,7 +709,7 @@ impl Player {
             .surfaces
             .is_some_and(|(video, overlay)| video == token || overlay == Some(token))
         {
-            session.detach_video();
+            session.detach_video(true);
         }
     }
 
@@ -778,9 +802,12 @@ impl Player {
         Ok(())
     }
 
-    pub fn show_controls(&self, visible: bool) -> Result<(), BridgeError> {
+    pub fn set_subtitle_position(&self, position: f64) -> Result<(), BridgeError> {
         let mut session = self.0.lock().unwrap();
-        session.controls_visible = visible;
+        if !position.is_finite() {
+            return Err(failure("Invalid subtitle position."));
+        }
+        session.subtitle_position = position.clamp(0.0, 100.0);
         action(
             session.place_subtitles(),
             "Could not update subtitle placement.",
@@ -909,6 +936,7 @@ impl Player {
         let inspect_shader = session.options.shader != PlayerShader::Off;
         let performance = session.options.performance;
         if !session.ended
+            && session.surfaces.is_some()
             && let Some(renderer) = &mut session.renderer
         {
             if performance {

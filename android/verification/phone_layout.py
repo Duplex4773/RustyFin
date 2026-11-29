@@ -164,6 +164,21 @@ def caption_pixels(image):
     return sum(min(pixel) > 210 for pixel in cue.getdata())
 
 
+def caption_lines(image):
+    # The pinned clip has a plain blue frame and a two-line white SRT cue.
+    w, h = image.size
+    pixels = image.load()
+    bands = []
+    for y in range(h // 3, 9 * h // 10):
+        if sum(min(pixels[x, y]) > 175 for x in range(w // 5, 4 * w // 5)) < 8:
+            continue
+        if bands and y - bands[-1][1] <= 3:
+            bands[-1][1] = y
+        else:
+            bands.append([y, y])
+    return [band for band in bands if band[1] - band[0] >= 4]
+
+
 def landscape(phone, output):
     open_tab(phone, "Shows")
     phone.wait("Fixture series")
@@ -194,11 +209,14 @@ def landscape(phone, output):
     phone.wait("Play")
     paused_at = phone.position()
     phone.wait("Play")
-    capture(phone, output, "player-visible")
     check_target(phone, "Settings")
     nodes = phone.ui()
-    assert any(node.get("class") == "android.widget.SeekBar" for node in nodes)
+    seeker = next(node for node in nodes if node.get("class") == "android.widget.SeekBar")
     assert any("Playback position" in node.get("content-desc", "") for node in nodes)
+    visible_frame = phone.screen()
+    visible_frame.save(output / "player-visible.png")
+    cue = caption_lines(visible_frame)
+    assert len(cue) == 2 and cue[-1][1] < rectangle(seeker)[1], (cue, rectangle(seeker))
     phone.click("Hide controls")
     wait_for(lambda: caption_pixels(phone.screen()) >= baseline + 100, "Captions disappeared with controls hidden")
     shared.assert_decoded(phone, output / "player-hidden.png")

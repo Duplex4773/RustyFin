@@ -88,7 +88,6 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
     }
 
     BackHandler(enabled = pane != null || locked) { goBack() }
-    LaunchedEffect(controls, locked, title.key) { model.controls(controls && !locked) }
     LaunchedEffect(title.key) {
         if (pane == PlayerPane.EPISODES) model.loadPlaybackEpisodes()
     }
@@ -97,6 +96,17 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
         val panelWidth = if (maxWidth < 480.dp) (maxWidth - 24.dp).coerceAtLeast(0.dp)
             else (maxWidth * 0.46f).coerceIn(260.dp, 376.dp)
         val density = LocalDensity.current
+        val cutoutBottom = WindowInsets.displayCutout.getBottom(density)
+        val subtitlePosition = when {
+            !controls || locked -> 100.0
+            transportHeight == 0 || maxHeight <= 0.dp -> 80.0
+            else -> with(density) {
+                val height = maxHeight.toPx()
+                val chrome = transportHeight + cutoutBottom + 8.dp.toPx()
+                (100.0 * (1 - chrome / height)).coerceIn(0.0, 100.0)
+            }
+        }
+        LaunchedEffect(subtitlePosition, title.key) { model.subtitlePosition(subtitlePosition) }
         val compact = maxWidth < 690.dp || density.fontScale > 1.3f
         val pictureAction = if (locked || !controls) {
             Modifier.clickable(

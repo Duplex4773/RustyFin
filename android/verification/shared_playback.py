@@ -196,6 +196,8 @@ def track_switches(phone, fixture, images):
                  "The embedded cue was missing after Surface recreation")
         assert abs(phone.position() - before) <= 1, "Paused position changed on Surface recreation"
     phone.wait("Play")
+    wait_for(lambda: bright_caption_pixels(phone.screen()) > baseline + 100,
+             "The embedded cue was missing after restoring the original Surface configuration")
     phone.click("Captions: Embedded (SRT)")
     phone.click("Off")
     phone.wait("Captions: Off")
