@@ -1,5 +1,5 @@
 use super::*;
-use crate::jellyfin::MediaChoice;
+use crate::jellyfin::{MediaChoice, SelectableTrack, SubtitleChoice};
 
 fn choices() -> Div {
     div().flex().items_center().flex_wrap().gap_2()
@@ -18,7 +18,7 @@ fn choice(id: impl Into<ElementId>, text: impl Into<SharedString>, active: bool)
 
 impl Library {
     pub(super) fn edition_choices(&self, item: &Item, cx: &mut Context<Self>) -> Div {
-        let sources = item.media_sources.as_deref().unwrap_or_default();
+        let sources = item.editions();
         let selected = item.detail_source(self.state.choice.source.as_deref());
         let mut versions = choices();
         for (i, source) in sources.iter().enumerate() {
@@ -53,7 +53,7 @@ impl Library {
 
     pub(super) fn file_info(&self, item: &Item, cx: &mut Context<Self>) -> Div {
         let mut view = div().px_5().pb_3();
-        let sources = item.media_sources.as_deref().unwrap_or_default();
+        let sources = item.editions();
         let selected = &self.state.choice;
         if sources.is_empty() {
             return view.child(label("Jellyfin supplied no file details.", 14., MUTED));
@@ -76,7 +76,11 @@ impl Library {
             ),
         );
         let mut subtitles = choices();
-        for (i, index, name) in [(0, None, "Server default"), (1, Some(-1), "Off")] {
+        for (i, selection, name) in [
+            (0, SubtitleChoice::Default, "Server default"),
+            (1, SubtitleChoice::Off, "Off"),
+        ] {
+            let index = selection.saved_index();
             subtitles = subtitles.child(
                 choice(
                     ("sub-default", i as usize),
@@ -118,8 +122,7 @@ impl Library {
         for (i, track) in source.media_streams.iter().flatten().enumerate() {
             let text = track.label();
             streams = streams.child(label(format!("{}   {}", track.kind, text), 13., MUTED));
-            let Some(index) = track.index else { continue };
-            if track.kind == "Audio" && !track.is_external {
+            if let Some(SelectableTrack::Audio(index)) = track.selection() {
                 audio = audio.child(
                     choice(("audio-track", i), text, selected.audio == Some(index)).on_click(
                         cx.listener(move |s, _, _, cx| {
@@ -133,7 +136,7 @@ impl Library {
                         }),
                     ),
                 );
-            } else if track.kind == "Subtitle" {
+            } else if let Some(SelectableTrack::Subtitle(index)) = track.selection() {
                 let text = if native && track.bitmap_subtitle() && !track.is_external {
                     format!("{text} · Use mpv HDR instead of native Dolby Vision")
                 } else {

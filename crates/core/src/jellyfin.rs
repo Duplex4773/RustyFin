@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use url::Url;
 
+pub mod carousel;
 mod catalog;
 mod discover_shelves;
 pub mod discovery;
@@ -32,7 +33,7 @@ pub use catalog::catalog_initial;
 pub use catalog::{
     Art, ArtKind, BrowseFilters, CatalogQuery, LIBRARY_PAGE_SIZE, PAGE_SIZE, Shelf, ShelfKind,
 };
-pub use media::{Chapter, ExtraKind, Lyric, MediaChoice, Segment};
+pub use media::{Chapter, ExtraKind, Lyric, MediaChoice, Segment, SelectableTrack, SubtitleChoice};
 
 /// Identity and durable per-installation storage supplied by the host.
 #[derive(Clone)]

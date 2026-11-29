@@ -64,6 +64,11 @@ pub enum ArtKind {
 }
 
 impl Item {
+    /// Backdrop for a selected title, falling back to its landscape thumbnail.
+    pub fn background_art(&self) -> Option<Art> {
+        self.art(ArtKind::Backdrop).or_else(|| self.art(ArtKind::Thumb))
+    }
+
     pub fn art(&self, kind: ArtKind) -> Option<Art> {
         let max_width = match kind {
             ArtKind::Poster | ArtKind::Chapter(_) => 320,

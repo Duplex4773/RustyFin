@@ -1,26 +1,8 @@
 use super::theme::{CONTINUE_WIDTH, HOME_POSTER_WIDTH, SHELF_GAP};
 use super::*;
 
-#[derive(Default)]
-pub(super) struct DwellClock {
-    elapsed: Duration,
-    last: Option<Instant>,
-}
-impl DwellClock {
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-    pub fn advance(&mut self, running: bool, now: Instant) {
-        if let Some(last) = self.last {
-            self.elapsed += now.saturating_duration_since(last);
-        }
-        self.last = running.then_some(now);
-    }
-    pub fn fraction(&self) -> f32 {
-        let elapsed = self.elapsed + self.last.map_or(Duration::ZERO, |last| last.elapsed());
-        (elapsed.as_secs_f32() / 9.).min(1.)
-    }
-}
+pub(super) use crate::jellyfin::carousel::DwellClock;
+
 impl Library {
     pub(super) fn carousel_running(&self, w: &Window, cx: &App) -> bool {
         self.rotate

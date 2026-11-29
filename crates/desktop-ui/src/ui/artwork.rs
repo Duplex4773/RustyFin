@@ -128,8 +128,7 @@ impl MarqueeArtwork {
 }
 
 pub(super) fn background(item: &Item) -> Option<Art> {
-    item.art(ArtKind::Backdrop)
-        .or_else(|| item.art(ArtKind::Thumb))
+    item.background_art()
 }
 
 impl Artwork {
