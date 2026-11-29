@@ -5,6 +5,7 @@ Entries are grouped by development build, newest first. Builds tested locally an
 ## Unreleased
 
 - Preserve the Jellyfin account on season results so titles open from the correct server when season IDs collide.
+- Keep Linux playback controls responsive after track switches and paused seeks. Embedded Matroska subtitles can show a cue that began before the seek.
 
 ## 0.1.11 - 2026-11-29
 

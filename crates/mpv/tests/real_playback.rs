@@ -205,7 +205,7 @@ fn watch_credits_through_libmpv() -> Result<()> {
 
 #[test]
 #[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
-fn shared_software_render_context_produces_pixels() -> Result<()> {
+fn embedded_renderer_stays_responsive_after_paused_seeks() -> Result<()> {
     use rustyfin_mpv::render::RenderContext;
 
     let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
@@ -227,7 +227,7 @@ fn shared_software_render_context_produces_pixels() -> Result<()> {
         config,
     )?;
     let item = server.item(fixture_media::EPISODE)?;
-    let media = server.prepare_original(item, Some(fixture_media::SUBTITLE_SEEK_SECONDS), None)?;
+    let media = server.prepare_original(item, Some(42.), None)?;
     let mut player = unsafe {
         Mpv::initialize(
             libloading::Library::new(&library)?,
@@ -253,34 +253,89 @@ fn shared_software_render_context_produces_pixels() -> Result<()> {
         unsafe { RenderContext::software(handle, library)? }
     };
     player.load_with_shader_support(false)?;
-    const STRIDE: usize = 512;
-    const HEIGHT: usize = 72;
+    const WIDTH: usize = 640;
+    const HEIGHT: usize = 360;
+    const STRIDE: usize = WIDTH * 4;
     #[repr(align(64))]
-    struct Frame([u8; STRIDE * HEIGHT]);
-    let mut image = Frame([0; STRIDE * HEIGHT]);
-    let time = Instant::now();
-    loop {
-        let status = player.poll(false)?;
-        if render.frame_changed() {
-            unsafe {
-                render.render_software(
-                    [128, HEIGHT as i32],
-                    STRIDE,
-                    c"bgr0",
-                    image.0.as_mut_ptr().cast(),
-                    false,
-                )?;
+    #[derive(Clone, Copy)]
+    struct PixelBlock([u8; 64]);
+    let mut image = vec![PixelBlock([0; 64]); STRIDE * HEIGHT / 64];
+    let mut play_until = |player: &mut Mpv,
+                          ready: &dyn Fn(&rustyfin_mpv::Status, bool) -> bool,
+                          failure|
+     -> Result<()> {
+        let time = Instant::now();
+        let mut rendered = false;
+        loop {
+            let status = player.poll(false)?;
+            if render.frame_changed() {
+                unsafe {
+                    render.render_software(
+                        [WIDTH as i32, HEIGHT as i32],
+                        STRIDE,
+                        c"bgr0",
+                        image.as_mut_ptr().cast(),
+                        false,
+                    )?;
+                }
+                rendered = true;
             }
-            if status.ready && image.0.chunks_exact(4).any(|pixel| pixel[..3] != [0, 0, 0]) {
-                break;
+            ensure!(
+                player.track_warning.is_none(),
+                "mpv reported a playback command failure"
+            );
+            // The synthetic video is solid blue. Bright neutral pixels
+            // come from the white text of the embedded SRT cue.
+            let has_cue = image
+                .iter()
+                .flat_map(|block| block.0.chunks_exact(4))
+                .any(|pixel| pixel[..3].iter().all(|channel| *channel >= 190));
+            if rendered && ready(&status, has_cue) {
+                return Ok(());
             }
+            ensure!(
+                time.elapsed() < Duration::from_secs(5),
+                "{failure} (position {:.2}, paused {}, rendered {}, cue {})",
+                status.position,
+                status.paused,
+                rendered,
+                has_cue,
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
-        ensure!(
-            time.elapsed() < Duration::from_secs(5),
-            "No software-rendered video frame"
-        );
-        std::thread::sleep(Duration::from_millis(10));
+    };
+    play_until(
+        &mut player,
+        &|status, _| status.ready && status.paused && status.video_presented,
+        "No paused video frame",
+    )?;
+    player.select_audio(fixture_media::SPANISH_AUDIO)?;
+    player.select_subtitle(Some(fixture_media::EMBEDDED_SUBTITLE))?;
+    assert!(
+        player
+            .select_subtitle(Some(fixture_media::EXTERNAL_SUBTITLE))
+            .is_err()
+    );
+
+    for (position, expected_cue) in [(fixture_media::SUBTITLE_SEEK_SECONDS, true), (11., false)] {
+        player.seek_to(position)?;
+        play_until(
+            &mut player,
+            &|status, has_cue| {
+                status.paused
+                    && (status.position - position).abs() < 0.15
+                    && has_cue == expected_cue
+            },
+            "Paused seek did not complete with the expected subtitle",
+        )?;
     }
+
+    player.toggle()?;
+    play_until(
+        &mut player,
+        &|status, _| !status.paused && status.position > 11.2,
+        "Playback did not resume after the paused seeks",
+    )?;
     drop(render);
     Ok(())
 }

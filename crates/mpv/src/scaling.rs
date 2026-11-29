@@ -13,7 +13,7 @@ impl Mpv {
         for &(name, preset) in self.scaling.overrides() {
             let property = CString::new(format!("options/{name}"))?;
             let default = self
-                .string_property(&property)
+                .query_string_property(&property)
                 .with_context(|| format!("Reading mpv's default {name}"))?;
             self.scaling_options.push(ScalingOption {
                 name,
