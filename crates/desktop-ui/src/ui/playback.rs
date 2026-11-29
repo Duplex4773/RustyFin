@@ -621,7 +621,7 @@ impl Library {
         if index < 0 {
             self.controls.subtitle_job = None;
             self.set_native_captions(index, Captions::default());
-            self.save_subtitle_choice(choice, &server, &item);
+            self.save_track_choice(choice, &server, &item);
             cx.notify();
         } else if let Some(track) = player
             .opening_request
@@ -666,7 +666,7 @@ impl Library {
         {
             self.set_native_captions(index, Captions::embedded(index));
             if let Some(choice) = choice {
-                self.save_subtitle_choice(choice, &server, &item);
+                self.save_track_choice(choice, &server, &item);
             }
             cx.notify();
             return;
@@ -709,7 +709,7 @@ impl Library {
                     Ok(captions) => {
                         s.set_native_captions(index, captions);
                         if let Some(choice) = choice {
-                            s.save_subtitle_choice(choice, &server, &item);
+                            s.save_track_choice(choice, &server, &item);
                         }
                     }
                     Err(_) if seek_recovery => {
@@ -758,7 +758,7 @@ impl Library {
         });
     }
 
-    fn save_subtitle_choice(&mut self, choice: MediaChoice, server: &Server, item: &Item) {
+    fn save_track_choice(&mut self, choice: MediaChoice, server: &Server, item: &Item) {
         self.controls.choice = choice.clone();
         match server
             .profile_path()
@@ -766,8 +766,7 @@ impl Library {
         {
             Ok(()) => self.formats.clear(),
             Err(error) => {
-                self.controls.subtitle_notice =
-                    format!("Could not save subtitle preference. {error}")
+                self.controls.warning = format!("Could not save track preference. {error}")
             }
         }
         if matches!(&self.state.screen, Screen::Detail(i, _) if i.id == item.id && i.origin == item.origin)
@@ -825,6 +824,34 @@ impl Library {
             Self::play_prepared,
         );
     }
+    pub(super) fn select_audio_track(
+        &mut self,
+        choice: MediaChoice,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(player) = self.player.as_mut().filter(|p| p.status.ready) else {
+            return;
+        };
+        if !player.mpv() {
+            return self.switch_tracks(choice, w, cx);
+        }
+        let Some(index) = choice.audio else { return };
+        if let Err(error) = player.select_mpv_audio(index) {
+            self.controls.warning = format!("Audio track unchanged. {error}");
+        } else {
+            self.controls.warning.clear();
+            self.controls.choice = choice.clone();
+            if self.downloads.playing.is_none()
+                && let Some(item) = self.playing.clone()
+                && let Some(server) = self.source_server(item.origin.as_deref())
+            {
+                self.save_track_choice(choice, &server, &item);
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn switch_tracks(
         &mut self,
         choice: MediaChoice,

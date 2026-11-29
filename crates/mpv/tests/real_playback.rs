@@ -9,7 +9,7 @@ use rustyfin_mpv::{Mpv, OutputOptions};
 use std::time::{Duration, Instant};
 
 // Read the two identifying properties without recording their values in assertion output.
-fn safe_titles(player: &Mpv) -> Result<()> {
+fn expect_property(player: &Mpv, property: &std::ffi::CStr, expected: &[u8]) -> Result<()> {
     use std::ffi::{CStr, c_char, c_void};
     let (handle, library) = player.render_context_inputs();
     unsafe {
@@ -17,15 +17,18 @@ fn safe_titles(player: &Mpv) -> Result<()> {
             b"mpv_get_property_string\0",
         )?;
         let free = library.get::<unsafe extern "C" fn(*mut c_void)>(b"mpv_free\0")?;
-        for property in [c"options/title", c"media-title"] {
-            let value = get(handle, property.as_ptr());
-            ensure!(!value.is_null(), "Expected a media caption");
-            let safe = CStr::from_ptr(value).to_bytes() == b"RustyFin Player";
-            free(value.cast());
-            ensure!(safe, "Unexpected mpv caption");
-        }
+        let value = get(handle, property.as_ptr());
+        ensure!(!value.is_null(), "Expected a libmpv property");
+        let safe = CStr::from_ptr(value).to_bytes() == expected;
+        free(value.cast());
+        ensure!(safe, "Unexpected libmpv property value");
     }
     Ok(())
+}
+
+fn safe_titles(player: &Mpv) -> Result<()> {
+    expect_property(player, c"options/title", b"RustyFin Player")?;
+    expect_property(player, c"media-title", b"RustyFin Player")
 }
 
 #[test]
@@ -49,11 +52,20 @@ fn watch_credits_through_libmpv() -> Result<()> {
     };
     let east = login("east")?;
     let west = login("west")?;
-    let ep = west.item("episode-1")?;
+    let seasons = west.seasons("series")?;
+    assert_eq!(seasons.len(), 1);
+    let episodes = west.season_episodes("series", Some(&seasons[0].id))?;
+    assert_eq!(episodes.len(), 2);
+    let ep = west.item(&episodes[0].id)?;
     let owner = east
         .source_server(std::slice::from_ref(&west), &[], ep.origin.as_deref())
         .unwrap();
-    let media = owner.prepare_original(ep, Some(110.), None)?;
+    let choice = rustyfin_core::jellyfin::MediaChoice {
+        audio: Some(3),
+        ..Default::default()
+    };
+    let media = owner.prepare_original(ep, Some(110.), Some(choice))?;
+    assert_eq!(media.request.audio_index, Some(3));
     let open = |request: &rustyfin_core::jellyfin::OriginalPlayback, paused| -> Result<Mpv> {
         let output = OutputOptions {
             renderer_options: vec![("vo".into(), "null".into()), ("ao".into(), "null".into())],
@@ -98,6 +110,12 @@ fn watch_credits_through_libmpv() -> Result<()> {
             && rules.offer_next_during_credits(true, false, s.position, s.duration, &media.segments)
         {
             safe_titles(&player)?;
+            expect_property(&player, c"aid", b"2")?;
+            player.select_audio(2)?;
+            expect_property(&player, c"aid", b"1")?;
+            player.select_audio(3)?;
+            assert!(player.select_audio(99).is_err());
+            expect_property(&player, c"aid", b"2")?;
             rules.watch_credits();
             player.seek_to(118.)?;
             player.toggle()?;
@@ -114,7 +132,17 @@ fn watch_credits_through_libmpv() -> Result<()> {
             drop(player);
             let next = owner.next_episode(&media.item)?.unwrap();
             assert_eq!(next.id, "episode-2");
-            let next = owner.prepare_original(next, Some(0.), None)?;
+            let mut next = owner.prepare_original(next, Some(0.), None)?;
+            // Simulate stale server metadata advertising an audio track absent from the file.
+            let streams = next.request.source.media_streams.as_mut().unwrap();
+            let mut missing = streams
+                .iter()
+                .find(|track| track.kind == "Audio")
+                .unwrap()
+                .clone();
+            missing.index = Some(4);
+            streams.push(missing);
+            next.request.audio_index = Some(4);
             let mut player = open(&next.request, false)?;
             let mut next_reports = SessionReports::new(next.request.reporter);
             let start = Instant::now();
@@ -127,6 +155,8 @@ fn watch_credits_through_libmpv() -> Result<()> {
                     Instant::now(),
                 ) {
                     safe_titles(&player)?;
+                    assert!(player.track_warning.is_some());
+                    expect_property(&player, c"aid", b"1")?;
                     report.deliver()?;
                     break;
                 }

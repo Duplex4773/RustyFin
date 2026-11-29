@@ -1667,7 +1667,7 @@ impl Library {
                             } else {
                                 None
                             };
-                            if let Some(warning) = player.take_shader_error() {
+                            if let Some(warning) = player.take_playback_warning() {
                                 this.controls.warning = warning;
                             }
                             if this.controls.profile_notice.is_none()

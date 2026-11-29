@@ -81,3 +81,35 @@ Every handoff includes the following.
 | Android | The APK, `versionName` and `versionCode`, supported ABIs, minimum Android version, signing type and install or upgrade results. Identify a debug or prototype APK as a preview. |
 
 The GitHub publishing chat checks the commit, version and artifact, then pushes the requested source refs. For a package release it tags the exact build commit using a platform-prefixed tag such as `windows-v0.1.5`, `linux-v0.1.0` or `android-v0.1.0`, then publishes the package, SHA-256 checksum and release notes to GitHub.
+
+## Release builds and privacy
+
+Run these commands from the RustyFin checkout with Python 3.12 or newer. The publishing chat applies this procedure to stable releases and previews. Build in a dedicated release environment with project-controlled tools and signing identities.
+
+1. Before a source push, use the exact destination tip as the base and the proposed push commit as the tip.
+
+   ~~~text
+   python scripts/release.py --private-markers PRIVATE_FILE source REMOTE_BASE PROPOSED_TIP --public-name GITHUB_DISPLAY_ALIAS
+   ~~~
+
+   Supply `--public-name` once per approved public alias. Authors and committers must use their GitHub no-reply addresses. Review the commits, filenames, attachments and media metadata for information the scanner cannot infer, including personal names, account IDs and comments. Keep the marker file outside Git and list known private names, emails, machine and workspace paths, and service identifiers one per line. Preserve public license and attribution text.
+
+2. Build from the full tested commit. The command creates an isolated checkout, uses the pinned Rust toolchain and locked dependencies, remaps Rust build paths and strips release debug data. Cargo's `trim-paths` currently requires nightly. [Rust source path remapping](https://doc.rust-lang.org/rustc/remap-source-paths.html) · [Cargo trim-paths](https://doc.rust-lang.org/cargo/reference/unstable.html#trim-paths)
+
+   ~~~text
+   python scripts/release.py --private-markers PRIVATE_FILE build PLATFORM --commit TESTED_SHA --out PRIVATE_OUTPUT
+   ~~~
+
+   Use `windows`, `linux` or `android` for `PLATFORM`.
+
+   - **Windows** builds on x64 Windows using the committed `VERSION`, MSVC and Inno Setup. Put an `innounp` that supports the installed Inno version on `PATH` or set `RUSTYFIN_INNOUNP` to its executable. The verifier extracts the finished installer and scans its EXE, native DLLs, bundled dependencies and other files. For Authenticode-signed RustyFin files, review the public project certificate and set `RUSTYFIN_AUTHENTICODE_SHA256` to its approved fingerprint.
+   - **Linux** builds on x86_64 Linux with the desktop build dependencies. The release is a `.tar.gz` containing the binary, shaders and licenses with neutral archive metadata. The Linux handoff identifies the distro and runtime dependencies tested.
+   - **Android** builds on x64 Windows from a commit with Android release mode. Install the pinned JDK, SDK and NDK. Point `ANDROID_BUILD_TOOLS` to the selected SDK Build Tools directory. Use a project certificate with project-only identity fields and set `RUSTYFIN_ANDROID_SIGNER_SHA256` to its approved fingerprint. Set `RUSTYFIN_ANDROID_KEYSTORE`, `RUSTYFIN_ANDROID_KEY_ALIAS`, `RUSTYFIN_ANDROID_STORE_PASSWORD` and, if separate, `RUSTYFIN_ANDROID_KEY_PASSWORD` privately. The verifier checks the finished APK's signature, release app ID, debuggable flag, alignment and contents. [Android APK signing](https://developer.android.com/tools/apksigner)
+
+3. Have the platform chat test the final package. Before publishing, recheck the exact final artifact and compare its digest with the tested package.
+
+   ~~~text
+   python scripts/release.py --private-markers PRIVATE_FILE verify PLATFORM FINAL_PACKAGE
+   ~~~
+
+   A privacy finding, an unreadable package, an unapproved signature or a changed digest blocks publication. Review release notes and extra assets for private information. Keep raw logs, credentials, signing keys, debug symbols and path-mapping files local.

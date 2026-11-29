@@ -22,8 +22,8 @@ try {
     tar.exe -xf $archive include runtimes/win-x64/native licenses
     if ($LASTEXITCODE -ne 0) { throw 'Could not extract the FFmpeg development package.' }
     $libs = Join-Path $build 'runtimes\win-x64\native'
-    $sources = @('source.cpp','video_type.cpp','bitstream.cpp','input.cpp') | ForEach-Object { Join-Path $source $_ }
-    & cl.exe /nologo /std:c++20 /permissive- /EHsc /bigobj /MD /O2 /LD /DNOMINMAX /Iinclude @sources /Fe:rustyfin-media.dll /link "/LIBPATH:$libs" avcodec.lib avformat.lib avutil.lib swresample.lib shlwapi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib ksuser.lib uuid.lib windowsapp.lib
+    $sources = @('source.cpp','video_type.cpp','bitstream.cpp','input.cpp') | ForEach-Object { Resolve-Path -LiteralPath (Join-Path $source $_) -Relative }
+    & cl.exe /nologo /std:c++20 /permissive- /EHsc /bigobj /MD /O2 /LD /DNOMINMAX /Iinclude @sources /Fe:rustyfin-media.dll /link /DEBUG:NONE "/LIBPATH:$libs" avcodec.lib avformat.lib avutil.lib swresample.lib shlwapi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib ksuser.lib uuid.lib windowsapp.lib
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the RustyFin Media Foundation source.' }
     [IO.Directory]::CreateDirectory($destination) | Out-Null
     foreach ($name in @('avcodec-62.dll','avformat-62.dll','avutil-60.dll','swresample-6.dll')) {
