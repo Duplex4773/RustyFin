@@ -70,6 +70,16 @@ The destinations probe uses the two-account fixture plus local search, collectio
 python -B android/verification/destinations.py --adb adb --serial emulator-5554 --images android/app/build/verification/destinations
 ```
 
+## Compare the Stitch screens
+
+Install the local debug APK on a fixture emulator and start the pinned two-account fixture. The layout probe captures Discover, Movies, Settings and the three landscape player states at compact and medium sizes. It also runs the compact layout at 200% font scale with an emulated corner cutout. The probe checks labeled controls, representative 48 dp targets, Back, visible captions and the fitted video's side bars. It temporarily changes the emulator's dimensions and accessibility display settings and restores them on exit. [Android accessibility testing guidance](https://developer.android.com/codelabs/basic-android-kotlin-compose-test-accessibility)
+
+```powershell
+python -B android/verification/phone_layout.py --adb adb --serial emulator-5554 --images android/app/build/verification/layout --references '<main-checkout>/stitch_rustyfin_android_ui_design'
+```
+
+Use `--profile compact`, `--profile medium` or `--profile large-text` to repeat one layout. With the references supplied, a full run saves a side-by-side comparison with the two standard-text layouts. Use the real TalkBack service for focus and activation checks. The layout probe inspects Android's accessibility nodes for labels and touch bounds.
+
 ## Native HDR10+ prototype
 
 Build the separate `org.rustyfin.app.hdr` debug app. On a title's Details page, turn on **Native MediaCodec** before playing. Video goes from libmpv's `mediacodec_embed` output to the video SurfaceView. A transparent SurfaceView above it receives libmpv's ASS and PGS rendering. The **Captions** menu switches embedded tracks in the same playback session. The video and subtitle surfaces share the fitted picture bounds. The player header reports the active mpv output and decoder, the transfer function, and the display's advertised HDR10+ capability.

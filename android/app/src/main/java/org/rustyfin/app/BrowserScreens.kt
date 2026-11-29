@@ -35,9 +35,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,30 +71,38 @@ private fun PhoneModel.cardAccount(title: Title) =
 @Composable
 internal fun BrowserHome(model: PhoneModel, body: @Composable (Modifier) -> Unit) {
     var more by remember { mutableStateOf(false) }
+    val largeText = LocalDensity.current.fontScale > 1.3f
+    val navHeight = if (LocalConfiguration.current.screenWidthDp < 360) 76.dp else 64.dp
+
+    fun select(tab: HomeTab) {
+        when (tab) {
+            HomeTab.DISCOVER -> model.openDiscover()
+            HomeTab.MOVIES -> model.selectLibrary(BrowseLibrary.MOVIES)
+            HomeTab.SHOWS -> model.selectLibrary(BrowseLibrary.SHOWS)
+            HomeTab.COLLECTIONS -> model.selectLibrary(BrowseLibrary.COLLECTIONS)
+        }
+    }
+
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         BrowserHeader(model)
         body(Modifier.weight(1f).fillMaxWidth())
-        NavigationBar(containerColor = Panel, windowInsets = WindowInsets(0), modifier = Modifier.height(64.dp)) {
+        if (largeText) {
+            PrimaryScrollableTabRow(
+                selectedTabIndex = if (more) HomeTab.entries.size else model.tab.ordinal,
+                containerColor = Panel, edgePadding = 8.dp,
+            ) {
+                for (tab in HomeTab.entries) Tab(selected = model.tab == tab, onClick = { select(tab) },
+                    text = { Text(tab.label, maxLines = 1, softWrap = false) }, icon = { HomeTabIcon(tab) })
+                Tab(selected = more, onClick = { more = true }, text = { Text("More") },
+                    icon = { Icon(Icons.Outlined.MoreVert, null) })
+            }
+        } else NavigationBar(containerColor = Panel, windowInsets = WindowInsets(0), modifier = Modifier.height(navHeight)) {
             for (tab in HomeTab.entries) {
                 NavigationBarItem(
                     selected = model.tab == tab,
-                    onClick = {
-                        when (tab) {
-                            HomeTab.DISCOVER -> model.openDiscover()
-                            HomeTab.MOVIES -> model.selectLibrary(BrowseLibrary.MOVIES)
-                            HomeTab.SHOWS -> model.selectLibrary(BrowseLibrary.SHOWS)
-                            HomeTab.COLLECTIONS -> model.selectLibrary(BrowseLibrary.COLLECTIONS)
-                        }
-                    },
-                    icon = {
-                        when (tab) {
-                            HomeTab.DISCOVER -> Icon(Icons.Outlined.Home, null)
-                            HomeTab.MOVIES -> Icon(Icons.Outlined.PlayArrow, null)
-                            HomeTab.SHOWS -> Icon(painterResource(R.drawable.ic_shows), null)
-                            HomeTab.COLLECTIONS -> Icon(Icons.AutoMirrored.Outlined.List, null)
-                        }
-                    },
-                    label = { Text(tab.label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                    onClick = { select(tab) },
+                    icon = { HomeTabIcon(tab) },
+                    label = { Text(tab.label, maxLines = 2, style = MaterialTheme.typography.labelSmall) },
                     colors = NavigationBarItemDefaults.colors(
                         indicatorColor = Coral.copy(alpha = 0.17f),
                         selectedIconColor = Coral, selectedTextColor = Coral,
@@ -118,6 +132,16 @@ internal fun BrowserHome(model: PhoneModel, body: @Composable (Modifier) -> Unit
 }
 
 @Composable
+private fun HomeTabIcon(tab: HomeTab) {
+    when (tab) {
+        HomeTab.DISCOVER -> Icon(Icons.Outlined.Home, null)
+        HomeTab.MOVIES -> Icon(Icons.Outlined.PlayArrow, null)
+        HomeTab.SHOWS -> Icon(painterResource(R.drawable.ic_shows), null)
+        HomeTab.COLLECTIONS -> Icon(Icons.AutoMirrored.Outlined.List, null)
+    }
+}
+
+@Composable
 private fun BrowserHeader(model: PhoneModel) {
     val context = LocalContext.current
     val brand by produceState<android.graphics.Bitmap?>(null, context.assets) {
@@ -140,8 +164,9 @@ private fun BrowserHeader(model: PhoneModel) {
             }
             IconButton(onClick = model::openSettings) { Icon(Icons.Outlined.Settings, "Settings") }
         }
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Active account · ${model.profile?.name.orEmpty()}", Modifier.weight(1f),
+        FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Active account · ${model.profile?.name.orEmpty()}", Modifier.align(Alignment.CenterVertically),
                 color = Secondary, style = MaterialTheme.typography.labelMedium, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
             var open by remember { mutableStateOf(false) }
@@ -273,9 +298,10 @@ private fun FeaturedCarousel(model: PhoneModel, cards: List<HomeCard>) {
 private fun HomeShelf(model: PhoneModel, row: HomeRow) {
     Column {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(row.name, Modifier.weight(1f), fontWeight = FontWeight.Bold,
+            Text(row.name, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            TextButton(onClick = { model.showShelf(row) }) { Text("See all") }
+            TextButton(onClick = { model.showShelf(row) },
+                modifier = Modifier.semantics { contentDescription = "See all ${row.name}" }) { Text("See all") }
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -288,7 +314,7 @@ private fun HomeShelf(model: PhoneModel, row: HomeRow) {
 
 @Composable
 private fun ShelfTile(model: PhoneModel, card: HomeCard, landscape: Boolean, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !model.busy) {
+    Column(modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !model.busy, role = Role.Button) {
         if (landscape && card.title.canResume()) model.resumeFromDiscover(card.title) else model.open(card.title)
     }, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box {
@@ -331,7 +357,7 @@ internal fun ShelfScreen(model: PhoneModel) {
 internal fun DestinationHeader(title: String, back: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         trailing()
     }
@@ -442,7 +468,7 @@ internal fun Notice(message: String, actionLabel: String, action: () -> Unit) {
 @Composable
 internal fun LibraryQueryBar(model: PhoneModel) {
     val settings = model.destinations.settings
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val filters = mapOf(LibraryFilter.ALL to "All titles", LibraryFilter.FAVOURITES to "Favourites",
             LibraryFilter.UNWATCHED to "Unwatched")
