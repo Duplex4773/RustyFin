@@ -6,7 +6,7 @@ mod jellyfin;
 mod navigation_icons;
 mod player;
 mod preferences;
-mod seerr;
+use rustyfin_core::services::seerr;
 mod services;
 mod ui;
 mod window_placement;
