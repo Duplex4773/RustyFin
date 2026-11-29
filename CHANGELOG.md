@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.8 - 2026-11-29
+
+- Centered the navigation chevrons in their circular hover indicators on Settings rows.
+
 ## 0.1.7 - 2026-11-29
 
 - Switching embedded audio in mpv keeps the current playback session, position and pause state. Jellyfin tracks match the original file even when an external subtitle comes first. An unmatched track leaves playback running and shows a warning.

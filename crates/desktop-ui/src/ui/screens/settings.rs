@@ -289,11 +289,15 @@ fn arrow() -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .text_color(rgb(META))
-        .group_hover("setting-row", |d| {
-            d.bg(rgba(HOVER_FILL)).text_color(rgb(TEXT))
-        })
-        .child(icon(NEXT, 13.))
+        .group_hover("setting-row", |d| d.bg(rgba(HOVER_FILL)))
+        .child(
+            svg()
+                .path("icons/chevron-right.svg")
+                .size(px(14.))
+                .flex_none()
+                .text_color(rgb(META))
+                .group_hover("setting-row", |s| s.text_color(rgb(TEXT))),
+        )
 }
 
 impl Library {
