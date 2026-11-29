@@ -45,6 +45,8 @@ mod mel;
 pub use mel::LayerError;
 mod mpv;
 pub use mpv::Metric;
+#[cfg(target_os = "linux")]
+pub(crate) use mpv::NeedsSdrStream;
 pub use mpv::ShaderStatus;
 #[cfg(target_os = "windows")]
 #[path = "../platform/windows/native.rs"]
@@ -371,10 +373,11 @@ impl Player {
                 .map_err(|e| eprintln!("Windows media controls unavailable: {e:#}"))
                 .ok();
         #[cfg(target_os = "linux")]
-        let (engine, label, transport) = {
+        let (engine, label, transport, route_notice) = {
             let mpv = mpv::Mpv::open((), request, &prefs.mpv, endpoint, buffer_seconds, wake)?;
             let label = mpv.renderer_label();
-            (Engine::Mpv(mpv), label, None)
+            let route_notice = mpv.route_notice(request);
+            (Engine::Mpv(mpv), label, None, route_notice)
         };
         let mut performance = performance::Performance::default();
         performance.set_enabled(prefs.performance_overlay);
@@ -392,7 +395,10 @@ impl Player {
             surface,
             label,
             opening_request: request.clone(),
+            #[cfg(windows)]
             route_notice: request.route.startup_notice(),
+            #[cfg(target_os = "linux")]
+            route_notice,
             #[cfg(target_os = "linux")]
             frame_error: None,
             local_file: !online,

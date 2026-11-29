@@ -39,6 +39,31 @@ impl DolbyFacts<'_> {
         self.stream.dv_profile
     }
 
+    /// Profiles with a base layer that a conventional HDR/SDR renderer can display.
+    pub fn has_standard_base_layer(&self) -> bool {
+        match self.profile() {
+            Some(7) => true,
+            Some(8) | None => match self.stream.dv_bl_signal_compatibility_id {
+                Some(id) => matches!(id, 1 | 2 | 4),
+                None => self
+                    .stream
+                    .video_range_type
+                    .as_deref()
+                    .is_some_and(|range| {
+                        [
+                            "DOVIWithHDR10",
+                            "DOVIWithHDR10Plus",
+                            "DOVIWithHLG",
+                            "DOVIWithSDR",
+                        ]
+                        .iter()
+                        .any(|standard| range.eq_ignore_ascii_case(standard))
+                    }),
+            },
+            _ => false,
+        }
+    }
+
     pub fn codec(&self) -> String {
         self.stream
             .codec
@@ -89,5 +114,39 @@ pub fn profile7_playback(
         Some(false) if prefer_mel_hdr10 => Profile7Playback::Hdr10Base,
         Some(false) if native_mel81_available => Profile7Playback::NativeMel81,
         Some(false) | None => Profile7Playback::DynamicMetadata,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_standard_dolby_base_layers_can_use_legacy_tone_mapping() {
+        for (profile, compatibility, range, expected) in [
+            (5, Some(0), "DOVI", false),
+            (5, None, "DOVIWithHDR10", false),
+            (7, Some(6), "DOVIWithELHDR10", true),
+            (8, Some(1), "DOVIWithHDR10", true),
+            (8, Some(2), "DOVIWithSDR", true),
+            (8, Some(4), "DOVIWithHLG", true),
+            (8, Some(0), "DOVIWithHDR10", false),
+            (8, None, "DOVIWithHDR10Plus", true),
+            (8, None, "DOVI", false),
+        ] {
+            let stream = serde_json::from_value(json!({
+                "Type": "Video", "DvProfile": profile, "DvBlSignalCompatibilityId": compatibility,
+                "VideoRangeType": range,
+            }))
+            .unwrap();
+            let streams = [stream];
+            let dolby = VideoFacts::from_streams(&streams).dolby.unwrap();
+            assert_eq!(
+                dolby.has_standard_base_layer(),
+                expected,
+                "{profile} {compatibility:?} {range}"
+            );
+        }
     }
 }

@@ -31,6 +31,8 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 4. Call `prepare_original(item, position, selected)` on the owner. Passing `None` for the last two arguments uses saved playback position and track/edition preferences. The result includes refreshed item details and chapters when available, optional segments and lyrics, the selected source, tracks and the original-file URL. Keep the request alive through playback for live tuner leases. Hand credential-bearing stream and subtitle URLs only to the playback transport.
 5. Use the returned `PlaybackReporter` for online sessions. Positions are seconds. The reporter retains the original account, edition and session across UI profile switches. For offline playback, use `Download::progress` with Jellyfin ticks and reconcile with the owning server's `sync_downloads`.
 
+Hosts can explicitly call `OriginalPlayback::request_server_sdr` when their renderer cannot reshape Dolby Vision. It preserves the selected edition and account, negotiates H.264 HLS with video copy disabled, and returns a credential-bearing URL and a new reporter for that transcode session. Keep using the original request for source metadata and resume position.
+
 ## Shared policies
 
 | Area | API |
