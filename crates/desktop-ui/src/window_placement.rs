@@ -2,6 +2,10 @@ use crate::preferences;
 use gpui::*;
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
+#[path = "platform/linux/window.rs"]
+pub(crate) mod linux;
+
 #[derive(Serialize, Deserialize, Default)]
 pub struct Placement {
     display: String,
@@ -93,5 +97,5 @@ pub fn fullscreen(w: &mut Window, cx: &App, preferred: Option<&str>) {
 
 #[cfg(target_os = "linux")]
 pub fn fullscreen(window: &mut Window, _: &App, _: Option<&str>) {
-    window.toggle_fullscreen();
+    linux::toggle_fullscreen(window);
 }

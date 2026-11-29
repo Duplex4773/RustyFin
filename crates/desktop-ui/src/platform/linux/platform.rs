@@ -1,4 +1,7 @@
-use crate::{jellyfin::PlayRequest, preferences::Preferences};
+use crate::{
+    jellyfin::{PlayRequest, Route},
+    preferences::Preferences,
+};
 use anyhow::Result;
 use gpui::{DisplayId, Window};
 
@@ -15,8 +18,14 @@ pub fn sdr_output(_: &Window) -> Option<SdrOutput> {
 }
 
 pub fn prepare_route(request: &mut PlayRequest, _: Option<SdrOutput>, _: &Preferences) {
-    // This embedded OpenGL surface outputs SDR. The host handles display policy.
+    // The embedded video surface outputs SDR. The host handles display policy.
     request.tone_map_to_sdr(false);
+    if matches!(
+        request.route,
+        Route::Dolby(_) | Route::Mel81 | Route::Profile7
+    ) {
+        request.route = Route::Mpv;
+    }
 }
 
 pub fn audio_devices() -> Result<Vec<(String, String)>> {

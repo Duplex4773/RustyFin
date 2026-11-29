@@ -51,8 +51,7 @@ impl Mpv {
         } else {
             vec![
                 ("vo".into(), "libmpv".into()),
-                ("target-trc".into(), "srgb".into()),
-                ("target-prim".into(), "bt.709".into()),
+                ("dither-depth".into(), "8".into()),
             ]
         };
         let output = OutputOptions {
@@ -81,7 +80,11 @@ impl Mpv {
             let (ctx, lib) = client.render_context_inputs();
             Some(video::Video::new(ctx, lib)?)
         };
+        #[cfg(windows)]
         client.load()?;
+        #[cfg(target_os = "linux")]
+        client
+            .load_with_shader_support(video.as_ref().is_some_and(video::Video::supports_shaders))?;
         Ok(Self {
             #[cfg(target_os = "linux")]
             video,
@@ -90,6 +93,20 @@ impl Mpv {
     }
     pub fn audio_device(&self, id: Option<&str>) -> Result<()> {
         self.client.audio_device(&super::endpoints::mpv_name(id))
+    }
+    #[cfg(target_os = "linux")]
+    pub fn renderer_label(&self) -> String {
+        self.video
+            .as_ref()
+            .map_or_else(|| "mpv".into(), video::Video::label)
+    }
+    pub fn supports_shaders(&self) -> bool {
+        #[cfg(windows)]
+        return true;
+        #[cfg(target_os = "linux")]
+        self.video
+            .as_ref()
+            .is_some_and(video::Video::supports_shaders)
     }
     #[cfg(target_os = "linux")]
     pub fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {

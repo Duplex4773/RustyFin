@@ -362,17 +362,11 @@ impl Player {
                 .map_err(|e| eprintln!("Windows media controls unavailable: {e:#}"))
                 .ok();
         #[cfg(target_os = "linux")]
-        let (engine, label, transport) = (
-            Engine::Mpv(mpv::Mpv::open(
-                (),
-                request,
-                &prefs.mpv,
-                endpoint,
-                buffer_seconds,
-            )?),
-            String::from("mpv · OpenGL"),
-            None,
-        );
+        let (engine, label, transport) = {
+            let mpv = mpv::Mpv::open((), request, &prefs.mpv, endpoint, buffer_seconds)?;
+            let label = mpv.renderer_label();
+            (Engine::Mpv(mpv), label, None)
+        };
         let mut performance = performance::Performance::default();
         performance.set_enabled(prefs.performance_overlay);
         Ok(Self {
@@ -430,7 +424,9 @@ impl Player {
             .round()
             .max(1.) as u32;
         let Engine::Mpv(mpv) = &mut self.engine;
-        window.request_animation_frame();
+        if !self.status.paused || !self.status.video_presented {
+            window.request_animation_frame();
+        }
         match mpv.frame(width, height) {
             Ok(frame) => frame.map(|frame| {
                 std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)]))
@@ -688,13 +684,13 @@ impl Player {
     }
     pub fn shader(&self) -> Option<&Shader> {
         match &self.engine {
-            Engine::Mpv(p) if !self.audio_only => Some(&p.shader),
+            Engine::Mpv(p) if !self.audio_only && p.supports_shaders() => Some(&p.shader),
             _ => None,
         }
     }
     pub fn shader_status(&self) -> Option<ShaderStatus> {
         match &self.engine {
-            Engine::Mpv(p) if !self.audio_only => Some(p.shader_status),
+            Engine::Mpv(p) if !self.audio_only && p.supports_shaders() => Some(p.shader_status),
             _ => None,
         }
     }
@@ -706,6 +702,9 @@ impl Player {
     }
     pub fn set_shader(&mut self, shader: Shader) -> Result<()> {
         match &mut self.engine {
+            Engine::Mpv(p) if !self.audio_only && !p.supports_shaders() => {
+                anyhow::bail!("Shaders require a GPU video renderer.")
+            }
             Engine::Mpv(p) if !self.audio_only => p.set_shader(shader),
             _ => anyhow::bail!("Shaders require mpv video playback."),
         }

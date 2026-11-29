@@ -340,6 +340,8 @@ impl Library {
             return;
         }
         self.closing = true;
+        self.job = None;
+        crate::window_placement::linux::forget(window);
         self.stop();
         window
             .spawn(cx, async move |cx| {
@@ -355,11 +357,15 @@ impl Library {
         {
             let view = cx.entity().downgrade();
             window.on_window_should_close(cx, move |window, cx| {
-                let _ = view.update(cx, |this, cx| this.close_desktop_window(window, cx));
-                false
+                view.update(cx, |this, cx| this.close_desktop_window(window, cx))
+                    .is_err()
             });
         }
         cx.observe_window_bounds(window, |s, w, cx| {
+            #[cfg(target_os = "linux")]
+            if crate::window_placement::linux::restore_windowed_size(w) {
+                return;
+            }
             if let Some(placement) = crate::window_placement::Placement::capture(w, cx) {
                 let delay = cx.background_executor().timer(Duration::from_millis(250));
                 s.placement_save = Some(cx.background_executor().spawn(async move {
@@ -744,8 +750,14 @@ impl Library {
                 let saved = credentials::DesktopCredentials.save(&account);
                 Ok((server, account, new_profile, saved))
             },
-            move |this, (server, account, new_profile, saved), window, cx| {
-                if !known {
+            |this, (server, account, new_profile, saved), window, cx| {
+                if let Some(old) = this
+                    .accounts
+                    .iter_mut()
+                    .find(|old| old.key() == account.key())
+                {
+                    *old = account;
+                } else {
                     this.accounts.push(account);
                 }
                 this.password_sign_in = None;
@@ -1532,7 +1544,12 @@ impl Library {
             .source_server(item.origin.as_deref())
             .context("This title’s Jellyfin account is unavailable.")?;
         #[cfg(target_os = "linux")]
-        drop(self.player.take());
+        {
+            drop(self.player.take());
+            if let Some(image) = self.video_image.take() {
+                cx.drop_image(image, Some(window));
+            }
+        }
         match Player::open(window, &request, item, &self.prefs) {
             Ok(player) => {
                 if !player.audio_only {
@@ -2334,7 +2351,9 @@ impl Library {
                 "exit" if self.player.as_ref().is_some_and(|p| p.panel_open) => {
                     self.back_player_menu(window, cx);
                 }
-                "exit" if key == "escape" && window.is_fullscreen() => window.toggle_fullscreen(),
+                "exit" if key == "escape" && window.is_fullscreen() => {
+                    crate::window_placement::fullscreen(window, cx, None)
+                }
                 "exit" => self.stop(),
                 "pause" => self.control(None, cx),
                 "mute" => self.volume(None, cx),
@@ -2443,7 +2462,7 @@ impl Library {
             }
             match key {
                 "escape" | "backspace" => self.back(window, cx),
-                "f11" => window.toggle_fullscreen(),
+                "f11" => crate::window_placement::fullscreen(window, cx, None),
                 "/" => self.navigate(Screen::Search(String::new()), window, cx),
                 _ if matches!(self.state.screen, Screen::Discover) => {
                     match (key, self.state.shelf) {

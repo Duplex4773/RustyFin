@@ -1,7 +1,11 @@
 use anyhow::{Result, ensure};
+
+#[path = "video/software.rs"]
+mod software;
 use libloading::Library;
+use software::SoftwareVideo;
 use std::{
-    ffi::{c_char, c_int, c_void},
+    ffi::{CStr, c_char, c_int, c_void},
     ptr,
 };
 
@@ -18,6 +22,16 @@ const EGL_GREEN_SIZE: c_int = 0x3023;
 const EGL_BLUE_SIZE: c_int = 0x3022;
 const EGL_WIDTH: c_int = 0x3057;
 const EGL_HEIGHT: c_int = 0x3056;
+const GL_FRAMEBUFFER: u32 = 0x8d40;
+const GL_RENDERBUFFER: u32 = 0x8d41;
+const GL_COLOR_ATTACHMENT0: u32 = 0x8ce0;
+const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8cd5;
+const GL_RGBA8: u32 = 0x8058;
+const GL_PACK_ROW_LENGTH: u32 = 0x0d02;
+const API_TYPE: c_int = 1;
+const BLOCK_FOR_TARGET_TIME: c_int = 12;
+const FRAME_CHANGED: u64 = 1;
+const GL_RENDERER: u32 = 0x1f01;
 const GL_BGRA: u32 = 0x80e1;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
 
@@ -53,6 +67,19 @@ unsafe extern "C" {
 
 #[link(name = "GL")]
 unsafe extern "C" {
+    fn glGetString(name: u32) -> *const u8;
+    fn glGenFramebuffers(count: c_int, names: *mut u32);
+    fn glDeleteFramebuffers(count: c_int, names: *const u32);
+    fn glBindFramebuffer(target: u32, name: u32);
+    fn glGenRenderbuffers(count: c_int, names: *mut u32);
+    fn glDeleteRenderbuffers(count: c_int, names: *const u32);
+    fn glBindRenderbuffer(target: u32, name: u32);
+    fn glRenderbufferStorage(target: u32, format: u32, width: c_int, height: c_int);
+    fn glFramebufferRenderbuffer(target: u32, attachment: u32, kind: u32, buffer: u32);
+    fn glCheckFramebufferStatus(target: u32) -> u32;
+    fn glReadBuffer(value: u32);
+    fn glGetError() -> u32;
+    fn glPixelStorei(name: u32, value: c_int);
     fn glReadPixels(
         x: c_int,
         y: c_int,
@@ -104,19 +131,22 @@ unsafe extern "C" fn gl_proc(_: Pointer, name: *const c_char) -> Pointer {
     unsafe { eglGetProcAddress(name) }
 }
 
-pub(super) struct Video {
+pub(super) struct GlVideo {
     display: Pointer,
     config: Pointer,
     gl: Pointer,
     surface: Pointer,
     size: (u32, u32),
+    framebuffer: u32,
+    renderer: String,
+    color: u32,
     mpv: Pointer,
     free: unsafe extern "C" fn(Pointer),
     update: unsafe extern "C" fn(Pointer) -> u64,
     render: unsafe extern "C" fn(Pointer, *mut Param) -> c_int,
 }
 
-impl Video {
+impl GlVideo {
     pub(super) fn new(handle: Pointer, library: &Library) -> Result<Self> {
         unsafe {
             let create = library
@@ -138,6 +168,9 @@ impl Video {
                 gl: ptr::null_mut(),
                 surface: ptr::null_mut(),
                 size: (0, 0),
+                framebuffer: 0,
+                renderer: String::new(),
+                color: 0,
                 mpv: ptr::null_mut(),
                 free,
                 update,
@@ -172,14 +205,46 @@ impl Video {
             video.gl =
                 eglCreateContext(display, video.config, ptr::null_mut(), [EGL_NONE].as_ptr());
             ensure!(!video.gl.is_null(), "Could not create an EGL context.");
-            video.resize(1, 1)?;
+            let attributes = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
+            video.surface = eglCreatePbufferSurface(display, video.config, attributes.as_ptr());
+            ensure!(
+                !video.surface.is_null(),
+                "Could not create the EGL surface."
+            );
+            ensure!(
+                eglMakeCurrent(display, video.surface, video.surface, video.gl) != 0,
+                "Could not bind the EGL surface."
+            );
+            let renderer = glGetString(GL_RENDERER);
+            ensure!(
+                !renderer.is_null(),
+                "OpenGL did not identify the video renderer."
+            );
+            video.renderer = CStr::from_ptr(renderer.cast())
+                .to_string_lossy()
+                .into_owned();
+            let renderer = video.renderer.to_ascii_lowercase();
+            ensure!(
+                ![
+                    "llvmpipe",
+                    "softpipe",
+                    "swrast",
+                    "software rasterizer",
+                    "basic render driver"
+                ]
+                .iter()
+                .any(|name| renderer.contains(name)),
+                "OpenGL uses software rasterization."
+            );
+            glGenFramebuffers(1, &mut video.framebuffer);
+            glGenRenderbuffers(1, &mut video.color);
             let mut init = GlInit {
                 get_proc_address: gl_proc,
                 context: ptr::null_mut(),
             };
             let mut params = [
                 Param {
-                    kind: 1,
+                    kind: API_TYPE,
                     value: c"opengl".as_ptr().cast_mut().cast(),
                 },
                 Param::input(2, &mut init),
@@ -196,24 +261,25 @@ impl Video {
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
-        let attributes = [
-            EGL_WIDTH,
-            width.try_into()?,
-            EGL_HEIGHT,
-            height.try_into()?,
-            EGL_NONE,
-        ];
+        let w = width.try_into()?;
+        let h = height.try_into()?;
         unsafe {
-            let next = eglCreatePbufferSurface(self.display, self.config, attributes.as_ptr());
-            ensure!(!next.is_null(), "Could not allocate the video framebuffer.");
-            if eglMakeCurrent(self.display, next, next, self.gl) == 0 {
-                eglDestroySurface(self.display, next);
-                anyhow::bail!("Could not bind the video framebuffer.");
-            }
-            if !self.surface.is_null() {
-                eglDestroySurface(self.display, self.surface);
-            }
-            self.surface = next;
+            glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
+            glBindRenderbuffer(GL_RENDERBUFFER, self.color);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
+            glFramebufferRenderbuffer(
+                GL_FRAMEBUFFER,
+                GL_COLOR_ATTACHMENT0,
+                GL_RENDERBUFFER,
+                self.color,
+            );
+            let result = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            ensure!(
+                result == GL_FRAMEBUFFER_COMPLETE,
+                "Could not allocate the video framebuffer."
+            );
         }
         self.size = (width, height);
         Ok(())
@@ -221,24 +287,25 @@ impl Video {
 
     pub(super) fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
         let resized = self.size != (width, height);
-        if !resized && unsafe { (self.update)(self.mpv) } & 1 == 0 {
+        let flags = unsafe { (self.update)(self.mpv) };
+        if !resized && flags & FRAME_CHANGED == 0 {
             return Ok(None);
         }
         if resized {
             self.resize(width, height)?;
         }
         let mut fbo = Fbo {
-            name: 0,
+            name: self.framebuffer.try_into()?,
             width: width.try_into()?,
             height: height.try_into()?,
-            internal_format: 0,
+            internal_format: GL_RGBA8 as c_int,
         };
         let mut flip = 1;
         let mut wait = 0;
         let mut params = [
             Param::input(3, &mut fbo),
             Param::input(4, &mut flip),
-            Param::input(12, &mut wait),
+            Param::input(BLOCK_FOR_TARGET_TIME, &mut wait),
             Param::end(),
         ];
         let mut frame = image::RgbaImage::new(width, height);
@@ -247,6 +314,9 @@ impl Video {
                 (self.render)(self.mpv, params.as_mut_ptr()) >= 0,
                 "Could not render the video frame."
             );
+            glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+            glPixelStorei(GL_PACK_ROW_LENGTH, 0);
             glReadPixels(
                 0,
                 0,
@@ -256,7 +326,12 @@ impl Video {
                 GL_UNSIGNED_BYTE,
                 frame.as_mut_ptr().cast(),
             );
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            let err = glGetError();
+            ensure!(err == 0, "OpenGL video transfer failed (0x{err:x}).");
         }
+        // OpenGL reads back from the bottom row. GPUI expects the top row first.
+        image::imageops::flip_vertical_in_place(&mut frame);
         // GPUI's sprite atlas expects opaque BGRA video pixels.
         for pixel in frame.pixels_mut() {
             pixel.0[3] = 255;
@@ -265,13 +340,15 @@ impl Video {
     }
 }
 
-impl Drop for Video {
+impl Drop for GlVideo {
     fn drop(&mut self) {
         unsafe {
             if !self.mpv.is_null() {
                 (self.free)(self.mpv);
             }
             if !self.surface.is_null() {
+                glDeleteFramebuffers(1, &self.framebuffer);
+                glDeleteRenderbuffers(1, &self.color);
                 eglMakeCurrent(
                     self.display,
                     ptr::null_mut(),
@@ -284,6 +361,45 @@ impl Drop for Video {
                 eglDestroyContext(self.display, self.gl);
             }
             eglTerminate(self.display);
+        }
+    }
+}
+
+pub(super) struct Video(Renderer);
+
+enum Renderer {
+    Gl(GlVideo),
+    Software(SoftwareVideo),
+}
+
+impl Video {
+    pub(super) fn new(handle: Pointer, library: &Library) -> Result<Self> {
+        match GlVideo::new(handle, library) {
+            Ok(video) => Ok(Self(Renderer::Gl(video))),
+            Err(error) => {
+                eprintln!("RustyFin video uses software rendering: {error}");
+                Ok(Self(Renderer::Software(SoftwareVideo::new(
+                    handle, library,
+                )?)))
+            }
+        }
+    }
+
+    pub(super) fn supports_shaders(&self) -> bool {
+        matches!(self.0, Renderer::Gl(_))
+    }
+
+    pub(super) fn label(&self) -> String {
+        match &self.0 {
+            Renderer::Gl(video) => format!("mpv · OpenGL · {}", video.renderer),
+            Renderer::Software(_) => "mpv · software".into(),
+        }
+    }
+
+    pub(super) fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
+        match &mut self.0 {
+            Renderer::Gl(video) => video.frame(width, height),
+            Renderer::Software(video) => video.frame(width, height),
         }
     }
 }
