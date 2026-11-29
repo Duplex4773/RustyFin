@@ -1,0 +1,571 @@
+use anyhow::Result;
+use rustyfin_core::{
+    downloads::Coordinator,
+    jellyfin::{
+        Account, AccountProfile, ArtKind, CatalogQuery, ClientConfig, CredentialStore, Item,
+        MediaChoice, OriginalPlayback, Segment, Server,
+    },
+    preferences::{self, StorageRoots},
+};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+mod offline;
+#[cfg(target_os = "android")]
+mod player;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum BridgeError {
+    #[error("{0}")]
+    Failed(String),
+}
+
+fn failure(message: &str) -> BridgeError {
+    BridgeError::Failed(message.into())
+}
+
+// Map transport errors at the action boundary. Native errors can contain authenticated URLs.
+fn action<T>(result: Result<T>, message: &str) -> Result<T, BridgeError> {
+    result.map_err(|_| failure(message))
+}
+
+#[uniffi::export(callback_interface)]
+pub trait AndroidVault: Send + Sync {
+    fn read(&self) -> Result<Option<Vec<u8>>, BridgeError>;
+    fn write(&self, bytes: Vec<u8>) -> Result<(), BridgeError>;
+    fn delete(&self) -> Result<(), BridgeError>;
+    fn read_profiles(&self) -> Result<Vec<Vec<u8>>, BridgeError>;
+    fn write_profile(&self, key: String, bytes: Vec<u8>) -> Result<(), BridgeError>;
+}
+
+struct Vault(Box<dyn AndroidVault>);
+
+impl CredentialStore for Vault {
+    fn load(&self) -> Result<Option<Account>> {
+        self.0
+            .read()?
+            .as_deref()
+            .map(Account::decode_from_vault)
+            .transpose()
+    }
+
+    fn save(&self, account: &Account) -> Result<()> {
+        Ok(self.0.write(account.encode_for_vault()?)?)
+    }
+
+    fn clear(&self) -> Result<()> {
+        Ok(self.0.delete()?)
+    }
+
+    fn profiles(&self) -> Result<Vec<Account>> {
+        self.0
+            .read_profiles()?
+            .iter()
+            .map(|record| Account::decode_from_vault(record))
+            .collect()
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct Profile {
+    pub key: String,
+    pub server: String,
+    pub name: String,
+}
+
+impl From<AccountProfile> for Profile {
+    fn from(profile: AccountProfile) -> Self {
+        Self {
+            key: profile.key(),
+            server: profile.server,
+            name: profile.username.unwrap_or(profile.user),
+        }
+    }
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct TitleKey {
+    pub origin: String,
+    pub id: String,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct Title {
+    pub key: TitleKey,
+    pub name: String,
+    pub kind: String,
+    pub year: Option<u32>,
+    pub has_artwork: bool,
+}
+
+impl From<Item> for Title {
+    fn from(item: Item) -> Self {
+        let has_artwork = item.art(ArtKind::Poster).is_some();
+        Self {
+            key: TitleKey {
+                origin: item.origin.unwrap_or_default(),
+                id: item.id,
+            },
+            name: item.name,
+            kind: item.kind,
+            year: item.production_year,
+            has_artwork,
+        }
+    }
+}
+
+#[derive(uniffi::Enum)]
+pub enum BrowseLibrary {
+    Movies,
+    Shows,
+}
+
+#[derive(uniffi::Record)]
+pub struct CatalogPage {
+    pub titles: Vec<Title>,
+    pub total: u32,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct Selection {
+    pub edition: Option<String>,
+    pub audio: Option<i32>,
+    pub subtitle: Option<i32>,
+}
+
+impl From<Selection> for MediaChoice {
+    fn from(selection: Selection) -> Self {
+        Self {
+            source: selection.edition,
+            audio: selection.audio,
+            subtitle: selection.subtitle,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct Track {
+    pub index: i32,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct Edition {
+    pub id: String,
+    pub name: String,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Details {
+    pub title: Title,
+    pub overview: Option<String>,
+    pub resume_seconds: f64,
+    pub editions: Vec<Edition>,
+    pub selection: Selection,
+    pub children: Vec<Title>,
+}
+
+#[derive(uniffi::Object)]
+pub struct Prepared {
+    request: OriginalPlayback,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    segments: Vec<Segment>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    next: Option<Title>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    offline: Option<offline::LocalMedia>,
+}
+
+#[derive(Default)]
+struct ClientState {
+    server: Option<Server>,
+    connected: Vec<Server>,
+    pairing: Option<(Server, String)>,
+    artwork: HashMap<(String, String), rustyfin_core::jellyfin::Art>,
+}
+
+#[derive(uniffi::Object)]
+pub struct Client {
+    config: ClientConfig,
+    vault: Vault,
+    state: Mutex<ClientState>,
+    downloads: Mutex<HashMap<String, Coordinator>>,
+}
+
+impl Client {
+    fn server_at(&self, address: &str) -> Result<Server, BridgeError> {
+        action(
+            Server::new(address, self.config.clone()),
+            "Enter a full Jellyfin HTTP or HTTPS server address.",
+        )
+    }
+
+    fn register(&self, account: Account, active: bool) -> Result<Profile, BridgeError> {
+        let profile = account.profile().into();
+        let server = action(
+            Server::restore(account, self.config.clone()),
+            "This account could not be restored.",
+        )?;
+        let mut state = self.state.lock().unwrap();
+        if active {
+            state.server = Some(server);
+        } else {
+            let key = server.identity().map(|account| account.key());
+            state
+                .connected
+                .retain(|existing| existing.identity().map(|a| a.key()) != key);
+            state.connected.push(server);
+        }
+        Ok(profile)
+    }
+
+    fn save_account(&self, account: Account) -> Result<Profile, BridgeError> {
+        let active = self
+            .state
+            .lock()
+            .unwrap()
+            .server
+            .as_ref()
+            .and_then(Server::identity)
+            .is_none_or(|current| current.key() == account.key());
+        action(
+            (|| {
+                if active {
+                    self.vault.save(&account)?;
+                } else {
+                    self.vault
+                        .0
+                        .write_profile(account.key(), account.encode_for_vault()?)?;
+                }
+                Ok(())
+            })(),
+            "Android could not save this account.",
+        )?;
+        self.state.lock().unwrap().pairing = None;
+        self.register(account, active)
+    }
+
+    fn owner(&self, origin: Option<&str>) -> Result<Server, BridgeError> {
+        let state = self.state.lock().unwrap();
+        let server = state
+            .server
+            .as_ref()
+            .ok_or_else(|| failure("Sign in first."))?;
+        server
+            .source_server(&state.connected, &[], origin)
+            .ok_or_else(|| failure("This title belongs to a different account."))
+    }
+
+    fn titles(&self, items: Vec<Item>) -> Vec<Title> {
+        let mut state = self.state.lock().unwrap();
+        items
+            .into_iter()
+            .map(|item| {
+                if let (Some(origin), Some(art)) = (item.origin.clone(), item.art(ArtKind::Poster))
+                {
+                    state.artwork.insert((origin, item.id.clone()), art);
+                }
+                item.into()
+            })
+            .collect()
+    }
+}
+
+#[uniffi::export]
+impl Client {
+    #[uniffi::constructor]
+    pub fn new(
+        device_name: String,
+        installation_id: String,
+        app_version: String,
+        data: String,
+        cache: String,
+        vault: Box<dyn AndroidVault>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            config: ClientConfig {
+                device_name,
+                installation_id,
+                app_version,
+                storage: StorageRoots {
+                    data: PathBuf::from(data),
+                    cache: PathBuf::from(cache),
+                },
+            },
+            vault: Vault(vault),
+            state: Mutex::new(ClientState::default()),
+            downloads: Mutex::default(),
+        })
+    }
+
+    pub fn restore(&self) -> Result<Option<Profile>, BridgeError> {
+        let profile = action(
+            self.vault.load(),
+            "Android could not open the saved account. Clear it and sign in again.",
+        )?
+        .map(|account| self.register(account, true))
+        .transpose()?;
+        if profile.is_some() {
+            for account in action(self.vault.profiles(), "Could not open saved libraries.")? {
+                self.register(account, false)?;
+            }
+        }
+        Ok(profile)
+    }
+
+    pub fn profiles(&self) -> Vec<Profile> {
+        let state = self.state.lock().unwrap();
+        state
+            .server
+            .iter()
+            .chain(&state.connected)
+            .filter_map(Server::identity)
+            .cloned()
+            .map(Profile::from)
+            .collect()
+    }
+
+    pub fn sign_in(
+        &self,
+        address: String,
+        username: String,
+        password: String,
+    ) -> Result<Profile, BridgeError> {
+        let server = self.server_at(&address)?;
+        let account = action(
+            server.authenticate_by_name(&username, &password),
+            "Sign-in failed. Check the server address, username and password.",
+        )?;
+        self.save_account(account)
+    }
+
+    pub fn begin_pairing(&self, address: String) -> Result<String, BridgeError> {
+        let server = self.server_at(&address)?;
+        let pairing = action(
+            server.pair(),
+            "Could not contact Jellyfin for Quick Connect.",
+        )?
+        .ok_or_else(|| failure("Quick Connect is disabled. Sign in with a password."))?;
+        self.state.lock().unwrap().pairing = Some((server, pairing.secret));
+        Ok(pairing.code)
+    }
+
+    pub fn claim_pairing(&self) -> Result<Option<Profile>, BridgeError> {
+        let (server, secret) = self
+            .state
+            .lock()
+            .unwrap()
+            .pairing
+            .clone()
+            .ok_or_else(|| failure("Request a Quick Connect code first."))?;
+        action(
+            server.claim(&secret),
+            "Quick Connect failed. Request a new code or use a password.",
+        )?
+        .map(|account| self.save_account(account))
+        .transpose()
+    }
+
+    pub fn sign_out(&self) -> Result<(), BridgeError> {
+        action(
+            self.vault.clear(),
+            "Android could not clear the saved account.",
+        )?;
+        *self.state.lock().unwrap() = ClientState::default();
+        self.downloads.lock().unwrap().clear();
+        Ok(())
+    }
+
+    pub fn catalog(
+        &self,
+        library: BrowseLibrary,
+        offset: u32,
+        origin: Option<String>,
+    ) -> Result<CatalogPage, BridgeError> {
+        let query = CatalogQuery {
+            kind: match library {
+                BrowseLibrary::Movies => "Movie",
+                BrowseLibrary::Shows => "Series",
+            },
+            ..CatalogQuery::default()
+        };
+        let server = self.owner(origin.as_deref())?;
+        let page = action(
+            server.catalog(&query, None, offset as usize, 36),
+            "Could not load the library.",
+        )?;
+        Ok(CatalogPage {
+            titles: self.titles(page.items),
+            total: page.total_record_count as u32,
+        })
+    }
+
+    pub fn details(&self, key: TitleKey) -> Result<Details, BridgeError> {
+        let owner = self.owner(Some(&key.origin))?;
+        let item = action(owner.item(&key.id), "Could not load title details.")?;
+        let children = match item.kind.as_str() {
+            "Series" => match owner.seasons(&item.id) {
+                Ok(seasons) if !seasons.is_empty() => seasons,
+                _ => action(
+                    owner.season_episodes(&item.id, None),
+                    "Could not load seasons or episodes.",
+                )?,
+            },
+            "Season" => {
+                let series = item
+                    .series_id
+                    .as_deref()
+                    .ok_or_else(|| failure("Jellyfin did not identify this season's show."))?;
+                action(
+                    owner.season_episodes(series, Some(&item.id)),
+                    "Could not load episodes.",
+                )?
+            }
+            _ => vec![],
+        };
+        let saved: MediaChoice = action(
+            owner
+                .profile_path()
+                .and_then(|p| preferences::load(&preferences::item_path(&p, &item.id))),
+            "Could not load saved track preferences.",
+        )?;
+        let editions = item
+            .media_sources
+            .iter()
+            .flatten()
+            .map(|source| Edition {
+                id: source.id.clone(),
+                name: source
+                    .name
+                    .clone()
+                    .or_else(|| source.container.clone())
+                    .unwrap_or_else(|| "Original".into()),
+                tracks: source
+                    .media_streams
+                    .iter()
+                    .flatten()
+                    .filter_map(|stream| {
+                        let index = stream.index?;
+                        if !matches!(stream.kind.as_str(), "Audio" | "Subtitle") {
+                            return None;
+                        }
+                        Some(Track {
+                            index,
+                            name: stream
+                                .display_title
+                                .clone()
+                                .or_else(|| stream.title.clone())
+                                .or_else(|| stream.language.clone())
+                                .or_else(|| stream.codec.clone())
+                                .unwrap_or_else(|| format!("{} {}", stream.kind, index)),
+                            kind: stream.kind.clone(),
+                        })
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(Details {
+            overview: item.overview.clone(),
+            resume_seconds: item.position() as f64 / 10_000_000.0,
+            title: item.into(),
+            editions,
+            selection: Selection {
+                edition: saved.source,
+                audio: saved.audio,
+                subtitle: saved.subtitle,
+            },
+            children: self.titles(children),
+        })
+    }
+
+    pub fn artwork(&self, key: TitleKey) -> Option<Vec<u8>> {
+        let art = self
+            .state
+            .lock()
+            .unwrap()
+            .artwork
+            .get(&(key.origin.clone(), key.id))
+            .cloned()?;
+        let owner = self.owner(Some(&key.origin)).ok()?;
+        let dir = self.config.storage.cache.join("posters");
+        let path = dir.join(art.cache_key(&key.origin)?);
+        if let Ok(bytes) = std::fs::read(&path) {
+            return Some(bytes);
+        }
+        let bytes = owner.artwork(&art).ok()?;
+        if std::fs::create_dir_all(dir).is_ok() {
+            let _ = std::fs::write(path, &bytes);
+        }
+        Some(bytes)
+    }
+
+    pub fn prepare(
+        &self,
+        key: TitleKey,
+        from_beginning: bool,
+        selection: Selection,
+    ) -> Result<Arc<Prepared>, BridgeError> {
+        let owner = self.owner(Some(&key.origin))?;
+        let item = action(owner.item(&key.id), "Could not refresh the selected title.")?;
+        self.prepare_online(owner, item, from_beginning, Some(selection.into()))
+    }
+
+    pub fn prepare_next(&self, key: TitleKey) -> Result<Arc<Prepared>, BridgeError> {
+        let owner = self.owner(Some(&key.origin))?;
+        let item = action(owner.item(&key.id), "Could not open the next episode.")?;
+        self.prepare_online(owner, item, true, None)
+    }
+}
+
+impl Client {
+    fn prepare_online(
+        &self,
+        owner: Server,
+        item: Item,
+        from_beginning: bool,
+        choice: Option<MediaChoice>,
+    ) -> Result<Arc<Prepared>, BridgeError> {
+        let prepared = action(
+            owner.prepare_original(item, from_beginning.then_some(0.0), choice),
+            "Jellyfin could not open this edition for original-file playback.",
+        )?;
+        action(
+            owner.profile_path().and_then(|profile| {
+                preferences::save(
+                    &preferences::item_path(&profile, &prepared.item.id),
+                    &prepared.choice,
+                )
+            }),
+            "Could not save the selected edition and tracks.",
+        )?;
+        Ok(Arc::new(Prepared {
+            request: prepared.request,
+            segments: prepared.segments,
+            next: (prepared.item.kind == "Episode")
+                .then(|| {
+                    owner
+                        .next_episode(&prepared.item)
+                        .ok()
+                        .flatten()
+                        .map(Title::from)
+                })
+                .flatten(),
+            offline: None,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl Prepared {
+    pub fn resume_seconds(&self) -> f64 {
+        self.request.resume
+    }
+}

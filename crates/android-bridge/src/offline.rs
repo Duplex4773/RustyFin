@@ -1,0 +1,287 @@
+use super::{BridgeError, Client, Prepared, Selection, Title, TitleKey, action};
+use anyhow::Result;
+use rustyfin_core::{
+    downloads::{self, SyncRule},
+    jellyfin::{
+        Server,
+        offline::{Download, Transfer},
+    },
+    preferences,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+
+#[derive(Clone)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) struct LocalMedia {
+    pub download: Download,
+    pub profile: PathBuf,
+}
+
+#[derive(uniffi::Record)]
+pub struct DownloadKey {
+    pub origin: String,
+    pub source: String,
+}
+
+fn download_key(download: &Download) -> DownloadKey {
+    DownloadKey {
+        origin: download.item.origin.clone().unwrap_or_default(),
+        source: download.source.id.clone(),
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct SavedDownload {
+    pub key: DownloadKey,
+    pub title: Title,
+    pub ready: bool,
+    pub paused: bool,
+    pub resume_seconds: f64,
+}
+
+#[derive(uniffi::Object)]
+pub struct DownloadTransfer {
+    server: Server,
+    download: Download,
+    state: Transfer,
+}
+
+#[uniffi::export]
+impl DownloadTransfer {
+    pub fn key(&self) -> DownloadKey {
+        download_key(&self.download)
+    }
+
+    pub fn pause_transfer(&self) {
+        self.state.pause.store(true, Ordering::Release);
+    }
+
+    pub fn run(&self) -> Result<(), BridgeError> {
+        action(
+            (|| {
+                let profile = self.server.profile_path()?;
+                if !self.state.pause.load(Ordering::Acquire) && !self.download.paused(&profile) {
+                    self.server.transfer(&self.download, &self.state)?;
+                }
+                Ok(())
+            })(),
+            "Could not download the original file.",
+        )
+    }
+}
+
+fn find(profile: &Path, matches: impl Fn(&Download) -> bool) -> Result<Download> {
+    Download::list(profile)?
+        .into_iter()
+        .find(|d| matches(d) && !d.removed(profile))
+        .ok_or_else(|| anyhow::anyhow!("Download unavailable"))
+}
+
+impl Client {
+    fn download_owner(&self, origin: &str) -> Result<(Server, PathBuf), BridgeError> {
+        let server = self.owner(Some(origin))?;
+        let profile = action(
+            server.profile_path(),
+            "Could not open the downloads directory.",
+        )?;
+        Ok((server, profile))
+    }
+}
+
+#[uniffi::export]
+impl Client {
+    pub fn saved_downloads(&self, origin: String) -> Result<Vec<SavedDownload>, BridgeError> {
+        let (_, profile) = self.download_owner(&origin)?;
+        action(
+            (|| {
+                Download::list(&profile)?
+                    .into_iter()
+                    .filter(|d| !d.removed(&profile))
+                    .map(|d| {
+                        let item = d.item_with_progress(&profile)?;
+                        Ok(SavedDownload {
+                            key: download_key(&d),
+                            resume_seconds: item.position() as f64 / 10_000_000.0,
+                            title: item.into(),
+                            ready: d.ready(&profile),
+                            paused: d.paused(&profile),
+                        })
+                    })
+                    .collect()
+            })(),
+            "Could not read saved downloads.",
+        )
+    }
+
+    pub fn queue_download(&self, key: TitleKey, selection: Selection) -> Result<(), BridgeError> {
+        let (server, _) = self.download_owner(&key.origin)?;
+        action(
+            (|| {
+                let item = server.item(&key.id)?;
+                if matches!(item.kind.as_str(), "Series" | "Season") {
+                    downloads::enqueue_group(&server, &item, &AtomicBool::new(false))?.1?;
+                } else {
+                    server.add_download(&item, &selection.into())?;
+                }
+                Ok(())
+            })(),
+            "Could not queue the download.",
+        )
+    }
+
+    pub fn set_download_paused(&self, key: DownloadKey, paused: bool) -> Result<(), BridgeError> {
+        let (_, profile) = self.download_owner(&key.origin)?;
+        action(
+            find(&profile, |d| d.source.id == key.source)
+                .and_then(|d| d.set_paused(&profile, paused)),
+            "Could not change the download state.",
+        )
+    }
+
+    pub fn set_series_sync(&self, key: TitleKey, limit: u32) -> Result<(), BridgeError> {
+        let (server, profile) = self.download_owner(&key.origin)?;
+        action(
+            (|| {
+                let item = server.item(&key.id)?;
+                anyhow::ensure!(item.kind == "Series");
+                let rules: Vec<SyncRule> = preferences::load(&profile.join("sync-rules.json"))?;
+                downloads::save_rule(&profile, &rules, &item, limit as usize, false)?;
+                self.downloads
+                    .lock()
+                    .unwrap()
+                    .entry(key.origin)
+                    .or_default()
+                    .rules_changed();
+                Ok(())
+            })(),
+            "Could not update the series download rule.",
+        )
+    }
+
+    pub fn next_download(
+        &self,
+        origin: String,
+    ) -> Result<Option<Arc<DownloadTransfer>>, BridgeError> {
+        let (server, profile) = self.download_owner(&origin)?;
+        let records = action(
+            Download::list(&profile),
+            "Could not read the download queue.",
+        )?;
+        Ok(
+            downloads::next_transfer(&records, &profile).map(|download| {
+                Arc::new(DownloadTransfer {
+                    server,
+                    download: download.clone(),
+                    state: Transfer::default(),
+                })
+            }),
+        )
+    }
+
+    pub fn maintain_downloads(&self, origin: String, sync_now: bool) -> Result<(), BridgeError> {
+        let (server, profile) = self.download_owner(&origin)?;
+        let (refresh, sync) = {
+            let mut all = self.downloads.lock().unwrap();
+            let scheduler = all.entry(origin).or_default();
+            let now = Instant::now();
+            (
+                !sync_now && scheduler.begin_rules(now),
+                scheduler.begin_sync(now) || sync_now,
+            )
+        };
+        let synced = sync.then(|| {
+            action(
+                (|| {
+                    let pending = downloads::pending(&Download::list(&profile)?, &profile);
+                    server.sync_downloads(&pending)
+                })(),
+                "Could not sync offline progress with its Jellyfin account.",
+            )
+        });
+        if refresh {
+            action(
+                (|| {
+                    let rules: Vec<SyncRule> = preferences::load(&profile.join("sync-rules.json"))?;
+                    downloads::refresh_rules(&server, &rules, &AtomicBool::new(false))?;
+                    Ok(())
+                })(),
+                "Could not refresh series downloads.",
+            )?;
+        }
+        synced.transpose().map(|_| ())
+    }
+
+    pub fn prepare_download(&self, key: DownloadKey) -> Result<Arc<Prepared>, BridgeError> {
+        let (_, profile) = self.download_owner(&key.origin)?;
+        let download = action(
+            find(&profile, |d| d.source.id == key.source),
+            "Could not find this download.",
+        )?;
+        prepare_local(download, profile, false)
+    }
+
+    pub fn prepare_next_download(&self, key: TitleKey) -> Result<Arc<Prepared>, BridgeError> {
+        let (_, profile) = self.download_owner(&key.origin)?;
+        let download = action(
+            find(&profile, |d| d.item.id == key.id && d.ready(&profile)),
+            "Could not find the next downloaded episode.",
+        )?;
+        prepare_local(download, profile, true)
+    }
+}
+
+fn prepare_local(
+    download: Download,
+    profile: PathBuf,
+    from_beginning: bool,
+) -> Result<Arc<Prepared>, BridgeError> {
+    action(
+        (|| {
+            let (item, mut request, _) = download.local(&profile)?;
+            if from_beginning {
+                request.resume = 0.0;
+            }
+            let next = if item.kind == "Episode" {
+                downloads::offline_group(&Download::list(&profile)?, &download, &profile)
+                    .into_iter()
+                    .skip_while(|d| d.item.id != item.id)
+                    .nth(1)
+                    .map(|d| Title::from(d.item))
+            } else {
+                None
+            };
+            Ok(Arc::new(Prepared {
+                request,
+                segments: vec![],
+                next,
+                offline: Some(LocalMedia { download, profile }),
+            }))
+        })(),
+        "Could not open the downloaded file.",
+    )
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn checkpoint(
+    coordinator: &mut downloads::Coordinator,
+    local: &LocalMedia,
+    position: f64,
+    ended: bool,
+    force: bool,
+) -> Result<()> {
+    coordinator.checkpoint(
+        &local.download,
+        &local.profile,
+        (position * 10_000_000.0) as u64,
+        ended,
+        force,
+        Instant::now(),
+    )
+}
