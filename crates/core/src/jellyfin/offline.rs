@@ -99,7 +99,13 @@ impl Download {
         for entry in entries {
             let path = entry?.path().join("metadata.json");
             if path.is_file() {
-                all.push(serde_json::from_reader::<_, Self>(File::open(path)?)?);
+                let mut record: Self = serde_json::from_reader(File::open(path)?)?;
+                // Older metadata omits the origin. Its containing directory is the account key.
+                record.item.origin = profile
+                    .file_name()
+                    .and_then(|key| key.to_str())
+                    .map(str::to_owned);
+                all.push(record);
             }
         }
         all.sort_by_key(|d| d.queued);
@@ -124,7 +130,7 @@ impl Download {
         Ok(item)
     }
 
-    pub fn local(&self, profile: &Path) -> Result<(Item, PlayRequest, String)> {
+    pub fn local(&self, profile: &Path) -> Result<(Item, OriginalPlayback, String)> {
         let dir = self.dir(profile);
         let file = dir.join("original");
         ensure!(file.is_file(), "This download is incomplete.");
@@ -146,16 +152,10 @@ impl Download {
         };
         let mut source = self.source.clone();
         source.path = Some(file.to_string_lossy().into_owned());
-        let req = PlayRequest {
-            hdr_route: None,
+        let req = OriginalPlayback {
             seekable: true,
             frame_rate: self.source.frame_rate(),
             url: local_url(&file)?,
-            route: if item.kind == "Audio" {
-                Route::Mpv
-            } else {
-                route(source.media_streams.as_deref().unwrap_or_default())?
-            },
             source,
             session: uuid::Uuid::new_v4().to_string(),
             item: item.id.clone(),
@@ -172,7 +172,6 @@ impl Download {
             } else {
                 self.subtitle
             },
-            subtitle_size: 36,
             external_subtitle: if external && !vtt.is_empty() {
                 Some(local_url(&sub)?)
             } else {
@@ -180,9 +179,8 @@ impl Download {
             },
             format: self.format.clone(),
             resume: item.position() as f64 / 10_000_000.,
-            allow_passthrough: true,
-            start_paused: false,
             audio_only: item.kind == "Audio",
+            reporter: None,
             _live: None,
         };
         Ok((item, req, vtt))
@@ -240,6 +238,7 @@ fn downloadable_source<'a>(item: &'a Item, choice: &MediaChoice) -> Result<&'a S
 impl Server {
     pub fn add_download(&self, item: &Item, choice: &MediaChoice) -> Result<Download> {
         let profile = self.profile_path()?;
+        self.ensure_origin(item)?;
         let mut item = self.item(&item.id)?;
         let mut source = downloadable_source(&item, choice)?.clone();
         let folder = profile
@@ -247,7 +246,8 @@ impl Server {
             .join(preferences::item_key(&source.id));
         let path = folder.join("metadata.json");
         if path.is_file() {
-            let record: Download = serde_json::from_reader(File::open(path)?)?;
+            let mut record: Download = serde_json::from_reader(File::open(path)?)?;
+            record.item.origin.clone_from(&item.origin);
             if record.removed(&profile) {
                 fs::remove_file(folder.join("removed"))?;
                 record.set_paused(&profile, false)?;
@@ -292,6 +292,7 @@ impl Server {
 
     pub fn transfer(&self, d: &Download, state: &Transfer) -> Result<()> {
         let profile = self.profile_path()?;
+        self.ensure_origin(&d.item)?;
         let dir = d.dir(&profile);
         let lock = OpenOptions::new()
             .create(true)
@@ -411,9 +412,11 @@ impl Server {
                 .find(|s| s.index == Some(index) && s.kind == "Subtitle")
             && track.is_text_subtitle_stream != Some(false)
             && (track.is_external
-                || d.source.known_native_dolby()
-                || route(d.source.media_streams.as_deref().unwrap_or_default()).ok()
-                    == Some(Route::Profile7))
+                || d.source
+                    .media_streams
+                    .iter()
+                    .flatten()
+                    .any(|s| s.kind == "Video" && s.is_dolby_vision()))
         {
             let captions = self.captions(&d.item.id, &d.source.id, index)?;
             fs::write(dir.join("subtitles.vtt"), captions)?;
@@ -436,6 +439,7 @@ impl Server {
     pub fn sync_downloads(&self, downloads: &[Download]) -> Result<()> {
         let profile = self.profile_path()?;
         for d in downloads {
+            self.ensure_origin(&d.item)?;
             let dir = d.dir(&profile);
             let path = dir.join("pending.json");
             if !path.is_file() {

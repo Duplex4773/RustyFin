@@ -178,7 +178,8 @@ impl Library {
                                         && n.is_some()
                                         && n == entry.id_mal)
                             }) {
-                                item.origin = server.identity().map(crate::jellyfin::Account::key);
+                                item.origin =
+                                    server.identity().map(crate::jellyfin::AccountProfile::key);
                                 matches.push(item);
                             }
                         }
@@ -204,7 +205,7 @@ impl Library {
         ) else {
             return;
         };
-        let account = server.identity().map(crate::jellyfin::Account::key);
+        let account = server.identity().map(crate::jellyfin::AccountProfile::key);
         let worker = cx
             .background_executor()
             .spawn(async move { service.sync_finished(&server, &item) });
@@ -214,7 +215,7 @@ impl Library {
                     if s.server
                         .as_ref()
                         .and_then(Server::identity)
-                        .map(crate::jellyfin::Account::key)
+                        .map(crate::jellyfin::AccountProfile::key)
                         == account
                     {
                         s.message = format!("AniList could not update watch progress. {e}");

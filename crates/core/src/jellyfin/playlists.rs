@@ -98,13 +98,16 @@ mod tests {
     #[test]
     fn authenticated_edits_use_entry_ids_and_preserve_queue_order() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let server = Server::restore(Account {
-            server: format!("http://{}", listener.local_addr().unwrap()),
-            device: "test".into(),
-            user: "profile".into(),
-            username: None,
-            token: "fixture".into(),
-        })
+        let server = Server::restore(
+            Account {
+                server: format!("http://{}", listener.local_addr().unwrap()),
+                device: "test".into(),
+                user: "profile".into(),
+                username: None,
+                token: "fixture".into(),
+            },
+            test_config(),
+        )
         .unwrap();
         let worker = std::thread::spawn(move || {
             let mut requests = vec![];

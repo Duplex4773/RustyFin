@@ -68,7 +68,7 @@ impl Track {
                 s.kind == kind
                     && s.index.is_some()
                     && !(kind == "Audio" && s.is_external)
-                    && s.subtitle_limitation(false).is_none()
+                    && !(s.is_external && s.bitmap_subtitle())
             })
             .filter_map(|s| self.match_rank(s).map(|rank| (rank, s)))
             .max_by_key(|(rank, s)| (*rank, std::cmp::Reverse(s.index)))

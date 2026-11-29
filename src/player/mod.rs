@@ -1,3 +1,4 @@
+use crate::jellyfin::PlaybackEvent;
 mod display;
 mod endpoints;
 pub use display::{HdrSettings, SdrOutput};
@@ -14,7 +15,7 @@ mod refresh;
 pub mod transport;
 pub use native::OutputLost;
 
-use crate::jellyfin::{PlayRequest, Route, Server};
+use crate::jellyfin::{PlayRequest, Route};
 use crate::preferences::Shader;
 use anyhow::{Context, Result, ensure};
 use gpui::Window;
@@ -192,7 +193,7 @@ pub struct Player {
     pub status: Status,
     refresh: Option<refresh::RefreshMatch>,
     pub transport: Option<transport::Transport>,
-    report: Sender<(&'static str, f64, bool)>,
+    report: Sender<(PlaybackEvent, f64, bool)>,
     reported_start: bool,
     last_report: Instant,
     surface_rect: RECT,
@@ -233,7 +234,6 @@ impl Player {
     pub fn open(
         window: &Window,
         request: &PlayRequest,
-        server: Server,
         item: &crate::jellyfin::Item,
         prefs: &crate::preferences::Preferences,
     ) -> Result<Self> {
@@ -261,17 +261,15 @@ impl Player {
                 None,
             )?
         });
-        let ids = (
-            request.item.clone(),
-            request.source.id.clone(),
-            request.session.clone(),
-        );
         let seekable = request.seekable;
-        let online = request.url.scheme() != "file";
+        let online = request.reporter.is_some();
+        let reporter = request.reporter.clone();
         let (report, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for (event, position, paused) in rx {
-                if online && let Err(e) = server.report(event, &ids, position, paused, seekable) {
+                if let Some(reporter) = &reporter
+                    && let Err(e) = reporter.report(event, position, paused)
+                {
                     eprintln!("Jellyfin playback report failed: {e}");
                 }
             }
@@ -490,17 +488,17 @@ impl Player {
             self.status.position = last_position;
         }
         if self.status.ready && !self.reported_start {
-            self.send("");
+            self.send(PlaybackEvent::Started);
             self.reported_start = true;
         } else if self.status.ready
             && (pause_changed || self.last_report.elapsed() >= Duration::from_secs(10))
         {
-            self.send("Progress");
+            self.send(PlaybackEvent::Progress);
             self.last_report = Instant::now();
         }
         Ok(())
     }
-    fn send(&self, event: &'static str) {
+    fn send(&self, event: PlaybackEvent) {
         let _ = self
             .report
             .send((event, self.status.position, self.status.paused));
@@ -657,7 +655,7 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         if self.reported_start {
-            self.send("Stopped");
+            self.send(PlaybackEvent::Stopped);
         }
     }
 }

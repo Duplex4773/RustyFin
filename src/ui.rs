@@ -1,3 +1,4 @@
+use crate::jellyfin::CredentialStore as _;
 mod accessibility;
 mod anime;
 mod artwork;
@@ -389,8 +390,9 @@ impl Library {
         })
         .detach();
         let mut message = String::new();
-        let server = credentials::load()
-            .and_then(|a| a.map(Server::restore).transpose())
+        let server = credentials::WindowsCredentials
+            .load()
+            .and_then(|a| a.map(crate::jellyfin::restore).transpose())
             .unwrap_or_else(|e| {
                 message = format!("Could not restore your sign-in. {e}");
                 None
@@ -568,7 +570,7 @@ impl Library {
         }
         let address = self.address.read(cx).value().to_string();
         self.work(window, cx, move || {
-            let server = Server::new(&address, uuid::Uuid::new_v4().to_string())?;
+            let server = crate::jellyfin::connect(&address)?;
             let pair = server.pair()?;
             Ok((server, pair))
         }, |this, (server, pair), window, cx| {
@@ -650,7 +652,7 @@ impl Library {
             window,
             cx,
             move || {
-                let server = Server::new(&address, uuid::Uuid::new_v4().to_string())?;
+                let server = crate::jellyfin::connect(&address)?;
                 server.authenticate_by_name(&username, &password)
             },
             |s, account, w, cx| s.finish_sign_in(account, w, cx),
@@ -663,12 +665,12 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let server = Server::restore(account.clone())?;
+        let server = crate::jellyfin::restore(account.clone())?;
         let new_profile = !self.accounts.iter().any(|a| a.key() == account.key())
             && server
                 .profile_path()
                 .is_ok_and(|p| matches!(p.join("preferences.json").try_exists(), Ok(false)));
-        let saved = credentials::save(&account);
+        let saved = credentials::WindowsCredentials.save(&account);
         self.password_sign_in = None;
         self.server = Some(server);
         self.focus.focus(window, cx);
@@ -695,7 +697,7 @@ impl Library {
     }
 
     fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(e) = credentials::clear() {
+        if let Err(e) = credentials::WindowsCredentials.clear() {
             self.message = format!("Could not clear the saved sign-in. {e}");
             cx.notify();
             return;
@@ -740,8 +742,8 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match Server::restore(a.clone()).and_then(|server| {
-            credentials::save(&a)?;
+        match crate::jellyfin::restore(a.clone()).and_then(|server| {
+            credentials::WindowsCredentials.save(&a)?;
             Ok(server)
         }) {
             Ok(server) => {
@@ -1234,19 +1236,22 @@ impl Library {
         servers
     }
     fn source_server(&self, origin: Option<&str>) -> Option<Server> {
-        if let Some(key) = origin {
-            return self
-                .server
-                .iter()
-                .chain(&self.connected)
-                .find(|s| s.identity().is_some_and(|a| a.key() == key))
-                .cloned()
-                .or_else(|| {
-                    let account = self.accounts.iter().find(|a| a.key() == key)?;
-                    Server::restore(account.clone()).ok()
-                });
+        match &self.server {
+            Some(primary) => primary.source_server(&self.connected, &self.accounts, origin),
+            None => {
+                let key = origin?;
+                self.connected
+                    .iter()
+                    .find(|s| s.identity().is_some_and(|a| a.key == key))
+                    .cloned()
+                    .or_else(|| {
+                        crate::jellyfin::restore(
+                            self.accounts.iter().find(|a| a.key() == key)?.clone(),
+                        )
+                        .ok()
+                    })
+            }
         }
-        self.server.clone()
     }
     fn receive_combined(
         &mut self,
@@ -1354,8 +1359,8 @@ impl Library {
             cx.notify();
             return false;
         };
-        match Server::restore(a.clone()).and_then(|server| {
-            credentials::save(&a)?;
+        match crate::jellyfin::restore(a.clone()).and_then(|server| {
+            credentials::WindowsCredentials.save(&a)?;
             Ok(server)
         }) {
             Ok(server) => {
@@ -1433,7 +1438,7 @@ impl Library {
         let server = self
             .source_server(item.origin.as_deref())
             .context("This title’s Jellyfin account is unavailable.")?;
-        match Player::open(window, &request, server.clone(), item, &self.prefs) {
+        match Player::open(window, &request, item, &self.prefs) {
             Ok(player) => {
                 if !player.audio_only {
                     self.fullscreen_before_video

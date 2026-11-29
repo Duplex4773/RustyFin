@@ -29,7 +29,7 @@ pub struct Art {
 }
 
 impl Art {
-    pub(crate) fn cache_key(&self, profile: &str) -> Option<String> {
+    pub fn cache_key(&self, profile: &str) -> Option<String> {
         if self.tag.is_empty() {
             return None;
         }
@@ -694,10 +694,12 @@ impl Server {
         offset: usize,
         limit: usize,
     ) -> Result<Page> {
-        read(self.catalog_request(q, search, offset, limit)?.query(&[(
+        let mut page: Page = read(self.catalog_request(q, search, offset, limit)?.query(&[(
             "fields",
             "Overview,Genres,MediaSources,ProviderIds,SortName",
-        )]))
+        )]))?;
+        self.identify_items(&mut page.items);
+        Ok(page)
     }
 
     /// Read only sort labels for the alphabet rail, in exactly the order of the poster grid.

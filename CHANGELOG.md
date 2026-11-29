@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.3 - 2026-11-29
+
+- Windows now uses `rustyfin-core` for Jellyfin sessions, Browse and Discover, track and edition choices, offline progress and Direct Play reporting. Existing Windows sign-ins, profile settings and downloads retain their locations and formats.
+- Android and Linux can prepare an original file and report playback to its owning Jellyfin account through the same Rust API. Each host supplies its installation identity and storage locations and chooses its own renderer.
+
 ## 0.1.2 - 2026-11-29
 
 - Browse can combine genre, release year, runtime, watched state, 4K and HDR. Named views save the query for the current profile and re-run it against the library.

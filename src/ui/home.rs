@@ -94,17 +94,13 @@ impl ShelfLayout {
 }
 
 use crate::jellyfin::federation::{HomeFeed, HomePayload, home_shelves, ranked_shelves};
-use crate::preferences::{DismissedTitle, FeaturedMode, HomePreferences, ResumeKey};
+use crate::preferences::{DismissedTitle, FeaturedMode, HomePreferences};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-#[derive(Clone, Copy)]
-pub(super) enum RemovalScope {
-    Item,
-    Series,
-}
+pub(super) use crate::preferences::RemovalScope;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum HomeNotice {
@@ -161,47 +157,6 @@ impl ContinueReflow {
             slot + (old.slot - slot) * (1. - t),
             old.opacity + (1. - old.opacity) * t,
         )
-    }
-}
-
-impl DismissedTitle {
-    pub(super) fn from_item(item: &Item, scope: RemovalScope) -> Self {
-        let mut copies = Vec::new();
-        for copy in std::iter::once(item).chain(&item.copies) {
-            if let Some(account) = &copy.origin {
-                let title = match scope {
-                    RemovalScope::Item => &copy.id,
-                    RemovalScope::Series => copy.series_id.as_ref().unwrap_or(&copy.id),
-                };
-                let key = ResumeKey {
-                    account: account.clone(),
-                    title: title.clone(),
-                };
-                if !copies.contains(&key) {
-                    copies.push(key);
-                }
-            }
-        }
-        let name = match (&item.series_name, scope) {
-            (Some(series), RemovalScope::Series) => series.clone(),
-            (Some(_), RemovalScope::Item) => format!("{} · {}", item.caption(), item.name),
-            (None, _) => item.name.clone(),
-        };
-        Self {
-            name,
-            copies,
-            providers: Vec::new(),
-        }
-    }
-
-    pub(super) fn contains(&self, item: &Item) -> bool {
-        self.copies.iter().any(|key| {
-            // Jellyfin item and series IDs share a namespace. Existing profile
-            // entries for a whole series already store its series ID.
-            item.origin.as_ref() == Some(&key.account)
-                && (item.id == key.title
-                    || (item.kind == "Episode" && item.series_id.as_ref() == Some(&key.title)))
-        })
     }
 }
 
@@ -351,7 +306,7 @@ impl Home {
             self.sources.len() > 1,
             |item| !prefs.dismissed.iter().any(|title| title.contains(item)),
         );
-        use rustyfin_recommendations::MediaKind::{Movie, Series};
+        use crate::jellyfin::recommendations::MediaKind::{Movie, Series};
         shelves.extend(ranked_shelves(self.sources.iter().map(|s| {
             [Movie, Series].map(|kind| s.feeds[HomeFeed::Ranked(kind).index()].rows.as_slice())
         })));
@@ -783,7 +738,7 @@ impl Library {
     }
 
     pub(super) fn refresh_rated_title(&mut self, item: &Item, w: &Window, cx: &mut Context<Self>) {
-        use rustyfin_recommendations::MediaKind;
+        use crate::jellyfin::recommendations::MediaKind;
         let Some(server) = self.source_server(item.origin.as_deref()) else {
             return;
         };
@@ -978,13 +933,9 @@ mod tests {
     use crate::preferences::Preferences;
 
     fn server(name: &str) -> Server {
-        Server::restore(crate::jellyfin::Account {
-            server: format!("http://{name}.example:8096"),
-            device: "fixture".into(),
-            user: name.into(),
-            username: None,
-            token: "test".into(),
-        })
+        crate::jellyfin::restore(serde_json::from_value(serde_json::json!({
+            "server": format!("http://{name}.example:8096"), "device":"fixture","user":name,"token":"test"
+        })).unwrap())
         .unwrap()
     }
 
@@ -1157,8 +1108,8 @@ mod tests {
 
     #[test]
     fn switching_providers_preserves_local_settings_and_uses_only_the_selected_feed() {
+        use crate::jellyfin::recommendations::MediaKind;
         use crate::preferences::RecommendationMode;
-        use rustyfin_recommendations::MediaKind;
         let ranked = HomeFeed::Ranked(MediaKind::Movie);
         let native = HomeFeed::Discovery(ShelfKind::BecauseYouWatched);
         let enabled = super::Library::home_feed_enabled;
@@ -1269,8 +1220,8 @@ mod tests {
 
     #[test]
     fn ranked_results_keep_their_account_and_ignore_replaced_requests() {
+        use crate::jellyfin::recommendations::MediaKind::Movie;
         use crate::jellyfin::{Shelf, federation::HomePayload};
-        use rustyfin_recommendations::MediaKind::Movie;
         let mut home = Home::default();
         home.sync(&[server("first"), server("second")]);
         let a = home.sources[0].origin.clone();

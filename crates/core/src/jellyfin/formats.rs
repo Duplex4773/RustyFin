@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 impl Stream {
-    pub(super) fn is_dolby_vision(&self) -> bool {
+    pub fn is_dolby_vision(&self) -> bool {
         let range = self
             .video_range_type
             .as_deref()
@@ -45,7 +45,7 @@ impl Stream {
         }
     }
 
-    pub(crate) fn range(&self) -> Option<String> {
+    pub fn range(&self) -> Option<String> {
         if self.is_dolby_vision() {
             return Some("DV".into());
         }
@@ -61,7 +61,7 @@ impl Stream {
         })
     }
 
-    pub(crate) fn codec_name(&self) -> Option<String> {
+    pub fn codec_name(&self) -> Option<String> {
         let codec = self.codec.as_ref()?.trim().to_ascii_uppercase();
         match codec.as_str() {
             "" | "UNKNOWN" => None,
@@ -145,7 +145,7 @@ impl Formats {
     }
 }
 
-pub(crate) fn bitrate_label(n: u64) -> String {
+pub fn bitrate_label(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1} Mb/s", n as f64 / 1_000_000.)
     } else {

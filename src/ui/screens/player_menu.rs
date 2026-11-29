@@ -534,7 +534,7 @@ impl Library {
                         )
                         .into_any_element(),
                     );
-                } else if let Some(reason) = t.subtitle_limitation(!p.mpv()) {
+                } else if let Some(reason) = crate::jellyfin::subtitle_limitation(t, !p.mpv()) {
                     rows.push(
                         line()
                             .flex_col()

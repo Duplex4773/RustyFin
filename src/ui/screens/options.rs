@@ -114,7 +114,7 @@ impl Library {
         {
             streams = streams.child(label(path.clone(), 13., MUTED));
         }
-        let native = self.prefs.windows_dolby && source.known_native_dolby();
+        let native = self.prefs.windows_dolby && crate::jellyfin::native_dolby(source);
         for (i, track) in source.media_streams.iter().flatten().enumerate() {
             let text = track.label();
             streams = streams.child(label(format!("{}   {}", track.kind, text), 13., MUTED));
@@ -139,7 +139,7 @@ impl Library {
                 } else {
                     text
                 };
-                if let Some(reason) = track.subtitle_limitation(false) {
+                if let Some(reason) = crate::jellyfin::subtitle_limitation(track, false) {
                     subtitles =
                         subtitles.child(label(format!("{text} · {reason}"), 13., MUTED).px_2());
                     continue;
@@ -256,9 +256,10 @@ impl Library {
                 .accounts
                 .iter()
                 .find(|a| Some(a.key()) == copy.origin)
-                .or_else(|| self.server.as_ref().and_then(Server::identity));
+                .map(|a| a.server.as_str())
+                .or_else(|| self.server.as_ref()?.identity().map(|a| a.server.as_str()));
             let host = account
-                .and_then(|a| url::Url::parse(&a.server).ok())
+                .and_then(|address| url::Url::parse(address).ok())
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_default();
             panel = panel.child(

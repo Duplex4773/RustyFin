@@ -2402,6 +2402,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4549,6 +4550,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-tls",
  "hyper-util",
  "js-sys",
@@ -4556,6 +4558,8 @@ dependencies = [
  "native-tls",
  "percent-encoding",
  "pin-project-lite",
+ "quinn",
+ "rustls",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -4563,6 +4567,7 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tokio-native-tls",
+ "tokio-rustls",
  "tower",
  "tower-http",
  "tower-service",
@@ -4570,6 +4575,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4867,7 +4873,6 @@ dependencies = [
  "accesskit_windows 0.34.0",
  "anyhow",
  "async-channel",
- "base64 0.22.1",
  "chrono",
  "discord-rich-presence",
  "dolby_vision",
@@ -4878,8 +4883,27 @@ dependencies = [
  "image",
  "libloading",
  "memchr",
- "rand 0.9.5",
  "raw-window-handle",
+ "reqwest",
+ "rustyfin-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid 1.29.3",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
+]
+
+[[package]]
+name = "rustyfin-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "image",
+ "rand 0.9.5",
  "reqwest",
  "rustyfin-recommendations",
  "serde",
@@ -4888,8 +4912,6 @@ dependencies = [
  "tempfile",
  "url",
  "uuid 1.29.3",
- "windows 0.61.3",
- "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -6335,6 +6357,15 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]

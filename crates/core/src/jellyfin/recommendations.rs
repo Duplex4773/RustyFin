@@ -1,7 +1,8 @@
 use super::{Item, Page, Server, Shelf, ShelfKind, federation::copies, read};
 use crate::preferences::{HomePreferences, RecommendationMode};
 use anyhow::{Context, Result, ensure};
-use rustyfin_recommendations::{Features, Interaction, MediaKind, Signal, Title};
+pub use rustyfin_recommendations::MediaKind;
+use rustyfin_recommendations::{Features, Interaction, Signal, Title};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,7 +12,7 @@ pub(super) const LIMIT: usize = 24;
 const TICKS: u64 = 10_000_000;
 const FIELDS: &str = "DateCreated,Genres,Tags,People,ProductionLocations,ProviderIds";
 
-pub(crate) fn per_kind(kind: MediaKind) -> ShelfKind {
+pub fn per_kind(kind: MediaKind) -> ShelfKind {
     match kind {
         MediaKind::Movie => ShelfKind::MoviePicks,
         MediaKind::Series => ShelfKind::SeriesPicks,

@@ -154,7 +154,8 @@ impl Library {
                         server.match_tmdb(title.name(), title.id, title.media_type == "movie")
                     {
                         for item in &mut rows {
-                            item.origin = server.identity().map(crate::jellyfin::Account::key);
+                            item.origin =
+                                server.identity().map(crate::jellyfin::AccountProfile::key);
                         }
                         ids.extend(rows);
                     }

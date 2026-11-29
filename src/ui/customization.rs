@@ -16,13 +16,10 @@ pub(super) const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("preview", "Preview seek position", "t"),
 ];
 
-impl Preferences {
-    pub(super) fn binding(&self, id: &str, default: &str) -> String {
-        self.shortcuts
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| default.to_owned())
-    }
+trait ValidateShortcuts {
+    fn validate(&self) -> Result<()>;
+}
+impl ValidateShortcuts for Preferences {
     fn validate(&self) -> Result<()> {
         anyhow::ensure!(
             (16..=72).contains(&self.subtitle_size),
@@ -43,12 +40,6 @@ impl Preferences {
         }
         Ok(())
     }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Backup {
-    version: u8,
-    preferences: Preferences,
 }
 
 impl Library {
@@ -125,28 +116,16 @@ impl Library {
             let result: Result<Option<Preferences>> = async {
                 if let Some(save) = save {
                     if let Some(path) = save.await?? {
-                        preferences::save(
-                            &path,
-                            &Backup {
-                                version: 1,
-                                preferences: settings,
-                            },
-                        )?;
+                        settings.export(&path)?;
                     }
                     return Ok(None);
                 }
                 let Some(path) = open.unwrap().await??.and_then(|v| v.into_iter().next()) else {
                     return Ok(None);
                 };
-                let file = std::fs::File::open(path)?;
-                anyhow::ensure!(
-                    file.metadata()?.len() <= 1024 * 1024,
-                    "The settings file is too large."
-                );
-                let data: Backup = serde_json::from_reader(file)?;
-                anyhow::ensure!(data.version == 1, "Unsupported settings backup version.");
-                data.preferences.validate()?;
-                Ok(Some(data.preferences))
+                let settings = Preferences::import(&path)?;
+                settings.validate()?;
+                Ok(Some(settings))
             }
             .await;
             let _ = view.update_in(cx, |s, _, cx| {
@@ -179,7 +158,7 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::Preferences;
+    use super::{Preferences, ValidateShortcuts};
     #[test]
     fn older_settings_fill_defaults_and_ambiguous_shortcuts_are_rejected() {
         use crate::preferences::ScalingQuality;

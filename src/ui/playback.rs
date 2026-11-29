@@ -224,80 +224,55 @@ pub(super) struct Prepared {
     warning: String,
 }
 
-impl Server {
-    fn prepare(
-        &self,
-        item: Item,
-        position: Option<f64>,
-        prefs: preferences::Preferences,
-        selected: Option<MediaChoice>,
-        sdr: Option<crate::player::SdrOutput>,
-    ) -> Result<Prepared> {
-        let mut choice = match selected {
-            Some(c) => c,
-            None => {
-                let mut saved =
-                    preferences::load(&preferences::item_path(&self.profile_path()?, &item.id))?;
-                item.apply_showcase_choice(&mut saved);
-                saved
-            }
-        };
-        let mut request = self.playback(&item, &choice)?;
-        let mut prefs = prefs;
-        if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
-            && request
-                .subtitle_track
-                .as_ref()
-                .is_some_and(|t| t.bitmap_subtitle() && !t.is_external)
-        {
-            prefs.windows_dolby = false;
-        }
-        crate::player::prepare_route(&mut request, sdr, &prefs);
-        request.allow_passthrough = prefs.passthrough;
-        request.subtitle_size = prefs.subtitle_size;
-        if let Some(seconds) = position {
-            request.resume = seconds;
-        }
-        let item = if item.media_sources.is_some()
-            && item.chapters.is_some()
-            && (request.audio_only || !request.seekable || item.trickplay.is_some())
-        {
-            item
-        } else {
-            self.item(&item.id).unwrap_or(item)
-        };
-        let mut warning = String::new();
-        let native = request.route.native_profile().is_some();
-        if let Some(reason) = request
+fn prepare(
+    server: &Server,
+    item: Item,
+    position: Option<f64>,
+    prefs: preferences::Preferences,
+    selected: Option<MediaChoice>,
+    sdr: Option<crate::player::SdrOutput>,
+) -> Result<Prepared> {
+    let crate::jellyfin::PreparedMedia {
+        mut choice,
+        item,
+        request,
+        segments,
+        lyrics,
+    } = server.prepare_original(item, position, selected)?;
+    let mut request = PlayRequest::try_from(request)?;
+    let mut prefs = prefs;
+    if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
+        && request
             .subtitle_track
             .as_ref()
-            .and_then(|t| t.subtitle_limitation(native))
-        {
-            warning = reason.to_owned();
-            choice.subtitle = Some(-1);
-            request.subtitle_index = None;
-            request.external_subtitle = None;
-            request.subtitle_track = None;
-        }
-        let segments = if item.kind == "Audio" {
-            vec![]
-        } else {
-            self.segments(&item.id).unwrap_or_default()
-        };
-        let lyrics = if item.kind == "Audio" {
-            self.lyrics(&item.id).unwrap_or_default()
-        } else {
-            vec![]
-        };
-        Ok(Prepared {
-            choice,
-            lyrics,
-            item,
-            request,
-            segments,
-            warning,
-        })
+            .is_some_and(|t| t.bitmap_subtitle() && !t.is_external)
+    {
+        prefs.windows_dolby = false;
     }
+    crate::player::prepare_route(&mut request, sdr, &prefs);
+    request.allow_passthrough = prefs.passthrough;
+    request.subtitle_size = prefs.subtitle_size;
+    let mut warning = String::new();
+    let native = request.route.native_profile().is_some();
+    if let Some(reason) = request
+        .subtitle_track
+        .as_ref()
+        .and_then(|t| crate::jellyfin::subtitle_limitation(t, native))
+    {
+        warning = reason.to_owned();
+        choice.subtitle = Some(-1);
+        request.subtitle_index = None;
+        request.external_subtitle = None;
+        request.subtitle_track = None;
+    }
+    Ok(Prepared {
+        choice,
+        lyrics,
+        item,
+        request,
+        segments,
+        warning,
+    })
 }
 
 impl Library {
@@ -437,8 +412,10 @@ impl Library {
         self.restore_seerr();
         self.restore_services();
         self.restore_anime();
-        self.accounts = credentials::profiles().unwrap_or_default();
-        if let Ok(Some(a)) = credentials::load()
+        self.accounts = credentials::WindowsCredentials
+            .profiles()
+            .unwrap_or_default();
+        if let Ok(Some(a)) = credentials::WindowsCredentials.load()
             && !self.accounts.iter().any(|saved| saved.key() == a.key())
         {
             self.accounts.push(a);
@@ -501,7 +478,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || server.prepare(item, position, prefs, choice, sdr),
+            move || prepare(&server, item, position, prefs, choice, sdr),
             Self::play_prepared,
         );
     }
@@ -562,7 +539,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || Ok(server.prepare(item, None, prefs, None, sdr)),
+            move || Ok(prepare(&server, item, None, prefs, None, sdr)),
             move |s, prepared, w, cx| {
                 if s.generation != generation {
                     return Ok(());
@@ -688,7 +665,7 @@ impl Library {
             .opening_request
             .source
             .subtitle_track(index)
-            .filter(|stream| stream.subtitle_limitation(true).is_none())
+            .filter(|stream| crate::jellyfin::subtitle_limitation(stream, true).is_none())
         {
             self.load_native_subtitles(
                 server,
@@ -806,6 +783,7 @@ impl Library {
         let Some(index) = self.controls.native_subtitle_index else {
             return;
         };
+        let request = &mut request.original;
         let track = request.source.subtitle_track(index);
         request.subtitle_index = track.and_then(|s| s.index);
         request.subtitle_track = track.cloned();
@@ -871,7 +849,8 @@ impl Library {
             w,
             cx,
             move || {
-                let mut prepared = server.prepare(
+                let mut prepared = prepare(
+                    &server,
                     retry.item,
                     Some(retry.position),
                     prefs,
@@ -904,7 +883,11 @@ impl Library {
             let mut edition = download.clone();
             edition.subtitle = choice.subtitle.or(edition.subtitle).filter(|v| *v >= 0);
             edition.audio = choice.audio.or(edition.audio);
-            let Ok((_, mut request, vtt)) = edition.local(profile) else {
+            let Ok((_, mut request, vtt)) =
+                edition.local(profile).and_then(|(item, original, vtt)| {
+                    Ok((item, PlayRequest::try_from(original)?, vtt))
+                })
+            else {
                 self.controls.warning = "Could not reopen the downloaded file.".into();
                 cx.notify();
                 return;
@@ -976,7 +959,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || server.prepare(item, None, prefs, Some(key), sdr),
+            move || prepare(&server, item, None, prefs, Some(key), sdr),
             move |s, mut prepared, w, cx| {
                 let Some(p) = &s.player else { return Ok(()) };
                 if s.generation != generation {
@@ -1027,53 +1010,13 @@ impl Library {
             w,
             cx,
             move || {
-                let mut items =
-                    if let (Some(servers), Some(q)) = (shortlist_servers, library.as_ref()) {
-                        let (page, failures) = Server::combined_shortlist(q, &servers)?;
-                        anyhow::ensure!(failures.is_empty(), "{}", failures.join("; "));
-                        let mut playable = Vec::new();
-                        for item in page.items {
-                            if item.playable() {
-                                playable.push(item);
-                            } else if let Some(owner) = servers
-                                .iter()
-                                .find(|s| s.identity().map(|a| a.key()) == item.origin)
-                            {
-                                playable.extend(owner.queue(None, Some(&item), false)?);
-                            }
-                        }
-                        if shuffle {
-                            use rand::seq::SliceRandom;
-                            playable.shuffle(&mut rand::rng());
-                        }
-                        playable
-                    } else if mix {
-                        server.instant_mix(
-                            &parent
-                                .as_ref()
-                                .context("Choose music for an Instant Mix.")?
-                                .id,
-                        )?
-                    } else if parent.as_ref().is_some_and(|p| p.kind == "MusicAlbum") && !shuffle {
-                        let mut q = Vec::new();
-                        let item = parent.as_ref().unwrap();
-                        loop {
-                            let page = server.children(item, None, q.len())?;
-                            let n = page.items.len();
-                            q.extend(page.items);
-                            if n == 0 || q.len() >= page.total_record_count {
-                                break;
-                            }
-                        }
-                        q
-                    } else {
-                        server.queue(library.as_ref(), parent.as_ref(), shuffle)?
-                    };
-                let mut items = VecDeque::from(std::mem::take(&mut items));
-                let first = items
-                    .pop_front()
-                    .context("There are no playable items in this selection.")?;
-                Ok((first, items))
+                server.prepare_queue(
+                    library.as_ref(),
+                    parent.as_ref(),
+                    shuffle,
+                    mix,
+                    shortlist_servers.as_deref(),
+                )
             },
             |s, (first, items), w, cx| {
                 s.stop();
@@ -1088,10 +1031,10 @@ impl Library {
         if self.downloads.playing.is_some() {
             return self.downloads.queue.front().map(|d| &d.item);
         }
-        match &self.controls.queue {
-            Some(queue) => queue.front(),
-            None => self.controls.next_episode.as_ref(),
-        }
+        crate::jellyfin::next_title(
+            self.controls.queue.as_ref(),
+            self.controls.next_episode.as_ref(),
+        )
     }
 
     pub(super) fn episode_target(&self, direction: EpisodeDirection) -> Option<&Item> {

@@ -43,8 +43,11 @@ unsafe fn decode<T: DeserializeOwned>(raw: *const CREDENTIALW) -> Result<Option<
     })?))
 }
 pub fn write_secret<T: Serialize>(name: &str, value: &T) -> Result<()> {
+    write_blob(name, serde_json::to_vec(value)?)
+}
+
+fn write_blob(name: &str, mut data: Vec<u8>) -> Result<()> {
     let mut name = wide(name);
-    let mut data = serde_json::to_vec(value)?;
     let record = CREDENTIALW {
         Type: CRED_TYPE_GENERIC,
         TargetName: PWSTR(name.as_mut_ptr()),
@@ -67,37 +70,40 @@ pub fn remove_secret(name: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn profiles() -> Result<Vec<Account>> {
-    let mut n = 0;
-    let mut list = std::ptr::null_mut();
-    unsafe {
-        if let Err(e) = CredEnumerateW(w!("RustFin/Profile/*"), None, &mut n, &mut list) {
-            if e.code() == ERROR_NOT_FOUND.to_hresult() {
-                return Ok(vec![]);
+pub struct WindowsCredentials;
+impl crate::jellyfin::CredentialStore for WindowsCredentials {
+    fn profiles(&self) -> Result<Vec<Account>> {
+        let mut n = 0;
+        let mut list = std::ptr::null_mut();
+        unsafe {
+            if let Err(e) = CredEnumerateW(w!("RustFin/Profile/*"), None, &mut n, &mut list) {
+                if e.code() == ERROR_NOT_FOUND.to_hresult() {
+                    return Ok(vec![]);
+                }
+                return Err(e.into());
             }
-            return Err(e.into());
+            let records = std::slice::from_raw_parts(list, n as usize)
+                .iter()
+                .map(|&p| decode(p))
+                .collect::<Result<Vec<_>>>();
+            CredFree(list.cast());
+            Ok(records?.into_iter().flatten().collect())
         }
-        let records = std::slice::from_raw_parts(list, n as usize)
-            .iter()
-            .map(|&p| decode(p))
-            .collect::<Result<Vec<_>>>();
-        CredFree(list.cast());
-        Ok(records?.into_iter().flatten().collect())
     }
-}
-pub fn load() -> Result<Option<Account>> {
-    read_secret(ACTIVE)
-}
-pub fn save(a: &Account) -> Result<()> {
-    if let Some(previous) = load()? {
-        write_secret(&profile(&previous), &previous)?;
+    fn load(&self) -> Result<Option<Account>> {
+        read_secret(ACTIVE)
     }
-    write_secret(&profile(a), a)?;
-    write_secret(ACTIVE, a)
-}
-pub fn clear() -> Result<()> {
-    if let Some(a) = load()? {
-        remove_secret(&profile(&a))?;
+    fn save(&self, a: &Account) -> Result<()> {
+        if let Some(previous) = self.load()? {
+            write_blob(&profile(&previous), previous.encode_for_vault()?)?;
+        }
+        write_blob(&profile(a), a.encode_for_vault()?)?;
+        write_blob(ACTIVE, a.encode_for_vault()?)
     }
-    remove_secret(ACTIVE)
+    fn clear(&self) -> Result<()> {
+        if let Some(a) = self.load()? {
+            remove_secret(&profile(&a))?;
+        }
+        remove_secret(ACTIVE)
+    }
 }

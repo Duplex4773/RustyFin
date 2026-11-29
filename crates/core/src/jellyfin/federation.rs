@@ -8,8 +8,36 @@ impl Account {
 }
 
 impl Server {
+    /// Restore a saved account with the current host policy and its original device ID.
+    pub fn restore_account(&self, account: Account) -> Result<Self> {
+        let config = ClientConfig {
+            installation_id: account.device.clone(),
+            ..self.config.clone()
+        };
+        Server::restore(account, config)
+    }
+
+    pub fn source_server(
+        &self,
+        connected: &[Server],
+        accounts: &[Account],
+        origin: Option<&str>,
+    ) -> Option<Self> {
+        let Some(key) = origin else {
+            return Some(self.clone());
+        };
+        std::iter::once(self)
+            .chain(connected)
+            .find(|s| s.identity().is_some_and(|a| a.key() == key))
+            .cloned()
+            .or_else(|| {
+                self.restore_account(accounts.iter().find(|a| a.key() == key)?.clone())
+                    .ok()
+            })
+    }
+
     pub fn identify_items(&self, items: &mut [Item]) {
-        let origin = self.identity().map(Account::key);
+        let origin = self.identity().map(AccountProfile::key);
         for item in items {
             item.origin.clone_from(&origin);
         }
@@ -361,7 +389,7 @@ fn combined_page_limit(
         };
         total += page.total_record_count;
         if items.len() < limit {
-            let key = server.identity().map(Account::key);
+            let key = server.identity().map(AccountProfile::key);
             items.extend(
                 page.items
                     .into_iter()
@@ -394,7 +422,7 @@ pub fn connections(primary: &Server, accounts: &[Account]) -> Vec<Server> {
     accounts
         .iter()
         .filter(|a| active.insert(a.server.clone()))
-        .filter_map(|a| Server::restore(a.clone()).ok())
+        .filter_map(|a| primary.restore_account(a.clone()).ok())
         .collect()
 }
 

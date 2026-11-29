@@ -318,7 +318,8 @@ impl Library {
         };
         let result = d.local(profile);
         let lyrics = preferences::load(&d.dir(profile).join("lyrics.json")).unwrap_or_default();
-        let result = result.and_then(|(item, mut request, vtt)| {
+        let result = result.and_then(|(item, original, vtt)| {
+            let mut request = PlayRequest::try_from(original)?;
             let mut prefs = self.prefs.clone();
             if request
                 .subtitle_track

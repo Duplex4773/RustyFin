@@ -248,14 +248,14 @@ impl Server {
 }
 
 impl Item {
-    pub(crate) fn disc_edition(&self) -> Option<&Source> {
+    pub fn disc_edition(&self) -> Option<&Source> {
         self.media_sources
             .iter()
             .flatten()
             .filter(|source| source.uhd_disc())
             .max_by_key(|source| (source.bitrate, source.size))
     }
-    pub(crate) fn apply_showcase_choice(&self, choice: &mut MediaChoice) {
+    pub fn apply_showcase_choice(&self, choice: &mut MediaChoice) {
         if self.showcase_source.is_some() && choice.source != self.showcase_source {
             *choice = MediaChoice {
                 source: self.showcase_source.clone(),
@@ -263,7 +263,7 @@ impl Item {
             };
         }
     }
-    pub(crate) fn live_minutes_left(&self, now: DateTime<Utc>) -> Option<i64> {
+    pub fn live_minutes_left(&self, now: DateTime<Utc>) -> Option<i64> {
         let program = self.current_program.as_deref()?;
         let start = DateTime::parse_from_rfc3339(program.start_date.as_deref()?).ok()?;
         let end = DateTime::parse_from_rfc3339(program.end_date.as_deref()?).ok()?;

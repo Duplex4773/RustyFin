@@ -80,19 +80,6 @@ impl Stream {
                 }))
     }
 
-    pub fn subtitle_limitation(&self, native_dolby: bool) -> Option<&'static str> {
-        if !self.bitmap_subtitle() {
-            return None;
-        }
-        if native_dolby {
-            Some("Bitmap subtitles require a text alternative in Dolby Vision")
-        } else if self.is_external {
-            Some("External bitmap subtitles are unavailable")
-        } else {
-            None
-        }
-    }
-
     pub fn label(&self) -> String {
         if let Some(name) = &self.display_title {
             return name.clone();
@@ -114,7 +101,7 @@ impl Stream {
     }
 }
 impl Source {
-    pub(super) fn has_hdr_video(&self) -> bool {
+    pub fn has_hdr_video(&self) -> bool {
         self.media_streams.iter().flatten().any(|stream| {
             stream.kind == "Video"
                 && !stream.is_attached_pic
@@ -128,12 +115,6 @@ impl Source {
         })
     }
 
-    pub fn known_native_dolby(&self) -> bool {
-        self.media_streams
-            .as_deref()
-            .and_then(|s| super::route(s).ok())
-            .is_some_and(|r| r.native_profile().is_some())
-    }
     pub fn frame_rate(&self) -> Option<f64> {
         self.media_streams
             .as_ref()?
@@ -242,7 +223,10 @@ pub struct Lyric {
 impl Server {
     pub fn profile_path(&self) -> Result<PathBuf> {
         let a = self.account.as_ref().context("Sign in first.")?;
-        crate::preferences::account_path(self.base.as_str(), &a.user)
+        Ok(self
+            .config
+            .storage
+            .account_path(self.base.as_str(), &a.user))
     }
     pub fn item(&self, id: &str) -> Result<Item> {
         let mut item = read(
@@ -288,7 +272,7 @@ impl Server {
     ) -> [&'a str; 7] {
         ["Videos", item, source, "Subtitles", index, "0", file]
     }
-    pub(crate) fn subtitle_url(&self, item: &str, source: &str, stream: &Stream) -> Result<Url> {
+    pub fn subtitle_url(&self, item: &str, source: &str, stream: &Stream) -> Result<Url> {
         let mut url = self.base.clone();
         let format = match stream.codec.as_deref() {
             Some("ass" | "ssa") => "ass",
@@ -315,12 +299,7 @@ impl Server {
         self.read_captions(item, source, index, "Stream.vtt")
     }
 
-    pub(crate) fn playback_captions(
-        &self,
-        item: &str,
-        source: &str,
-        track: &Stream,
-    ) -> Result<String> {
+    pub fn playback_captions(&self, item: &str, source: &str, track: &Stream) -> Result<String> {
         let index = track.index.context("Subtitle stream index is missing.")?;
         if matches!(track.codec.as_deref(), Some("subrip" | "srt")) {
             // Jellyfin can serve SubRip in its original format without converting it.
@@ -441,27 +420,5 @@ impl ExtraKind {
             Self::Trailers => "LocalTrailers",
             Self::SpecialFeatures => "SpecialFeatures",
         }
-    }
-}
-
-#[cfg(test)]
-mod subtitle_tests {
-    use super::*;
-
-    #[test]
-    fn codec_only_bitmap_metadata_is_handled_on_the_actual_playback_route() {
-        let mut stream = Stream {
-            kind: "Subtitle".into(),
-            codec: Some("HDMV_PGS_SUBTITLE".into()),
-            ..Default::default()
-        };
-        assert!(stream.subtitle_limitation(true).is_some());
-        assert!(stream.subtitle_limitation(false).is_none()); // Includes Profile 7 FEL on mpv.
-        stream.codec = Some("subrip".into());
-        assert!(stream.subtitle_limitation(true).is_none());
-        stream.is_text_subtitle_stream = Some(false);
-        assert!(stream.subtitle_limitation(true).is_some());
-        stream.is_external = true;
-        assert!(stream.subtitle_limitation(false).is_some());
     }
 }
