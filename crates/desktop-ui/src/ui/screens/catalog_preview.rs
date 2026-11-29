@@ -105,7 +105,7 @@ impl Library {
     pub(in crate::ui) fn catalog_preview_visible(&self) -> bool {
         self.state.screen.catalog_preview()
             && !self.filters_open
-            && self.state.wall.total.unwrap_or(0) > 0
+            && self.state.wall.pages.total.unwrap_or(0) > 0
     }
 
     pub(super) fn catalog_preview_panel(&self, w: &Window, cx: &mut Context<Self>) -> Option<Div> {

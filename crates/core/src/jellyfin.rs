@@ -8,12 +8,14 @@ use url::Url;
 
 pub mod carousel;
 mod catalog;
+pub mod catalog_pages;
 mod discover_shelves;
 pub mod discovery;
 pub mod edit;
 pub mod episodes;
 pub mod featured;
 pub mod federation;
+pub mod feedback;
 pub mod file_info;
 pub mod formats;
 pub mod identity;
@@ -605,7 +607,8 @@ impl Server {
     }
 
     pub fn playback(&self, item: &Item, choice: &MediaChoice) -> Result<OriginalPlayback> {
-        self.playback_with_selection(item, choice, false).map(|(request, _)| request)
+        self.playback_with_selection(item, choice, false)
+            .map(|(request, _)| request)
     }
 
     fn playback_with_selection(
@@ -691,8 +694,13 @@ impl Server {
             .unwrap_or(-1);
         let mut subtitle = source.subtitle_track(sub_index);
         let warning = if choice.subtitle.is_some_and(|i| i >= 0) && subtitle.is_none() {
-            ensure!(recover_saved_subtitle, "The selected subtitle track is unavailable.");
-            subtitle = source.default_subtitle_stream_index.and_then(|i| source.subtitle_track(i));
+            ensure!(
+                recover_saved_subtitle,
+                "The selected subtitle track is unavailable."
+            );
+            subtitle = source
+                .default_subtitle_stream_index
+                .and_then(|i| source.subtitle_track(i));
             Some(PlaybackWarning::SavedSubtitleUnavailable)
         } else {
             None

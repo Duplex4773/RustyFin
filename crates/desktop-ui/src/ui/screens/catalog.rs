@@ -54,7 +54,8 @@ impl UniformListDecoration for VisibleRows {
         let _ = self.view.update(cx, |s, cx| {
             let wall = &mut s.state.wall;
             let columns = self.layout.columns;
-            let visible = rows.start * columns..(rows.end * columns).min(wall.total.unwrap_or(0));
+            let visible =
+                rows.start * columns..(rows.end * columns).min(wall.pages.total.unwrap_or(0));
             if wall.visible != visible
                 || wall.card_width != self.layout.card_width
                 || wall.columns != columns
@@ -95,9 +96,9 @@ impl Library {
                     ),
             );
         }
-        let total = wall.total.unwrap_or(0);
+        let total = wall.pages.total.unwrap_or(0);
         if total == 0 {
-            let message = if wall.total.is_some() {
+            let message = if wall.pages.total.is_some() {
                 "No titles match this view."
             } else {
                 "Loading…"
@@ -306,7 +307,7 @@ impl Library {
             .bg(rgb(SURFACE))
             .rounded_lg()
             .children(letters.into_iter().map(|letter| {
-                let available = wall.letters.contains_key(&letter);
+                let available = wall.pages.letters.contains_key(&letter);
                 let focused = wall.rail_focus == Some(letter);
                 div()
                     .id(("catalog-initial", letter as usize))

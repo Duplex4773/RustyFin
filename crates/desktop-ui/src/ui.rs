@@ -1,5 +1,8 @@
-use crate::jellyfin::episodes::{SeriesEpisodePage, SeriesResume, episode_season, first_playable_episode, first_season};
 use crate::jellyfin::CredentialStore as _;
+use crate::jellyfin::episodes::{
+    SeriesEpisodePage, SeriesResume, episode_season, first_playable_episode, first_season,
+};
+use crate::jellyfin::{feedback::TitleFeedback, identity::ItemRef};
 mod accessibility;
 mod anime;
 mod artwork;
@@ -155,13 +158,6 @@ struct ViewState {
     continue_reflow: Option<home::ContinueReflow>,
     wall: catalog_wall::CatalogWall,
     catalog_cover: Option<screens::CatalogCover>,
-}
-
-#[derive(Clone, Copy)]
-enum TitleFeedback {
-    Favourite(bool),
-    Watched(bool),
-    Thumb(Option<bool>),
 }
 
 struct FlagRetry {
@@ -1042,7 +1038,9 @@ impl Library {
         let offset = self.state.offset;
         match self.state.screen.clone() {
             Screen::Discover => self.load_home(window, cx),
-            Screen::Settings(SettingsPage::Display | SettingsPage::Playback) if crate::player::PLAYBACK_CAPS.display_controls => {
+            Screen::Settings(SettingsPage::Display | SettingsPage::Playback)
+                if crate::player::PLAYBACK_CAPS.display_controls =>
+            {
                 self.read_display(window, cx)
             }
             Screen::Settings(_) => cx.notify(),
@@ -1222,7 +1220,14 @@ impl Library {
         let current_page = self.state.page.clone();
         self.state.series_target_error = false;
         let worker = cx.background_executor().spawn(async move {
-            server.series_resume(&item, &seasons, selected_season.as_deref(), current_page.as_ref(), offset, follow)
+            server.series_resume(
+                &item,
+                &seasons,
+                selected_season.as_deref(),
+                current_page.as_ref(),
+                offset,
+                follow,
+            )
         });
         self.series_target_job = Some(cx.spawn_in(w, async move |view, cx| {
             let result = worker.await;
@@ -1242,7 +1247,12 @@ impl Library {
                             && s.state.scroll.offset().y == px(0.)
                             && s.focus.is_focused(w)
                         {
-                            if let Some(SeriesEpisodePage { season_id, page, offset }) = location {
+                            if let Some(SeriesEpisodePage {
+                                season_id,
+                                page,
+                                offset,
+                            }) = location
+                            {
                                 *season = season_id;
                                 s.state.page = Some(page);
                                 s.state.offset = offset;
@@ -1896,16 +1906,7 @@ impl Library {
         let Screen::Detail(item, _) = &self.state.screen else {
             return;
         };
-        let old = item
-            .user_data
-            .as_ref()
-            .and_then(|d| if favorite { d.is_favorite } else { d.played })
-            .unwrap_or(false);
-        let change = if favorite {
-            TitleFeedback::Favourite(!old)
-        } else {
-            TitleFeedback::Watched(!old)
-        };
+        let change = TitleFeedback::toggle_flag(item, favorite);
         self.update_title_feedback(*item.clone(), change, window, cx);
     }
 
@@ -1913,12 +1914,9 @@ impl Library {
         let Screen::Detail(item, _) = &self.state.screen else {
             return;
         };
-        if !matches!(item.kind.as_str(), "Movie" | "Series") {
-            return;
+        if let Some(change) = TitleFeedback::toggle_thumb(item, up) {
+            self.update_title_feedback(*item.clone(), change, window, cx);
         }
-        let current = item.user_data.as_ref().and_then(|d| d.thumb());
-        let requested = (current != Some(up)).then_some(up);
-        self.update_title_feedback(*item.clone(), TitleFeedback::Thumb(requested), window, cx);
     }
 
     fn update_title_feedback(
@@ -1944,13 +1942,17 @@ impl Library {
         {
             self.message.clear();
         }
-        let target = id.clone();
+        let target_id = id.clone();
+        let account = origin.clone();
         let worker = cx.background_executor().spawn(async move {
-            match change {
-                TitleFeedback::Favourite(value) => server.set_user_flag(&target, true, value),
-                TitleFeedback::Watched(value) => server.set_user_flag(&target, false, value),
-                TitleFeedback::Thumb(value) => server.set_personal_rating(&target, value),
-            }
+            let account = account.as_deref().context("Jellyfin is signed out.")?;
+            server.apply_title_feedback(
+                ItemRef {
+                    account,
+                    id: &target_id,
+                },
+                change,
+            )
         });
         self.flag_job = Some(cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
@@ -1960,13 +1962,7 @@ impl Library {
                     Ok(data) => {
                         let active = s.server.as_ref().and_then(Server::identity).map(|a| a.key());
                         s.update_items(&id, origin.as_deref(), |entry| {
-                            if matches!(change, TitleFeedback::Thumb(_)) {
-                                let current = entry.user_data.get_or_insert_with(Default::default);
-                                current.likes = data.likes;
-                                current.rating = data.rating;
-                            } else {
-                                entry.user_data = Some(data.clone());
-                            }
+                            change.merge(entry, &data);
                         });
                         if matches!(change, TitleFeedback::Watched(_)) && let Some(series_id) = &item.series_id {
                             for view in s.history.iter_mut().chain(std::iter::once(&mut s.state)) {

@@ -150,41 +150,7 @@ impl Library {
             cx,
             move || {
                 let entry = client.media(id)?;
-                let mut matches = vec![];
-                for server in servers {
-                    let mut names = vec![entry.title.user_preferred.as_str()];
-                    names.extend(entry.title.english.as_deref());
-                    names.extend(entry.title.romaji.as_deref());
-                    names.sort();
-                    names.dedup();
-                    let mut seen = std::collections::HashSet::new();
-                    for name in names {
-                        let Ok(page) =
-                            server.catalog(&CatalogQuery::default(), Some(name), 0, PAGE_SIZE)
-                        else {
-                            continue;
-                        };
-                        for mut item in page.items {
-                            if !matches!(item.kind.as_str(), "Movie" | "Series")
-                                || !seen.insert(item.id.clone())
-                            {
-                                continue;
-                            }
-                            if item.provider_ids.iter().flatten().any(|(k, v)| {
-                                let n = v.parse::<u64>().ok();
-                                (k.eq_ignore_ascii_case("anilist") && n == Some(entry.id))
-                                    || ((k.eq_ignore_ascii_case("mal")
-                                        || k.eq_ignore_ascii_case("myanimelist"))
-                                        && n.is_some()
-                                        && n == entry.id_mal)
-                            }) {
-                                item.origin =
-                                    server.identity().map(crate::jellyfin::AccountProfile::key);
-                                matches.push(item);
-                            }
-                        }
-                    }
-                }
+                let matches = entry.library_matches(&servers);
                 Ok((entry, matches))
             },
             |s, (entry, matches), _, _| {

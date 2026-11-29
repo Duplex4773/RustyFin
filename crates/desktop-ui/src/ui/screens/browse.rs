@@ -201,7 +201,7 @@ impl Library {
                     .min_w_0()
                     .truncate(),
             )
-            .when_some(self.state.wall.total, |d, count| {
+            .when_some(self.state.wall.pages.total, |d, count| {
                 d.child(
                     label(
                         format!("{count} {}", if count == 1 { "title" } else { "titles" }),
