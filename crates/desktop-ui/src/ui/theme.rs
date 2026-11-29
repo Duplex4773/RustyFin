@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 // Opaque colours are RGB. Edges and the artwork control fill use RGBA.
 pub(crate) const UI_FONT: &str = "Selawik";
 pub(super) const ICON_FONT: &str = "RustyFin Desktop Icons";
+const ICON_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/RustyFinDesktopIcons.ttf");
 
 pub(crate) fn register_fonts(cx: &App) -> anyhow::Result<()> {
     use std::borrow::Cow;
@@ -13,9 +14,7 @@ pub(crate) fn register_fonts(cx: &App) -> anyhow::Result<()> {
         Cow::Borrowed(include_bytes!("../../assets/fonts/selawk.ttf")),
         Cow::Borrowed(include_bytes!("../../assets/fonts/selawksb.ttf")),
         Cow::Borrowed(include_bytes!("../../assets/fonts/selawkb.ttf")),
-        Cow::Borrowed(include_bytes!(
-            "../../assets/fonts/RustyFinDesktopIcons.ttf"
-        )),
+        Cow::Borrowed(ICON_FONT_BYTES),
     ])
 }
 
@@ -212,4 +211,65 @@ pub(crate) fn apply(cx: &mut App) {
     theme.list_active = rgb(SELECTED).into();
     theme.list_active_border = rgb(FOCUS).into();
     theme.selection = rgba(0x94a3b852).into();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{ICON_FONT, ICON_FONT_BYTES};
+    use gpui::{FontFallbacks, FontRun, font, px};
+    use std::borrow::Cow;
+
+    #[test]
+    fn desktop_icon_face_wins_over_a_font_with_the_same_private_use_code_points() {
+        const COLLISION: &str = "RustyFin Test Collision";
+        let text = gpui_platform::current_platform(true).text_system();
+        text.add_fonts(vec![
+            Cow::Borrowed(include_bytes!("../../tests/fixtures/colliding-icons.ttf")),
+            Cow::Borrowed(ICON_FONT_BYTES),
+        ])
+        .unwrap();
+        let fallback = text.font_id(&font(COLLISION)).unwrap();
+        let icons: String = include_str!("../../assets/fonts/glyphs.txt")
+            .lines()
+            .map(|line| {
+                let code =
+                    u32::from_str_radix(line.split_whitespace().next().unwrap(), 16).unwrap();
+                char::from_u32(code).unwrap()
+            })
+            .collect();
+        assert!(
+            icons
+                .chars()
+                .all(|c| text.glyph_for_char(fallback, c).is_some())
+        );
+
+        let mut descriptor = font(ICON_FONT);
+        descriptor.fallbacks = Some(FontFallbacks::from_fonts(vec![COLLISION.into()]));
+        let primary = text
+            .font_id(&descriptor)
+            .expect("Select the bundled icon face as primary");
+        assert_ne!(primary, fallback);
+        let layout = text.layout_line(
+            &icons,
+            px(18.),
+            &[FontRun {
+                len: icons.len(),
+                font_id: primary,
+                letter_spacing: Default::default(),
+            }],
+        );
+        let shaped: Vec<_> = layout
+            .runs
+            .iter()
+            .flat_map(|run| {
+                assert_eq!(run.font_id, primary);
+                run.glyphs.iter().map(|glyph| glyph.id)
+            })
+            .collect();
+        let expected: Vec<_> = icons
+            .chars()
+            .map(|c| text.glyph_for_char(primary, c).unwrap())
+            .collect();
+        assert_eq!(shaped, expected);
+    }
 }

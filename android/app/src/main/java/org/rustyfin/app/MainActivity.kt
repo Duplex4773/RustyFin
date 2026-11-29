@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -39,8 +40,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -178,6 +181,15 @@ private fun SignInScreen(model: PhoneModel) {
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     val code = model.code
+    val focus = LocalFocusManager.current
+    val canSignIn = address.isNotBlank() && username.isNotBlank() && !model.busy
+    val signIn: () -> Unit = {
+        if (canSignIn) {
+            focus.clearFocus()
+            model.signIn(address, username, password)
+            password = ""
+        }
+    }
     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
         Column(
             Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -191,7 +203,7 @@ private fun SignInScreen(model: PhoneModel) {
             OutlinedTextField(
                 address, { address = it }, label = { Text("Server address") },
                 placeholder = { Text("https://jellyfin.example.com") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 enabled = !model.busy, modifier = Modifier.fillMaxWidth(),
             )
             if (code != null) {
@@ -207,18 +219,17 @@ private fun SignInScreen(model: PhoneModel) {
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             OutlinedTextField(
                 username, { username = it }, label = { Text("Username") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 enabled = !model.busy, modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 password, { password = it }, label = { Text("Password") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { signIn() }),
                 visualTransformation = PasswordVisualTransformation(), enabled = !model.busy,
                 modifier = Modifier.fillMaxWidth(),
             )
-            LightButton("Sign in", enabled = address.isNotBlank() && username.isNotBlank() && !model.busy) {
-                model.signIn(address, username, password)
-                password = ""
-            }
+            LightButton("Sign in", enabled = canSignIn, click = signIn)
             if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
@@ -234,12 +245,14 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(model.tab.label, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.width(12.dp))
-            Text("${model.total} titles", color = Secondary, style = MaterialTheme.typography.labelLarge)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { model.loadLibrary() }, enabled = !model.loadingLibrary) { Text("Refresh") }
+        FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(model.tab.label, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                Text("${model.total} titles", color = Secondary, style = MaterialTheme.typography.labelLarge)
+            }
+            TextButton(onClick = { model.loadLibrary() }, enabled = !model.loadingLibrary) { Text("Refresh", maxLines = 1) }
         }
         LibraryQueryBar(model)
         if (model.loadingLibrary || model.busy) {
@@ -490,10 +503,10 @@ private fun VideoScreen(model: PhoneModel, title: Title) {
                 FrameLayout(context).apply {
                     fun addSurface(subtitle: Boolean) {
                         addView(SurfaceView(context).apply {
+                            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                             if (subtitle) {
                                 setZOrderMediaOverlay(true)
                                 holder.setFormat(PixelFormat.TRANSLUCENT)
-                                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                             }
                             holder.addCallback(object : SurfaceHolder.Callback {
                                 private var token = 0L

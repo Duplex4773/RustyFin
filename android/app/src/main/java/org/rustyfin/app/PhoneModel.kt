@@ -628,7 +628,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     fun pause() = playerCommand { togglePause() }
     fun seek(seconds: Double) = playerCommand { seek(seconds) }
-    fun controls(visible: Boolean) = playerCommand { showControls(visible) }
+    fun subtitlePosition(position: Double) = playerCommand { setSubtitlePosition(position) }
     fun watchCredits() = playerCommand { watchCredits() }
     fun playNext() = playerCommand { playNext() }
     fun playPrevious() = playerCommand { playPrevious() }

@@ -2,7 +2,7 @@
 
 The phone app uses Kotlin and Compose Material 3 with the shared Rust client and libmpv. An additional Jellyfin account can be added from the library menu or **Settings → Profiles** and browsed independently of the active account. Playback and saved downloads follow the owning account.
 
-Android runs one libmpv instance at a time. A replacement Surface opens the same original file at the last position with the selected tracks and pause state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
+Android runs one libmpv instance at a time. The GPU player parks its video output during Surface recreation and rebinds the replacement Surface with the active decoder and subtitle cue. The native MediaCodec prototype reopens the original file at the last position with the selected tracks and pause state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
 
 Downloads can be queued, paused, resumed, and played from the Downloads screen. Android schedules transfers and offline progress reconciliation while the app is in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.
 
@@ -69,6 +69,16 @@ The destinations probe uses the two-account fixture plus local search, collectio
 ```powershell
 python -B android/verification/destinations.py --adb adb --serial emulator-5554 --images android/app/build/verification/destinations
 ```
+
+## Compare the Stitch screens
+
+Install the local debug APK on a fixture emulator and start the pinned two-account fixture. The layout probe captures Discover, Movies, Settings and the three landscape player states at compact and medium sizes. It also runs the compact layout at 200% font scale with an emulated corner cutout. The probe checks labeled controls, representative 48 dp targets, Back, visible captions and the fitted video's side bars. It temporarily changes the emulator's dimensions and accessibility display settings and restores them on exit. [Android accessibility testing guidance](https://developer.android.com/codelabs/basic-android-kotlin-compose-test-accessibility)
+
+```powershell
+python -B android/verification/phone_layout.py --adb adb --serial emulator-5554 --images android/app/build/verification/layout --references '<main-checkout>/stitch_rustyfin_android_ui_design'
+```
+
+Use `--profile compact`, `--profile medium` or `--profile large-text` to repeat one layout. With the references supplied, a full run saves a side-by-side comparison with the two standard-text layouts. Use the real TalkBack service for focus and activation checks. The layout probe inspects Android's accessibility nodes for labels and touch bounds.
 
 ## Native HDR10+ prototype
 

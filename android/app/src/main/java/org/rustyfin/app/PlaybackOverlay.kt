@@ -18,7 +18,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +64,7 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
     var showUnlock by rememberSaveable { mutableStateOf(false) }
     var pane by rememberSaveable { mutableStateOf<PlayerPane?>(null) }
     var fromSettings by rememberSaveable { mutableStateOf(false) }
+    var transportHeight by remember { mutableIntStateOf(0) }
 
     fun closePane() {
         pane = if (fromSettings) PlayerPane.SETTINGS else null
@@ -78,7 +88,6 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
     }
 
     BackHandler(enabled = pane != null || locked) { goBack() }
-    LaunchedEffect(controls, locked, title.key) { model.controls(controls && !locked) }
     LaunchedEffect(title.key) {
         if (pane == PlayerPane.EPISODES) model.loadPlaybackEpisodes()
     }
@@ -86,18 +95,38 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) {
         val panelWidth = if (maxWidth < 480.dp) (maxWidth - 24.dp).coerceAtLeast(0.dp)
             else (maxWidth * 0.46f).coerceIn(260.dp, 376.dp)
-        val compact = maxWidth < 690.dp
+        val density = LocalDensity.current
+        val cutoutBottom = WindowInsets.displayCutout.getBottom(density)
+        val subtitlePosition = when {
+            !controls || locked -> 100.0
+            transportHeight == 0 || maxHeight <= 0.dp -> 80.0
+            else -> with(density) {
+                val height = maxHeight.toPx()
+                val chrome = transportHeight + cutoutBottom + 8.dp.toPx()
+                (100.0 * (1 - chrome / height)).coerceIn(0.0, 100.0)
+            }
+        }
+        LaunchedEffect(subtitlePosition, title.key) { model.subtitlePosition(subtitlePosition) }
+        val compact = maxWidth < 690.dp || density.fontScale > 1.3f
+        val pictureAction = if (locked || !controls) {
+            Modifier.clickable(
+                interactionSource = null, indication = null, role = Role.Button,
+                onClick = { if (locked) showUnlock = !showUnlock else controls = true },
+            ).semantics {
+                contentDescription = when {
+                    !locked -> "Show controls"
+                    showUnlock -> "Hide unlock button"
+                    else -> "Show unlock button"
+                }
+            }
+        } else {
+            Modifier.pointerInput(pane) {
+                detectTapGestures { if (pane != null) closePane() else controls = false }
+            }
+        }
         Box(
             Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (pane == null) 0f else 0.26f))
-                .pointerInput(locked, pane) {
-                detectTapGestures {
-                    when {
-                        locked -> showUnlock = !showUnlock
-                        pane != null -> closePane()
-                        else -> controls = !controls
-                    }
-                }
-            },
+                .then(pictureAction),
         )
 
         if (status?.playing != true && !locked) {
@@ -145,7 +174,7 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
             }
             TransportBar(
                 model, status, info, compact, pane, ::openPane,
-                Modifier.align(Alignment.BottomCenter),
+                Modifier.align(Alignment.BottomCenter).onSizeChanged { transportHeight = it.height },
             )
         }
 
@@ -181,7 +210,7 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                         locked = true
                     },
                     modifier = Modifier.align(Alignment.CenterEnd)
-                        .padding(end = 16.dp, top = 14.dp, bottom = 108.dp)
+                        .padding(end = 16.dp, top = 14.dp, bottom = with(density) { transportHeight.toDp() } + 8.dp)
                         .width(panelWidth).fillMaxHeight(),
                 )
             }
@@ -225,7 +254,10 @@ private fun TransportBar(
                 )
             }
             Slider(
-                modifier = Modifier.fillMaxWidth().height(42.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp).semantics(mergeDescendants = true) {
+                    contentDescription = "Playback position"
+                    stateDescription = "${clock(position.toDouble())} of ${clock(duration.toDouble())}"
+                },
                 value = position.coerceIn(0f, duration.coerceAtLeast(1f)),
                 enabled = seekable, valueRange = 0f..duration.coerceAtLeast(1f),
                 colors = SliderDefaults.colors(inactiveTrackColor = Color.Transparent),
@@ -298,7 +330,7 @@ private fun PlaybackSheet(
     // The video and Compose controls stay mounted behind this panel.
     val settingsScroll = rememberScrollState()
     Surface(
-        modifier, shape = RoundedCornerShape(16.dp),
+        modifier.semantics { paneTitle = pane.title }, shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 12.dp,
@@ -306,7 +338,7 @@ private fun PlaybackSheet(
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(pane.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                Text(pane.title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold)
                 TextButton(onClick = close) { Text("Close") }
             }
             HorizontalDivider()
@@ -489,7 +521,8 @@ private fun SettingRow(label: String, value: String? = null, onClick: () -> Unit
             Text(value, Modifier.widthIn(max = 132.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text("›", Modifier.padding(start = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("›", Modifier.padding(start = 8.dp).clearAndSetSemantics {},
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 }
@@ -511,11 +544,12 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
 private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.weight(1f))
-        if (selected) Text("✓", color = MaterialTheme.colorScheme.primary)
+        if (selected) Text("✓", Modifier.clearAndSetSemantics {}, color = MaterialTheme.colorScheme.primary)
     }
 }
 
