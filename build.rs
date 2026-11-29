@@ -42,7 +42,6 @@ fn main() {
         .manifest_required()
         .expect("embedding the RustyFin application icon and version");
     }
-
     println!("cargo:rerun-if-changed=assets/shaders");
     // Keep third-party shaders replaceable beside the executable, including
     // their notices. OUT_DIR is under <profile>/build/<package>/out.

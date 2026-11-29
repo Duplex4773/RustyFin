@@ -5506,30 +5506,14 @@ dependencies = [
 name = "rustyfin"
 version = "0.1.0"
 dependencies = [
- "accesskit",
- "accesskit_windows 0.34.0",
  "anyhow",
- "async-channel",
- "chrono",
- "discord-rich-presence",
- "dolby_vision",
  "embed-resource",
  "gpui",
- "gpui-component",
  "gpui_platform",
- "image",
- "libloading",
- "memchr",
- "raw-window-handle",
- "reqwest",
- "rustyfin-core",
+ "rustyfin-desktop-ui",
  "serde",
  "serde_json",
- "tempfile",
- "url",
- "uuid 1.29.3",
  "windows 0.61.3",
- "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -5549,6 +5533,35 @@ dependencies = [
  "tempfile",
  "url",
  "uuid 1.29.3",
+]
+
+[[package]]
+name = "rustyfin-desktop-ui"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "accesskit_windows 0.34.0",
+ "anyhow",
+ "async-channel",
+ "chrono",
+ "discord-rich-presence",
+ "dolby_vision",
+ "gpui",
+ "gpui-component",
+ "gpui_platform",
+ "image",
+ "libloading",
+ "memchr",
+ "raw-window-handle",
+ "reqwest",
+ "rustyfin-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid 1.29.3",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]

@@ -1,0 +1,1237 @@
+use super::*;
+
+const GLASS_INSET: f32 = 14.;
+
+#[derive(IntoElement)]
+struct ShelfLight {
+    center: f32,
+    active: bool,
+    card_width: f32,
+    shelf_width: f32,
+    texture: Div,
+}
+
+impl RenderOnce for ShelfLight {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        use face_motion::Spring;
+        let animate = scrolling::animations_enabled();
+        let strength = if self.active { 1. } else { 0.20 };
+        let (center, strength) = w.with_global_id("continue-shelf-light".into(), |id, w| {
+            w.with_element_state(id, |last: Option<(Spring, Spring)>, w| {
+                let now = Instant::now();
+                let (mut position, mut intensity) = last.unwrap_or_else(|| {
+                    (
+                        Spring::settled(self.center, now),
+                        Spring::settled(strength, now),
+                    )
+                });
+                let (x, moving) = position.advance(self.center, now, (0.22, 0.22), animate);
+                let (alpha, fading) = intensity.advance(strength, now, (0.18, 0.20), animate);
+                if moving || fading {
+                    w.request_animation_frame();
+                }
+                ((x, alpha), (position, intensity))
+            })
+        });
+        let center = center * self.shelf_width;
+        // Let the feather reach transparency before the glass ends, including
+        // when the first or last card is only partly visible.
+        let radius = (self.card_width * 1.25)
+            .min(center)
+            .min(self.shelf_width - center);
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(center - radius))
+            .w(px(2. * radius))
+            .opacity(0.085 * strength)
+            .child(self.texture)
+    }
+}
+
+fn wash_start(shelves: &[Shelf], row: usize) -> f32 {
+    let Some(visible) = shelves.get(..=row) else {
+        return 1.;
+    };
+    if visible
+        .iter()
+        .any(|shelf| shelf.kind == ShelfKind::RecentMovies)
+    {
+        return 1.;
+    }
+    match (visible[0].kind, row) {
+        (_, 0) => 0.,
+        (ShelfKind::Continue, _) => 0.64,
+        _ => 0.90,
+    }
+}
+
+fn frosted_panel(texture: Div, light: ShelfLight) -> Div {
+    div()
+        .relative()
+        .overflow_hidden()
+        .rounded(px(16.))
+        .bg(rgba(0x14181d26))
+        .px(px(GLASS_INSET))
+        .py(px(12.))
+        .child(texture)
+        .child(coat(112., 0xe3eaf50c, 0x11161916, 0., 1.).rounded(px(16.)))
+        .child(light)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(16.))
+                .border_1()
+                .border_color(rgba(REST_EDGE)),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(16.))
+                .right(px(16.))
+                .h(px(1.))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(rgba(0xe7edfa29), 0.),
+                    linear_color_stop(rgba(0xe7edfa00), 1.),
+                )),
+        )
+}
+
+fn marquee_size(w: &Window) -> Size<Pixels> {
+    let width = w.viewport_size().width;
+    // Leave space for two shelf headings, both caption lines, and the artwork.
+    let shelf_space = CONTINUE_WIDTH * 9. / 16. + HOME_POSTER_WIDTH * 1.5 + 244.;
+    let viewport = w.viewport_size().height;
+    let height = (viewport * HOME_HERO_FRACTION)
+        .min(viewport - px(shelf_space))
+        .max(px(238.));
+    size(width, height)
+}
+
+pub(in crate::ui) fn marquee_art(item: &Item, w: &Window) -> Option<crate::jellyfin::Art> {
+    let mut art = background(item)?;
+    let banner = marquee_size(w);
+    let physical_width = f32::from(banner.width.min(banner.height * 2.5)) * w.scale_factor();
+    art.max_width = if physical_width > 2560. {
+        3840
+    } else if physical_width > 1440. {
+        2560
+    } else {
+        1440
+    };
+    Some(art)
+}
+
+fn hero_metadata(item: &Item) -> String {
+    let kind = if matches!(item.kind.as_str(), "Episode" | "Series") {
+        "TV Show"
+    } else {
+        &item.kind
+    };
+    let mut parts = vec![kind.to_owned()];
+    if let Some(rating) = item.community_rating.filter(|r| *r > 0.) {
+        parts.push(format!("★ {rating:.1}"));
+    }
+    if let Some(year) = item.production_year {
+        parts.push(year.to_string());
+    }
+    parts.join("  ·  ")
+}
+
+fn hero_summary(item: &Item) -> String {
+    let overview = item.overview.as_deref().unwrap_or_default().trim();
+    if item.kind != "Episode" {
+        return overview.to_owned();
+    }
+    let episode = match (item.parent_index_number, item.index_number) {
+        (Some(s), Some(e)) => format!("S{s}, E{e} · {}", item.name),
+        _ => item.name.clone(),
+    };
+    if overview.is_empty() {
+        episode
+    } else {
+        format!("{episode}   —   {overview}")
+    }
+}
+
+fn circle(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    code: &'static str,
+    size: f32,
+) -> Stateful<Div> {
+    artwork_control(tip(
+        div()
+            .id(id)
+            .size(px(size))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(|d| d.bg(rgb(ACTIVE)))
+            .child(icon(code, 13.)),
+        name,
+    ))
+}
+
+impl Library {
+    fn customise_home_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.page_button(
+            artwork_control(pill(
+                "customise-home",
+                "Customise Home",
+                Some("\u{e713}"),
+                false,
+            )),
+            cx,
+        )
+        .on_click(cx.listener(|s, _, w, cx| {
+            s.navigate(Screen::Settings(SettingsPage::Home), w, cx);
+        }))
+    }
+
+    pub(in crate::ui) fn activate_home_item(
+        &mut self,
+        kind: ShelfKind,
+        item: Item,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(kind, ShelfKind::Continue | ShelfKind::LiveNow) {
+            self.play_item(item, w, cx);
+        } else {
+            self.open_item(item, w, cx);
+        }
+    }
+
+    pub(super) fn marquee_image(
+        &self,
+        item: &Item,
+        w: &Window,
+    ) -> Option<std::sync::Arc<RenderImage>> {
+        self.artwork
+            .get(marquee_art(item, w))
+            .or_else(|| self.artwork.get(background(item)))
+    }
+
+    pub(super) fn marquee_backdrop(&self, item: &Item, w: &Window, banner: Size<Pixels>) -> Div {
+        let base = div().absolute().inset_0().overflow_hidden();
+        let Some(image) = self.marquee_image(item, w) else {
+            return base;
+        };
+        let layer = Self::marquee_layer(image, banner);
+        if !scrolling::animations_enabled() {
+            return base.child(layer);
+        }
+        base.child(layer.with_animation(
+            SharedString::from(format!(
+                "marquee-{}-{}",
+                item.origin.as_deref().unwrap_or(""),
+                item.id
+            )),
+            Animation::new(Duration::from_millis(230)),
+            |d, t| d.opacity(0.35 + 0.65 * t),
+        ))
+    }
+
+    fn marquee_layer(image: std::sync::Arc<RenderImage>, banner: Size<Pixels>) -> Div {
+        let source = image.size(0);
+        let aspect = source.width.0 as f32 / source.height.0.max(1) as f32;
+        if aspect < 1.35 {
+            // A poster can be the only available image. Keep the entire design visible.
+            let fit = ObjectFit::Contain.get_bounds(Bounds::new(Point::default(), banner), source);
+            div()
+                .absolute()
+                .top(fit.origin.y)
+                .right_0()
+                .w(fit.size.width)
+                .h(fit.size.height)
+                .child(img(image).size_full().object_fit(ObjectFit::Contain))
+                .child(coat(90., (BG << 8) | 255, BG << 8, 0., 0.18))
+        } else {
+            // Center the scene. Cap vertical cropping on shallow or ultrawide windows.
+            let width = banner.width.min(banner.height * (aspect * 1.42));
+            let margin = (banner.width - width) / 2.;
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(margin)
+                .w(width)
+                .overflow_hidden()
+                .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                .when(margin > px(1.), |d| {
+                    let feather = (margin / width).clamp(0.01, 0.15);
+                    d.child(coat(90., (BG << 8) | 255, BG << 8, 0., feather))
+                        .child(coat(90., BG << 8, (BG << 8) | 255, 1. - feather, 1.))
+                })
+        }
+    }
+
+    fn marquee_play(&self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
+        if !item.playable() {
+            let show = item.clone();
+            return pill("play-featured", "View show", Some(NEXT), PillStyle::Primary)
+                .h(px(40.))
+                .on_click(cx.listener(move |s, _, w, cx| s.open_item(show.clone(), w, cx)));
+        }
+        let position = item.position();
+        let duration = item
+            .run_time_ticks
+            .filter(|&t| t > position && position > 0);
+        let action = if position > 0 { "Resume" } else { "Play" };
+        let target = item.clone();
+        tip(
+            div()
+                .id("play-featured")
+                .h(px(40.))
+                .px(px(19.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_full()
+                .cursor_pointer()
+                .map(primary_action)
+                .child(icon(PLAY, 14.))
+                .when_some(duration, |d, total| {
+                    d.child(
+                        div()
+                            .w(px(36.))
+                            .h(px(5.))
+                            .rounded_full()
+                            .bg(rgb(0xbac0ca))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(position as f32 / total as f32))
+                                    .rounded_full()
+                                    .bg(rgb(BG)),
+                            ),
+                    )
+                })
+                .child(
+                    label(
+                        duration.map_or_else(
+                            || action.to_owned(),
+                            |t| format!("Resume · {}m left", (t - position).div_ceil(600_000_000)),
+                        ),
+                        14.,
+                        BG,
+                    )
+                    .font_weight(FontWeight::BOLD),
+                ),
+            format!("{action} {}", item.name),
+        )
+        .on_click(cx.listener(move |s, _, w, cx| s.play_item(target.clone(), w, cx)))
+    }
+
+    fn marquee_pagination(&self, align_right: bool, cx: &mut Context<Self>) -> Div {
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .rounded_full()
+            .px(px(4.))
+            .bg(rgba(ART_CONTROL_BG))
+            .text_color(rgb(0xffffff))
+            .child(
+                glyph_button(
+                    if self.rotate {
+                        "Pause slideshow"
+                    } else {
+                        "Start slideshow"
+                    },
+                    if self.rotate { PAUSE } else { PLAY },
+                )
+                .size(px(28.))
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.rotate = !s.rotate;
+                    s.dwell.advance(s.carousel_running(w, cx), Instant::now());
+                    cx.notify();
+                })),
+            );
+        for (i, feature) in self.featured.iter().enumerate() {
+            let active = self.hero == i;
+            let progress = self.dwell.fraction();
+            controls = controls.child(
+                tip(
+                    div()
+                        .id(("featured-slide", i))
+                        .h(px(28.))
+                        .px(px(4.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .rounded_full()
+                        .hover(|d| d.bg(rgba(0xffffff24)))
+                        .child(div().child(MotionFace {
+                            active,
+                            pointer: false,
+                            focus: None,
+                            duration: (0.16, 0.16),
+                            draw: Box::new(move |t| {
+                                div()
+                                    .w(px(6. + 16. * t))
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(rgba(if active { 0xffffff66 } else { 0xffffff55 }))
+                                    .when(active, |d| {
+                                        d.child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(progress))
+                                                .min_w(px(6.))
+                                                .rounded_full()
+                                                .bg(rgb(TEXT)),
+                                        )
+                                    })
+                            }),
+                        })),
+                    format!(
+                        "Show {}",
+                        feature.series_name.as_ref().unwrap_or(&feature.name)
+                    ),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| s.set_hero(i, cx))),
+            );
+        }
+        div()
+            .absolute()
+            .bottom(px(2.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .when(align_right, |d| d.justify_end().pr(px(12.)))
+            .child(controls)
+    }
+
+    fn marquee(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
+        let banner = marquee_size(w);
+        let width = f32::from(banner.width);
+        let height = f32::from(banner.height);
+        let compact = height < 340.;
+        let inset = CONTENT_GUTTER;
+        let text_width = (width - 2. * inset).min((width * 0.55).max(400.));
+        let text = item.series_name.as_ref().unwrap_or(&item.name);
+        let font_size = (width * 0.058)
+            .clamp(
+                32.,
+                if compact {
+                    40.
+                } else if width < 1440. {
+                    48.
+                } else {
+                    56.
+                },
+            )
+            .min(text_width / (text.chars().count().max(1) as f32 * 0.52))
+            .max(28.);
+        let wordmark = self
+            .title_logo(
+                item,
+                (text_width * 0.82).min(400.),
+                if compact {
+                    42.
+                } else {
+                    (height * 0.18).clamp(52., 138.)
+                },
+            )
+            .unwrap_or_else(|| {
+                title(text.clone(), font_size)
+                    .line_height(px(font_size * 1.06))
+                    .line_clamp(if compact { 1 } else { 2 })
+            });
+        let toolbar = div()
+            .absolute()
+            .top(px(NAV_CLEARANCE))
+            .left(px(inset))
+            .right(px(20.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(page_heading("Discover", 22.))
+            .child(div().flex_1())
+            .child(self.customise_home_button(cx))
+            .child(
+                artwork_control(glyph_button("Refresh", REFRESH))
+                    .on_click(cx.listener(|s, _, w, cx| s.refresh(w, cx))),
+            );
+        let target = item.clone();
+        let details = item.clone();
+        let summary = hero_summary(item);
+        let copy = div()
+            .absolute()
+            .left(px(inset))
+            .bottom(px(if compact {
+                16.
+            } else {
+                (height * 0.065).clamp(31., 82.)
+            }))
+            .w(px(text_width))
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(
+                tip(
+                    div()
+                        .id("hero-detail")
+                        .max_w_full()
+                        .cursor_pointer()
+                        .child(wordmark),
+                    format!("View {text}"),
+                )
+                .on_click(cx.listener(move |s, _, w, cx| s.open_item(target.clone(), w, cx))),
+            )
+            .child(
+                label(hero_metadata(item), 14., BODY)
+                    .mt(px(if compact { 4. } else { 8. }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate(),
+            )
+            .when_some(item.featured_reason.as_ref(), |d, reason| {
+                d.child(
+                    label(reason.caption(), 13., TEXT)
+                        .mt_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                )
+            })
+            .when(!summary.is_empty() && !compact, |d| {
+                d.child(
+                    label(summary, 15., BODY)
+                        .max_w(px(text_width.min(570.)))
+                        .mt_1()
+                        .line_clamp(if height < 350. { 1 } else { 2 })
+                        .text_ellipsis(),
+                )
+            })
+            .child(
+                div()
+                    .mt(px(if compact { 8. } else { 12. }))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.marquee_play(item, cx))
+                    .when(item.playable(), |row| {
+                        row.child(
+                            pill("marquee-info", "More info", None, PillStyle::Glass)
+                                .h(px(40.))
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.open_item(details.clone(), w, cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        self.popup_trigger(
+                            "featured-actions".into(),
+                            artwork_control(glyph_button("Featured title actions", "\u{e712}")),
+                            featured_menu(
+                                item.clone(),
+                                self.prefs
+                                    .home
+                                    .featured
+                                    .more_like
+                                    .iter()
+                                    .any(|t| t.matches_feature(item)),
+                            ),
+                            cx,
+                        ),
+                    ),
+            );
+        if self.carousel_running(w, cx) {
+            w.request_animation_frame();
+        }
+        let drift = if scrolling::animations_enabled() {
+            0.016 * self.dwell.fraction()
+        } else {
+            0.
+        };
+        div().w_full().h(banner.height).flex_none().child(
+            div()
+                .id("discover-marquee")
+                .track_focus(&self.hero_focus)
+                .relative()
+                .size_full()
+                .flex_none()
+                .overflow_hidden()
+                .bg(rgb(BG))
+                .child(div().absolute().inset_0().overflow_hidden().children(
+                    self.artwork.marquee_layers().map(|(image, alpha)| {
+                        let layer = Self::marquee_layer(image, banner).opacity(alpha);
+                        let enter = (1. - alpha) * 9.;
+                        let offset = if self.hero_enters_from_right {
+                            enter
+                        } else {
+                            -enter
+                        };
+                        div().absolute().inset_0().child(layer.when(
+                            drift > 0. || enter > 0.,
+                            |d| {
+                                // Expand just enough to keep both edges covered during the slide.
+                                d.layer_scale(1. + drift + 2. * enter / width.max(1.))
+                                    .layer_translate(point(
+                                        px(offset) - banner.width * (0.15 * drift),
+                                        px(0.),
+                                    ))
+                            },
+                        ))
+                    }),
+                ))
+                .child(hero_scrim())
+                .child(toolbar)
+                .child(copy)
+                .when(self.featured.len() > 1, |d| {
+                    d.child(self.marquee_pagination(compact && width < 840., cx))
+                }),
+        )
+    }
+
+    pub(super) fn discover(&mut self, animate: bool, w: &Window, cx: &mut Context<Self>) -> Div {
+        self.advance_shelf(animate, w);
+        let progress = self
+            .state
+            .continue_reflow
+            .as_ref()
+            .map_or(1., |motion| motion.progress(Instant::now()));
+        if animate && progress < 1. && self.shelves.iter().any(|s| s.kind == ShelfKind::Continue) {
+            w.request_animation_frame();
+        } else {
+            self.state.continue_reflow = None;
+        }
+        self.state.settings_nav.begin_layout();
+        let mut scroll = div()
+            .id("discover-scroll")
+            .track_scroll(&self.state.scroll)
+            .overflow_y_scroll()
+            .size_full()
+            .pb(px(32.))
+            .when(self.featured.get(self.hero).is_some(), |d| d.bg(rgb(BG)));
+        scroll.style().restrict_scroll_to_axis = Some(true);
+        let mut header = div().w_full();
+        let pins = self.home_shortcuts(cx);
+        let unavailable = self.home.unavailable();
+        if let Some(item) = self.featured.get(self.hero) {
+            header = header.child(self.marquee(item, w, cx));
+        } else {
+            header = header.child(
+                div()
+                    .px(px(CONTENT_GUTTER))
+                    .py_5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(page_heading("Discover", 24.))
+                            .child(self.customise_home_button(cx)),
+                    )
+                    .when(self.home.loading() && !unavailable, |d| {
+                        d.child(label("Loading Home…", 15., MUTED).pt_3())
+                    })
+                    .when(
+                        !unavailable
+                            && !self.prefs.home.featured.modes.is_empty()
+                            && !self.home.loading()
+                            && self.home.failures().next().is_none(),
+                        |d| {
+                            d.child(label("No featured movies or shows yet.", 15., MUTED).py_3())
+                                .child(
+                                    pill("browse-home-libraries", "Browse libraries", None, false)
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            s.navigate(
+                                                Screen::Library(Tab::Browse, Default::default()),
+                                                w,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                        },
+                    ),
+            );
+        }
+        if unavailable {
+            let message = if self.shelves.is_empty() {
+                "Couldn't load Home from the connected servers."
+            } else {
+                "Couldn't refresh Home. Showing previously loaded titles."
+            };
+            header = header.child(
+                div()
+                    .px(px(CONTENT_GUTTER))
+                    .py_3()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(label(message, 15., TEXT))
+                    .when(!self.home.loading(), |d| {
+                        d.child(
+                            pill("retry-home", "Retry", Some(REFRESH), false)
+                                .on_click(cx.listener(|s, _, w, cx| s.refresh(w, cx))),
+                        )
+                    })
+                    .when(self.home.loading(), |d| {
+                        d.child(label("Retrying…", 14., MUTED))
+                    })
+                    .child(
+                        pill("home-downloads", "Open Downloads", None, false).on_click(
+                            cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)),
+                        ),
+                    ),
+            );
+        } else {
+            for (origin, host, failures) in self.home.failures() {
+                let mut notice = div()
+                    .px(px(CONTENT_GUTTER))
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(label(format!("Couldn’t update {host}"), 14., MUTED));
+                if self.home.server_status(origin) == "Unavailable" {
+                    let origin = origin.to_string();
+                    notice = notice.child(
+                        pill(
+                            SharedString::from(format!("retry-home-{origin}")),
+                            "Retry server",
+                            Some(REFRESH),
+                            false,
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if let Some(server) = s.source_server(Some(&origin)) {
+                                for feed in crate::jellyfin::federation::HomeFeed::ALL {
+                                    s.load_home_feed(&server, feed, w, cx);
+                                }
+                            }
+                        })),
+                    );
+                } else {
+                    for (feed, reason) in failures {
+                        let origin = origin.to_string();
+                        let button = pill(
+                            SharedString::from(format!("retry-home-{origin}-{}", feed.index())),
+                            format!("Retry {}", feed.title()),
+                            Some(REFRESH),
+                            false,
+                        );
+                        notice = notice.child(tip(button, reason.to_string()).on_click(
+                            cx.listener(move |s, _, w, cx| {
+                                if let Some(server) = s.source_server(Some(&origin)) {
+                                    s.load_home_feed(&server, feed, w, cx);
+                                }
+                            }),
+                        ));
+                    }
+                }
+                header = header.child(notice);
+            }
+        }
+        if let Some(pins) = pins {
+            header = header.child(pins);
+        }
+        scroll = scroll.child(header);
+        let available = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;
+        for (row, shelf) in self.shelves.iter().enumerate() {
+            let frosted = shelf.kind == ShelfKind::Continue;
+            let layout = crate::ui::home::ShelfLayout::new(shelf.kind, available);
+            let width = layout.width;
+            let columns = layout.columns as f32;
+            let handle = &self.shelf_scroll[row];
+            let horizontal = handle.clone();
+            let kind = shelf.kind;
+            let mut strip = div()
+                .id(("home-shelf", row))
+                .track_scroll(handle)
+                // Preserve vertical page scrolling even with the pointer over a poster.
+                .overflow_hidden()
+                .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(32.));
+                    let dx = if delta.x.abs() > delta.y.abs() {
+                        delta.x
+                    } else if event.modifiers.shift {
+                        delta.y
+                    } else {
+                        return;
+                    };
+                    if dx == px(0.) || horizontal.max_offset().x == px(0.) {
+                        return;
+                    }
+                    if matches!(event.delta, ScrollDelta::Pixels(_)) {
+                        // Precision devices already provide their own momentum.
+                        s.state.shelf_motion = None;
+                        let offset = horizontal.offset();
+                        horizontal.set_offset(point(
+                            (offset.x + dx).clamp(-horizontal.max_offset().x, px(0.)),
+                            offset.y,
+                        ));
+                        cx.notify();
+                    } else {
+                        s.page_shelf(kind, &horizontal, dx, cx);
+                    }
+                    cx.stop_propagation();
+                }))
+                .w_full()
+                .flex()
+                .gap(px(SHELF_GAP));
+            let focused =
+                self.keyboard && self.focus.is_focused(w) && self.state.shelf == Some(row);
+            let mut active_slot = None;
+            let visible = layout.range(handle.offset().x, shelf.items.len());
+            strip = strip.children(layout.spacer(visible.start));
+            for i in visible.clone() {
+                let item = &shelf.items[i];
+                let selected = focused && self.state.selection == i;
+                let key = SharedString::from(format!(
+                    "home-{:?}-{}-{}",
+                    shelf.kind,
+                    item.origin.as_deref().unwrap_or(""),
+                    item.id
+                ));
+                let card = self.card(
+                    item,
+                    width,
+                    CardLayout::Shelf(shelf.kind),
+                    selected,
+                    key.clone().into(),
+                    cx,
+                );
+                let card = accessibility::poster_button(
+                    card,
+                    item,
+                    accessibility::Poster::Home { row, index: i },
+                    selected,
+                    &self.formats,
+                );
+                if frosted {
+                    let reflow = self
+                        .state
+                        .continue_reflow
+                        .as_ref()
+                        .map(|m| m.position(item, i, progress));
+                    let slot = reflow.map_or(i as f32, |(slot, _)| slot);
+                    let lit = if w.last_input_was_keyboard() {
+                        selected
+                    } else {
+                        self.continue_hover.as_ref() == Some(&key)
+                    };
+                    if lit {
+                        active_slot = Some(slot);
+                    }
+                    let card = card
+                        .on_hover(cx.listener(move |s, inside, _, cx| {
+                            if *inside {
+                                s.continue_hover = Some(key.clone());
+                            } else if s.continue_hover.as_ref() == Some(&key) {
+                                s.continue_hover = None;
+                            } else {
+                                return;
+                            }
+                            cx.notify();
+                        }))
+                        .when_some(reflow, |d, (slot, opacity)| {
+                            d.relative()
+                                .left(px((slot - i as f32) * (width + SHELF_GAP)))
+                                .top(px(5. * (1. - opacity)))
+                                .opacity(opacity)
+                        });
+                    // ScrollHandle measures this fixed slot. Hit testing follows the moving card inside.
+                    strip = strip.child(div().w(px(width)).flex_none().child(card));
+                } else {
+                    strip = strip.child(card);
+                }
+            }
+            strip = strip.children(layout.spacer(shelf.items.len() - visible.end));
+            let mut heading = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .mb(px(8.))
+                .child(
+                    section_heading(
+                        if shelf.kind == ShelfKind::LiveNow
+                            && self.prefs.home.layout.live_sport_only
+                        {
+                            "Live Sport".to_owned()
+                        } else {
+                            shelf.heading()
+                        },
+                        24.,
+                    )
+                    .line_height(px(28.)),
+                );
+            if shelf.items.len() > columns as usize {
+                let mut arrows = div().flex().gap_2();
+                for (i, (name, code, dir)) in
+                    [("Scroll left", PREV, 1.), ("Scroll right", NEXT, -1.)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let handle = handle.clone();
+                    let kind = shelf.kind;
+                    arrows = arrows.child(
+                        circle(("home-page", row * 2 + i), name, code, 29.).on_click(cx.listener(
+                            move |s, _, _, cx| {
+                                s.page_shelf(
+                                    kind,
+                                    &handle,
+                                    px((width + SHELF_GAP) * columns * dir),
+                                    cx,
+                                );
+                            },
+                        )),
+                    );
+                }
+                heading = heading.child(arrows);
+            }
+            let mut section = div().relative().pt(px(if row == 0 { 12. } else { 18. }));
+            let start = wash_start(&self.shelves, row);
+            if start < 1. {
+                let end = wash_start(&self.shelves, row + 1);
+                section = section.child(self.artwork.glass.wash(start, end));
+            }
+            let panel = if frosted {
+                section = section.px(px(CONTENT_GUTTER - GLASS_INSET));
+                let center = |slot: f32| {
+                    slot * (width + SHELF_GAP) + width / 2. + f32::from(handle.offset().x)
+                };
+                let active = active_slot
+                    .map(center)
+                    .filter(|&x| x > -width / 2. && x < available + width / 2.);
+                let resting =
+                    (available * 0.24).min(center(shelf.items.len().saturating_sub(1) as f32));
+                let shelf_width = (available + 2. * GLASS_INSET).max(1.);
+                frosted_panel(
+                    self.artwork
+                        .glass
+                        .diffuse_art(0.07)
+                        .rounded(px(16.))
+                        .overflow_hidden(),
+                    ShelfLight {
+                        center: ((GLASS_INSET + active.unwrap_or(resting)) / shelf_width)
+                            .clamp(0., 1.),
+                        active: active.is_some(),
+                        card_width: width,
+                        shelf_width,
+                        texture: self.artwork.glass.shelf_light(),
+                    },
+                )
+            } else {
+                section = section.px(px(CONTENT_GUTTER));
+                div().relative()
+            };
+            scroll = scroll.child(section.child(panel.child(heading).child(strip)));
+        }
+        let mut body = div().relative().flex_1().min_w_0().min_h_0().child(scroll);
+        if let Some(removed) = &self.home_undo {
+            let notice = glass_panel(div())
+                .block_mouse_except_scroll()
+                .bg(rgba(POPOVER_GLASS))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .py(px(10.))
+                .pl(px(16.))
+                .pr(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(title(removed.title().name.clone(), 14.).line_height(px(18.)))
+                        .child(label(removed.caption(), 12., BODY).line_height(px(16.))),
+                )
+                .child(
+                    pill("undo-continue-removal", "Undo", None, PillStyle::Primary)
+                        .track_focus(&self.home_undo_focus)
+                        .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
+                            // The key that confirms removal can be released after Undo gains focus.
+                            if !event.is_held
+                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                && !event.keystroke.modifiers.modified()
+                            {
+                                cx.stop_propagation();
+                                w.prevent_default();
+                                s.undo_home(w, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(|s, event, w, cx| {
+                            if matches!(event, ClickEvent::Mouse(_)) {
+                                s.undo_home(w, cx);
+                            }
+                        })),
+                )
+                .child(
+                    icon_button("Dismiss notification", icon("\u{e711}", 14.))
+                        .text_color(rgb(META))
+                        .hover(|d| d.bg(rgba(HOVER_FILL)).text_color(rgb(TEXT)))
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.focus.focus(w, cx);
+                            s.home_undo = None;
+                            cx.notify();
+                        })),
+                )
+                .children(accessibility::status(&format!(
+                    "{}. {}",
+                    removed.title().name,
+                    removed.caption()
+                )));
+            body = body.child(
+                div()
+                    .absolute()
+                    .bottom(px(CONTENT_GUTTER))
+                    .right(px(CONTENT_GUTTER))
+                    .w((w.viewport_size().width - px(2. * CONTENT_GUTTER)).clamp(px(0.), px(360.)))
+                    .child(reveal_panel(
+                        notice,
+                        "continue-undo-notice",
+                        point(px(0.), px(6.)),
+                    )),
+            );
+        }
+        body
+    }
+
+    fn home_shortcuts(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let layout = &self.prefs.home.layout;
+        let mut shortcuts = Vec::new();
+        if layout.pin_favourites {
+            shortcuts.push((
+                "favourites".to_owned(),
+                "Favourites".to_owned(),
+                CatalogQuery::favourites(),
+            ));
+        }
+        shortcuts.extend(
+            self.home_pin_libraries()
+                .filter(|library| layout.pinned_libraries.contains(&library.id))
+                .map(|library| {
+                    (
+                        library.id.clone(),
+                        library.name.clone(),
+                        CatalogQuery {
+                            kind: library.catalog_kind().unwrap_or("Folder"),
+                            library: Some(library.id.clone()),
+                            ..Default::default()
+                        },
+                    )
+                }),
+        );
+        if shortcuts.is_empty() {
+            return None;
+        }
+
+        Some(
+            div().relative().child(
+                div()
+                    .relative()
+                    .px(px(CONTENT_GUTTER))
+                    .py_3()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(label("Pinned shortcuts", 14., TEXT).font_weight(FontWeight::SEMIBOLD))
+                    .children(shortcuts.into_iter().map(|(id, name, query)| {
+                        self.page_button(
+                            pill(
+                                SharedString::from(format!("home-pin-{id}")),
+                                name,
+                                None,
+                                false,
+                            ),
+                            cx,
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.navigate(Screen::Library(Tab::Browse, query.clone()), w, cx);
+                        }))
+                    })),
+            ),
+        )
+    }
+}
+
+fn featured_menu(
+    item: Item,
+    saved: bool,
+) -> impl Fn(gpui_component::menu::PopupMenu, WeakEntity<Library>) -> gpui_component::menu::PopupMenu
++ Clone {
+    move |mut menu, owner| {
+        if !saved {
+            let view = owner.clone();
+            let item = item.clone();
+            menu = menu.item(accessibility::menu_item("More like this").on_click(
+                move |_, w, cx| {
+                    cx.stop_propagation();
+                    let _ = view.update(cx, |s, cx| s.feature_feedback(&item, false, w, cx));
+                },
+            ));
+        }
+        let item = item.clone();
+        menu.item(
+            accessibility::menu_item("Hide from Featured").on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                let _ = owner.update(cx, |s, cx| s.feature_feedback(&item, true, w, cx));
+            }),
+        )
+    }
+}
+
+pub(super) fn continue_menu(
+    item: Item,
+) -> impl Fn(gpui_component::menu::PopupMenu, WeakEntity<Library>) -> gpui_component::menu::PopupMenu
++ Clone {
+    use crate::ui::home::RemovalScope;
+    move |menu, owner| {
+        let details = item.clone();
+        let view = owner.clone();
+        let mut menu = menu.item(
+            accessibility::menu_item(match item.kind.as_str() {
+                "Episode" => "Episode details",
+                "Movie" => "Movie details",
+                _ => "Title details",
+            })
+            .on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                let _ = view.update(cx, |s, cx| s.open_item(details.clone(), w, cx));
+            }),
+        );
+        let target = item.clone();
+        let view = owner.clone();
+        menu = menu.item(
+            accessibility::menu_item("Save to…").on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                let _ = view.update(cx, |s, cx| s.open_organizer(target.clone(), w, cx));
+            }),
+        );
+        if item.position() > 0 || item.copies.iter().any(|copy| copy.position() > 0) {
+            let target = item.clone();
+            let view = owner.clone();
+            menu = menu.item(accessibility::menu_item("Play from beginning").on_click(
+                move |_, w, cx| {
+                    cx.stop_propagation();
+                    let _ = view.update(cx, |s, cx| {
+                        s.play_item_at(target.clone(), Some(0.), w, cx);
+                    });
+                },
+            ));
+        }
+        if let Some(id) = &item.series_id {
+            let id = id.clone();
+            let origin = item.origin.clone();
+            let view = owner.clone();
+            menu = menu.item(
+                accessibility::menu_item("Go to series").on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    let _ = view.update(cx, |s, cx| {
+                        let Some(server) = s.source_server(origin.as_deref()) else {
+                            return;
+                        };
+                        let id = id.clone();
+                        let origin = origin.clone();
+                        s.work(
+                            w,
+                            cx,
+                            move || server.item(&id),
+                            move |s, mut series, w, cx| {
+                                series.origin = origin;
+                                s.open_item(series, w, cx);
+                                Ok(())
+                            },
+                        );
+                    });
+                }),
+            );
+        }
+        let target = item.clone();
+        let view = owner.clone();
+        menu = menu.item(
+            accessibility::menu_item("Mark watched").on_click(move |_, w, cx| {
+                cx.stop_propagation();
+                let _ = view.update(cx, |s, cx| {
+                    s.update_title_feedback(target.clone(), TitleFeedback::Watched(true), w, cx)
+                });
+            }),
+        );
+        let label = if item.kind == "Episode" {
+            "Remove episode from Continue Watching"
+        } else {
+            "Remove from Continue Watching"
+        };
+        let target = item.clone();
+        let view = owner.clone();
+        menu = menu.item(accessibility::menu_item(label).on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            let _ = view.update(cx, |s, cx| {
+                s.dismiss_continue(&target, RemovalScope::Item, w, cx)
+            });
+        }));
+        if item.kind == "Episode" && item.series_id.is_some() {
+            let target = item.clone();
+            menu = menu.item(
+                accessibility::menu_item("Remove series from Continue Watching").on_click(
+                    move |_, w, cx| {
+                        cx.stop_propagation();
+                        let _ = owner.update(cx, |s, cx| {
+                            s.dismiss_continue(&target, RemovalScope::Series, w, cx)
+                        });
+                    },
+                ),
+            );
+        }
+        menu
+    }
+}
+
+impl Library {
+    pub(in crate::ui) fn focused_home_actions(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if matches!(self.state.screen, Screen::Discover)
+            && self.state.shelf.is_none()
+            && let Some(item) = self.featured.get(self.hero).cloned()
+        {
+            let saved = self
+                .prefs
+                .home
+                .featured
+                .more_like
+                .iter()
+                .any(|t| t.matches_feature(&item));
+            self.show_popup("featured-actions".into(), featured_menu(item, saved), w, cx);
+            return true;
+        }
+        let Some((row, shelf)) = self
+            .state
+            .shelf
+            .and_then(|r| Some((r, self.shelves.get(r)?)))
+        else {
+            return false;
+        };
+        if !matches!(self.state.screen, Screen::Discover) || shelf.kind != ShelfKind::Continue {
+            return false;
+        }
+        let Some(item) = shelf.items.get(self.state.selection).cloned() else {
+            return false;
+        };
+        self.show_popup(
+            ("home-card", row * 100 + self.state.selection).into(),
+            continue_menu(item),
+            w,
+            cx,
+        );
+        true
+    }
+}

@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.4 - 2026-11-29
+
+- Windows now launches the shared GPUI desktop crate. Linux can use the same Discover, library, title details, Settings and player screens, including their focus behavior, artwork and animations.
+- Both desktop clients bundle the same Selawik typefaces and Fluent control icons. Linux can render the player controls without installing Windows fonts.
+
 ## 0.1.3 - 2026-11-29
 
 - Windows now uses `rustyfin-core` for Jellyfin sessions, Browse and Discover, track and edition choices, offline progress and Direct Play reporting. Existing Windows sign-ins, profile settings and downloads retain their locations and formats.

@@ -47,6 +47,7 @@ Source: "target\release\media\avutil-60.dll"; DestDir: "{app}\media"; Flags: ign
 Source: "target\release\media\swresample-6.dll"; DestDir: "{app}\media"; Flags: ignoreversion
 Source: "target\release\media\licenses\*.txt"; DestDir: "{app}\media\licenses"; Flags: ignoreversion
 Source: "assets\shaders\*"; DestDir: "{app}\shaders"; Flags: ignoreversion
+Source: "crates\desktop-ui\assets\fonts\*-LICENSE.txt"; DestDir: "{app}\licenses\fonts"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}\licenses"; DestName: "RustyFin.txt"; Flags: ignoreversion
 Source: "installer\licenses\mpv\*"; DestDir: "{app}\licenses\mpv"; Flags: ignoreversion
 Source: "vendor\gpui-windows\LICENSE"; DestDir: "{app}\licenses\gpui-windows"; Flags: ignoreversion
