@@ -126,7 +126,7 @@ pub struct Pairing {
     pub secret: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Page {
     pub items: Vec<Item>,

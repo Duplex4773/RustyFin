@@ -1,5 +1,5 @@
 //! Episode lists for a particular season, online or from an existing download profile.
-use super::{Item, Server, offline::Download};
+use super::{Item, Page, Server, offline::Download};
 use anyhow::{Context, Result};
 use std::{collections::HashSet, path::Path};
 
@@ -125,5 +125,90 @@ pub fn downloaded_episode_group(
         seasons,
         selected,
         episodes: items,
+    }
+}
+
+pub fn first_playable_episode(episodes: &[Item]) -> Option<Item> {
+    episodes
+        .iter()
+        .filter(|e| e.playable())
+        .find(|e| e.user_data.as_ref().and_then(|u| u.played) != Some(true))
+        .or_else(|| episodes.iter().find(|e| e.playable()))
+        .cloned()
+}
+
+pub fn first_season(seasons: &[Item]) -> Option<&Item> {
+    seasons
+        .iter()
+        .find(|s| s.index_number != Some(0))
+        .or_else(|| seasons.first())
+}
+
+pub fn episode_season<'a>(episode: &'a Item, seasons: &'a [Item]) -> Option<&'a str> {
+    episode.season_id.as_deref().or_else(|| {
+        let number = episode.parent_index_number?;
+        seasons
+            .iter()
+            .find(|s| s.index_number == Some(number))
+            .map(|s| s.id.as_str())
+    })
+}
+
+pub struct SeriesResume {
+    pub target: Option<Item>,
+    pub location: Option<SeriesEpisodePage>,
+}
+
+pub struct SeriesEpisodePage {
+    pub season_id: Option<String>,
+    pub page: Page,
+    pub offset: usize,
+}
+
+impl Server {
+    /// Use Jellyfin's next-up result, then the first playable episode. Locating the
+    /// episode in a display page is optional and cannot invalidate a playable target.
+    pub fn series_resume(
+        &self,
+        series: &Item,
+        seasons: &[Item],
+        selected_season: Option<&str>,
+        current_page: Option<&Page>,
+        current_offset: usize,
+        locate: bool,
+    ) -> Result<SeriesResume> {
+        self.ensure_origin(series)?;
+        let first = first_season(seasons).map(|s| s.id.as_str());
+        let target = match self.series_target(&series.id)? {
+            Some(episode) => Some(episode),
+            None => {
+                let first_page =
+                    current_page.filter(|_| current_offset == 0 && selected_season == first);
+                match first_page {
+                    Some(page) => first_playable_episode(&page.items),
+                    None => first_playable_episode(&self.children(series, first, 0)?.items),
+                }
+            }
+        };
+        let location = target
+            .as_ref()
+            .filter(|episode| {
+                locate && current_page.is_none_or(|p| !p.items.iter().any(|e| e.id == episode.id))
+            })
+            .and_then(|episode| {
+                let season_id = episode_season(episode, seasons).or(selected_season);
+                let (page, offset) = self
+                    .children_page(series, season_id, 0, Some(episode))
+                    .ok()?;
+                page.items
+                    .iter()
+                    .any(|e| e.id == episode.id)
+                    .then(|| SeriesEpisodePage {
+                        season_id: season_id.map(str::to_owned),
+                        page,
+                        offset,
+                    })
+            });
+        Ok(SeriesResume { target, location })
     }
 }

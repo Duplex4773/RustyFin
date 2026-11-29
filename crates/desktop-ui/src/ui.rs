@@ -1,3 +1,4 @@
+use crate::jellyfin::episodes::{SeriesEpisodePage, SeriesResume, episode_season, first_playable_episode, first_season};
 use crate::jellyfin::CredentialStore as _;
 mod accessibility;
 mod anime;
@@ -105,32 +106,6 @@ enum SeriesFocus {
     Hero,
     Seasons,
     Episodes,
-}
-
-fn first_playable_episode(episodes: &[Item]) -> Option<Item> {
-    episodes
-        .iter()
-        .filter(|e| e.playable())
-        .find(|e| e.user_data.as_ref().and_then(|u| u.played) != Some(true))
-        .or_else(|| episodes.iter().find(|e| e.playable()))
-        .cloned()
-}
-
-fn first_season(seasons: &[Item]) -> Option<&Item> {
-    seasons
-        .iter()
-        .find(|s| s.index_number != Some(0))
-        .or_else(|| seasons.first())
-}
-
-fn episode_season<'a>(episode: &'a Item, seasons: &'a [Item]) -> Option<&'a str> {
-    episode.season_id.as_deref().or_else(|| {
-        let number = episode.parent_index_number?;
-        seasons
-            .iter()
-            .find(|s| s.index_number == Some(number))
-            .map(|s| s.id.as_str())
-    })
 }
 
 #[derive(Clone, Copy)]
@@ -1241,46 +1216,13 @@ impl Library {
         };
         let item = item.clone();
         let seasons = self.state.seasons.clone();
-        let first = first_season(&seasons).map(|s| s.id.clone());
         let initial_season = season.clone();
+        let selected_season = season.clone();
         let offset = self.state.offset;
-        let on_first_page = offset == 0 && *season == first && self.state.page.is_some();
-        let fallback = self
-            .state
-            .page
-            .as_ref()
-            .and_then(|p| first_playable_episode(&p.items));
-        let ids: Vec<_> = self
-            .state
-            .page
-            .iter()
-            .flat_map(|p| &p.items)
-            .map(|e| e.id.clone())
-            .collect();
-        let current = season.clone();
+        let current_page = self.state.page.clone();
         self.state.series_target_error = false;
         let worker = cx.background_executor().spawn(async move {
-            let target = match server.series_target(&item.id)? {
-                Some(ep) => Some(ep),
-                None if on_first_page => fallback,
-                None => first_playable_episode(&server.children(&item, first.as_deref(), 0)?.items),
-            };
-            // A resume target may live in a different season or beyond the first page.
-            // A failure to locate its row must not prevent playing it from the header.
-            let page = target
-                .as_ref()
-                .filter(|ep| follow && !ids.contains(&ep.id))
-                .and_then(|ep| {
-                    let season = episode_season(ep, &seasons).map(str::to_owned).or(current);
-                    let (page, start) = server
-                        .children_page(&item, season.as_deref(), 0, Some(ep))
-                        .ok()?;
-                    page.items
-                        .iter()
-                        .any(|e| e.id == ep.id)
-                        .then_some((season, page, start))
-                });
-            anyhow::Ok((target, page))
+            server.series_resume(&item, &seasons, selected_season.as_deref(), current_page.as_ref(), offset, follow)
         });
         self.series_target_job = Some(cx.spawn_in(w, async move |view, cx| {
             let result = worker.await;
@@ -1290,7 +1232,7 @@ impl Library {
                     return;
                 };
                 match result {
-                    Ok((target, page)) => {
+                    Ok(SeriesResume { target, location }) => {
                         if follow
                             && *season == initial_season
                             && s.state.offset == offset
@@ -1300,10 +1242,10 @@ impl Library {
                             && s.state.scroll.offset().y == px(0.)
                             && s.focus.is_focused(w)
                         {
-                            if let Some((id, page, start)) = page {
-                                *season = id;
+                            if let Some(SeriesEpisodePage { season_id, page, offset }) = location {
+                                *season = season_id;
                                 s.state.page = Some(page);
-                                s.state.offset = start;
+                                s.state.offset = offset;
                                 if let Some(index) = s
                                     .state
                                     .seasons
