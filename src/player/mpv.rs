@@ -9,7 +9,11 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use libloading::Library;
+#[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
+#[cfg(target_os = "linux")]
+#[path = "../linux/video.rs"]
+mod video;
 
 use super::Status;
 use crate::preferences::{Channels, MpvSettings, ScalingQuality, Shader, SubtitleStyle};
@@ -276,23 +280,30 @@ pub struct Mpv {
     profile7: bool,
     fel: Option<FelProbe>,
     selection: Option<(Option<i32>, Option<i32>, Option<url::Url>)>,
+    #[cfg(target_os = "linux")]
+    video: Option<video::Video>,
     _library: Library,
 }
 
 impl Mpv {
     pub fn open(
-        hwnd: HWND,
+        #[cfg(target_os = "windows")] hwnd: HWND,
+        #[cfg(target_os = "linux")] _: (),
         request: &crate::jellyfin::PlayRequest,
         settings: &MpvSettings,
         endpoint: Option<&str>,
         buffer_seconds: Option<u32>,
     ) -> Result<Self> {
+        #[cfg(target_os = "windows")]
         let dir = env::current_exe()?
             .parent()
             .context("Missing executable directory")?
             .to_owned();
+        #[cfg(target_os = "windows")]
         let path = ["libmpv-2.dll", "mpv-2.dll"].iter().map(|name| dir.join(name)).find(|p| p.is_file())
             .context("Place the x64 libmpv DLL beside rustyfin.exe. The project’s scripts/Get-Mpv.ps1 installs it for a debug build.")?;
+        #[cfg(target_os = "linux")]
+        let path = "libmpv.so.2";
         unsafe {
             let lib = Library::new(path).context("Opening libmpv")?;
             let version = lib
@@ -354,6 +365,8 @@ impl Mpv {
                     request.subtitle_index,
                     request.external_subtitle.clone(),
                 )),
+                #[cfg(target_os = "linux")]
+                video: None,
                 _library: lib,
             };
             // The demuxer uses the larger of the local and network read-ahead targets.
@@ -375,6 +388,7 @@ impl Mpv {
                     .clamp(128 * 1024 * 1024, 1024 * 1024 * 1024)
             };
             for (key, value) in [
+                #[cfg(target_os = "windows")]
                 ("wid", (hwnd.0 as usize).to_string()),
                 ("cache", if disk_cache { "yes" } else { "auto" }.into()),
                 ("cache-secs", ahead.clone()),
@@ -386,9 +400,17 @@ impl Mpv {
                 ),
                 ("cache-pause-initial", "no".into()),
                 ("cache-pause-wait", "1".into()),
+                #[cfg(target_os = "windows")]
                 ("hwdec", "auto-safe".into()),
+                #[cfg(target_os = "windows")]
                 ("vo", "gpu-next".into()),
+                #[cfg(target_os = "linux")]
+                (
+                    "vo",
+                    if request.audio_only { "null" } else { "libmpv" }.into(),
+                ),
                 ("vid", if request.audio_only { "no" } else { "auto" }.into()),
+                #[cfg(target_os = "windows")]
                 ("ao", "wasapi".into()),
                 ("audio-device", super::endpoints::mpv_name(endpoint)),
                 (
@@ -426,6 +448,7 @@ impl Mpv {
                 ))
                 .with_context(|| format!("Setting mpv option {key}"))?;
             }
+            #[cfg(target_os = "windows")]
             if !request.audio_only {
                 if let Ok(cache) = crate::preferences::shader_cache_path()
                     && let Some(cache) = cache.to_str()
@@ -514,7 +537,20 @@ impl Mpv {
                     check(set(handle.as_ptr(), name.as_ptr(), value.as_ptr()))?;
                 }
             }
+            #[cfg(target_os = "linux")]
+            if !request.audio_only {
+                check(set(
+                    handle.as_ptr(),
+                    c"dither-depth".as_ptr(),
+                    c"8".as_ptr(),
+                ))?;
+            }
             check(initialize(handle.as_ptr())).context("Starting mpv")?;
+            #[cfg(target_os = "linux")]
+            if !request.audio_only {
+                player.video = Some(video::Video::new(handle.as_ptr(), &player._library)?);
+            }
+            #[cfg(target_os = "windows")]
             if !request.audio_only {
                 player.read_scaling_defaults()?;
                 check(request_log(handle.as_ptr(), c"v".as_ptr()))?;
@@ -539,7 +575,21 @@ impl Mpv {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
+        match self.video.as_mut() {
+            Some(video) => video.frame(width, height),
+            None => Ok(None),
+        }
+    }
+
     pub fn set_shader(&mut self, shader: Shader) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if shader != Shader::Off {
+            bail!(
+                "Shaders require a GPU video renderer. This Linux build uses software video rendering."
+            );
+        }
         if let Some(reason) = shader.disabled_reason() {
             bail!(reason);
         }
@@ -1040,6 +1090,8 @@ fn check(code: c_int) -> Result<()> {
 
 impl Drop for Mpv {
     fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        drop(self.video.take());
         unsafe { (self.destroy)(self.handle.as_ptr()) };
     }
 }

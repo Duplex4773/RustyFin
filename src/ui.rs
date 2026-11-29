@@ -11,6 +11,7 @@ mod episodes;
 mod explore;
 mod featured;
 mod formats;
+#[cfg(target_os = "windows")]
 mod gamepad;
 mod glass;
 mod history;
@@ -318,6 +319,14 @@ pub struct Library {
     unmuted_volume: f64,
     playing: Option<Item>,
     player: Option<Player>,
+    #[cfg(target_os = "linux")]
+    video_image: Option<std::sync::Arc<gpui::RenderImage>>,
+    #[cfg(target_os = "linux")]
+    closing: bool,
+    #[cfg(target_os = "linux")]
+    windowed_size: Option<Size<Pixels>>,
+    #[cfg(target_os = "linux")]
+    entered_fullscreen: bool,
     fullscreen_before_video: Option<bool>,
     failure: Option<playback::Retry>,
     generation: u64,
@@ -330,7 +339,29 @@ struct PasswordSignIn {
 
 impl Library {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let view = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                view.update(cx, |this, cx| this.close_linux_window(window, cx))
+                    .is_err()
+            });
+        }
         cx.observe_window_bounds(window, |s, w, cx| {
+            #[cfg(target_os = "linux")]
+            {
+                if w.is_fullscreen() {
+                    s.entered_fullscreen = true;
+                } else if std::mem::take(&mut s.entered_fullscreen)
+                    && let Some(size) = s
+                        .windowed_size
+                        .take()
+                        .filter(|size| *size != w.viewport_size())
+                {
+                    w.resize(size);
+                    return;
+                }
+            }
             if let Some(placement) = crate::window_placement::Placement::capture(w, cx) {
                 let delay = cx.background_executor().timer(Duration::from_millis(250));
                 s.placement_save = Some(cx.background_executor().spawn(async move {
@@ -389,14 +420,16 @@ impl Library {
             }
         })
         .detach();
-        let mut message = String::new();
-        let server = credentials::WindowsCredentials
+        #[cfg(target_os = "windows")]
+        let (server, message) = match credentials::DesktopCredentials
             .load()
             .and_then(|a| a.map(crate::jellyfin::restore).transpose())
-            .unwrap_or_else(|e| {
-                message = format!("Could not restore your sign-in. {e}");
-                None
-            });
+        {
+            Ok(server) => (server, String::new()),
+            Err(error) => (None, format!("Could not restore your sign-in. {error}")),
+        };
+        #[cfg(target_os = "linux")]
+        let (server, message) = (None, String::new());
         let mut view = Self {
             _accessibility: accessibility::Accessibility::attach(window, cx),
             focus: cx.focus_handle(),
@@ -474,12 +507,24 @@ impl Library {
             unmuted_volume: 1.,
             playing: None,
             player: None,
+            #[cfg(target_os = "linux")]
+            video_image: None,
+            #[cfg(target_os = "linux")]
+            closing: false,
+            #[cfg(target_os = "linux")]
+            windowed_size: None,
+            #[cfg(target_os = "linux")]
+            entered_fullscreen: false,
             fullscreen_before_video: None,
             failure: None,
             generation: 0,
         };
+        #[cfg(target_os = "windows")]
         gamepad::listen(window, cx);
+        #[cfg(target_os = "windows")]
         view.load_preferences();
+        #[cfg(target_os = "linux")]
+        view.restore_desktop_sign_in(window, cx);
         if view.server.is_some() {
             view.focus.focus(window, cx);
             view.load(window, cx);
@@ -659,31 +704,79 @@ impl Library {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    fn restore_desktop_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.work(
+            window,
+            cx,
+            || {
+                let vault = credentials::DesktopCredentials;
+                let profiles = vault.profiles()?;
+                let server = vault.load()?.map(crate::jellyfin::restore).transpose()?;
+                Ok((server, profiles))
+            },
+            |this, (server, profiles), window, cx| {
+                this.accounts = profiles;
+                this.server = server;
+                this.load_preferences();
+                if this.server.is_some() {
+                    this.focus.focus(window, cx);
+                    this.load(window, cx);
+                }
+                Ok(())
+            },
+        );
+    }
+
     fn finish_sign_in(
         &mut self,
         account: crate::jellyfin::Account,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let server = crate::jellyfin::restore(account.clone())?;
-        let new_profile = !self.accounts.iter().any(|a| a.key() == account.key())
-            && server
-                .profile_path()
-                .is_ok_and(|p| matches!(p.join("preferences.json").try_exists(), Ok(false)));
-        let saved = credentials::WindowsCredentials.save(&account);
-        self.password_sign_in = None;
-        self.server = Some(server);
-        self.focus.focus(window, cx);
-        self.load_preferences();
-        if new_profile {
-            self.prefs.home.featured.modes = [preferences::FeaturedMode::ForYou].into();
-            self.save_preferences(cx);
-        }
-        self.load(window, cx);
-        if let Err(e) = saved {
-            self.message =
-                format!("Signed in for this session. Windows could not save the credential. {e}");
-        }
+        let known = self
+            .accounts
+            .iter()
+            .any(|saved| saved.key() == account.key());
+        self.work(
+            window,
+            cx,
+            move || {
+                let server = crate::jellyfin::restore(account.clone())?;
+                let new_profile = !known
+                    && server.profile_path().is_ok_and(|path| {
+                        matches!(path.join("preferences.json").try_exists(), Ok(false))
+                    });
+                let saved = credentials::DesktopCredentials.save(&account);
+                Ok((server, account, new_profile, saved))
+            },
+            |this, (server, account, new_profile, saved), window, cx| {
+                if let Some(old) = this
+                    .accounts
+                    .iter_mut()
+                    .find(|old| old.key() == account.key())
+                {
+                    *old = account;
+                } else {
+                    this.accounts.push(account);
+                }
+                this.password_sign_in = None;
+                this.server = Some(server);
+                this.focus.focus(window, cx);
+                this.load_preferences();
+                if new_profile {
+                    this.prefs.home.featured.modes = [preferences::FeaturedMode::ForYou].into();
+                    this.save_preferences(cx);
+                }
+                this.load(window, cx);
+                if let Err(error) = saved {
+                    this.message = format!(
+                        "Signed in for this session. Could not save the credential. {error}"
+                    );
+                }
+                Ok(())
+            },
+        );
         Ok(())
     }
 
@@ -697,12 +790,20 @@ impl Library {
     }
 
     fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(e) = credentials::WindowsCredentials.clear() {
-            self.message = format!("Could not clear the saved sign-in. {e}");
-            cx.notify();
-            return;
-        }
-        self.clear_session(window, cx);
+        self.work(
+            window,
+            cx,
+            || {
+                let vault = credentials::DesktopCredentials;
+                vault.clear()?;
+                vault.profiles()
+            },
+            |this, profiles, window, cx| {
+                this.accounts = profiles;
+                this.clear_session(window, cx);
+                Ok(())
+            },
+        );
     }
 
     fn clear_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -736,27 +837,31 @@ impl Library {
         self.cancel_pairing(window, cx);
     }
 
-    fn choose_account(
-        &mut self,
-        a: crate::jellyfin::Account,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match crate::jellyfin::restore(a.clone()).and_then(|server| {
-            credentials::WindowsCredentials.save(&a)?;
-            Ok(server)
-        }) {
-            Ok(server) => {
-                self.clear_session(w, cx);
-                self.server = Some(server);
-                self.load_preferences();
-                self.navigate(Screen::Discover, w, cx);
-            }
-            Err(e) => {
-                self.message = e.to_string();
-                cx.notify();
-            }
-        }
+    fn choose_account(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self
+            .accounts
+            .iter()
+            .find(|account| account.key() == key)
+            .cloned()
+        else {
+            return;
+        };
+        self.work(
+            w,
+            cx,
+            move || {
+                let server = crate::jellyfin::restore(account.clone())?;
+                credentials::DesktopCredentials.save(&account)?;
+                Ok(server)
+            },
+            |this, server, w, cx| {
+                this.clear_session(w, cx);
+                this.server = Some(server);
+                this.load_preferences();
+                this.navigate(Screen::Discover, w, cx);
+                Ok(())
+            },
+        );
     }
 
     fn leave_view(&mut self, window: &Window, cx: &App) {
@@ -1360,7 +1465,7 @@ impl Library {
             return false;
         };
         match crate::jellyfin::restore(a.clone()).and_then(|server| {
-            credentials::WindowsCredentials.save(&a)?;
+            credentials::DesktopCredentials.save(&a)?;
             Ok(server)
         }) {
             Ok(server) => {
@@ -1438,6 +1543,13 @@ impl Library {
         let server = self
             .source_server(item.origin.as_deref())
             .context("This title’s Jellyfin account is unavailable.")?;
+        #[cfg(target_os = "linux")]
+        {
+            drop(self.player.take());
+            if let Some(image) = self.video_image.take() {
+                cx.drop_image(image, Some(window));
+            }
+        }
         match Player::open(window, &request, item, &self.prefs) {
             Ok(player) => {
                 if !player.audio_only {
@@ -1742,6 +1854,31 @@ impl Library {
             });
             self.message = format!("{} · {error:#}", request.format);
         }
+        cx.notify();
+    }
+
+    fn toggle_player_fullscreen(&mut self, window: &mut Window, cx: &App) {
+        #[cfg(target_os = "linux")]
+        if !window.is_fullscreen() && !window.is_maximized() {
+            self.windowed_size = Some(window.viewport_size());
+        }
+        crate::window_placement::fullscreen(window, cx, self.prefs.fullscreen_display.as_deref());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn close_linux_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        self.job = None;
+        self.stop();
+        window
+            .spawn(cx, async move |cx| {
+                crate::player::reporting::flush().await;
+                let _ = cx.update(|window, _| window.remove_window());
+            })
+            .detach();
         cx.notify();
     }
 
@@ -2231,7 +2368,9 @@ impl Library {
                 "exit" if self.player.as_ref().is_some_and(|p| p.panel_open) => {
                     self.back_player_menu(window, cx);
                 }
-                "exit" if key == "escape" && window.is_fullscreen() => window.toggle_fullscreen(),
+                "exit" if key == "escape" && window.is_fullscreen() => {
+                    self.toggle_player_fullscreen(window, cx)
+                }
                 "exit" => self.stop(),
                 "pause" => self.control(None, cx),
                 "mute" => self.volume(None, cx),
@@ -2239,11 +2378,7 @@ impl Library {
                 "quieter" => self.volume(Some(self.volume - 0.05), cx),
                 "back" => self.control(Some(-10.), cx),
                 "forward" => self.control(Some(10.), cx),
-                "fullscreen" => crate::window_placement::fullscreen(
-                    window,
-                    cx,
-                    self.prefs.fullscreen_display.as_deref(),
-                ),
+                "fullscreen" => self.toggle_player_fullscreen(window, cx),
                 "preview" => self.start_preview(window, cx),
                 "options" => self.toggle_player_menu(PlayerMenu::Settings, window, cx),
                 "episodes" if self.has_episode_drawer() => {
@@ -2340,7 +2475,7 @@ impl Library {
             }
             match key {
                 "escape" | "backspace" => self.back(window, cx),
-                "f11" => window.toggle_fullscreen(),
+                "f11" => self.toggle_player_fullscreen(window, cx),
                 "/" => self.navigate(Screen::Search(String::new()), window, cx),
                 _ if matches!(self.state.screen, Screen::Discover) => {
                     match (key, self.state.shelf) {

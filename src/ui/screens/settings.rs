@@ -415,7 +415,8 @@ impl Library {
         for (i, account) in self.accounts.iter().enumerate() {
             let selected =
                 active.is_some_and(|a| a.user == account.user && a.server == account.server);
-            let account = account.clone();
+            let account = account.profile();
+            let key = account.key();
             accounts = accounts.child(
                 self.settings_row(
                     cx,
@@ -432,7 +433,7 @@ impl Library {
                         arrow()
                     },
                 )
-                .on_click(cx.listener(move |s, _, w, cx| s.choose_account(account.clone(), w, cx))),
+                .on_click(cx.listener(move |s, _, w, cx| s.choose_account(&key, w, cx))),
             );
         }
         accounts.child(

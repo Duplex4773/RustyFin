@@ -305,7 +305,7 @@ impl Library {
             .audio_endpoint
             .as_ref()
             .and_then(|id| self.audio_devices.iter().find(|(key, _)| key == id))
-            .map_or("Windows default", |(_, name)| name);
+            .map_or(crate::player::DEFAULT_AUDIO_OUTPUT, |(_, name)| name);
         rows.push(
             self.navigate_setting(AudioOutput, device.to_owned(), cx)
                 .into_any_element(),
@@ -572,7 +572,7 @@ impl Library {
     fn menu_rows(&self, page: PlayerMenu, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match page {
             AudioOutput => {
-                std::iter::once((None, "Windows default".to_owned()))
+                std::iter::once((None, crate::player::DEFAULT_AUDIO_OUTPUT.to_owned()))
                     .chain(
                         self.audio_devices
                             .iter()

@@ -1,6 +1,7 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod anilist;
+#[cfg_attr(target_os = "linux", path = "linux/credentials.rs")]
 mod credentials;
 mod jellyfin;
 mod navigation_icons;
@@ -20,6 +21,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
         // Explorer launches the player without a console. Diagnostic commands
         // can still write to the terminal that invoked them.
+        #[cfg(target_os = "windows")]
         unsafe {
             use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
@@ -29,15 +31,19 @@ fn main() -> anyhow::Result<()> {
                 println!("RustyFin {VERSION}");
                 return Ok(());
             }
+            #[cfg(target_os = "windows")]
             Some("--diagnostics") => {
                 return player::diagnostics(std::env::args_os().nth(2), false, false);
             }
+            #[cfg(target_os = "windows")]
             Some("--probe-output") => {
                 return player::diagnostics(std::env::args_os().nth(2), true, false);
             }
+            #[cfg(target_os = "windows")]
             Some("--probe-mel") => {
                 return player::diagnostics(std::env::args_os().nth(2), false, true);
             }
+            #[cfg(target_os = "windows")]
             Some("--probe-mel-output") => {
                 return player::diagnostics(std::env::args_os().nth(2), true, true);
             }

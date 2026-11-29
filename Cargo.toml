@@ -9,7 +9,6 @@ license = "MIT"
 [dependencies]
 rustyfin-core = { path = "crates/core" }
 accesskit = "0.24.1"
-accesskit_windows = { version = "0.34.0", path = "vendor/accesskit_windows" }
 anyhow = "1"
 async-channel = "2"
 gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"] }
@@ -25,6 +24,13 @@ chrono = "0.4"
 tempfile = "3"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+
+discord-rich-presence = "1.1"
+dolby_vision = "3.4.0"
+memchr = "2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+accesskit_windows = { version = "0.34.0", path = "vendor/accesskit_windows" }
 windows-core = "0.61"
 windows = { version = "0.61", features = [
     "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Graphics", "Win32_Devices_Display", "Media", "Devices_Display_Core", "Foundation_Collections", "Foundation_Numerics", "Win32_Foundation",
@@ -33,9 +39,9 @@ windows = { version = "0.61", features = [
     "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
     "Win32_System_Console", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_XboxController",
 ] }
-discord-rich-presence = "1.1"
-dolby_vision = "3.4.0"
-memchr = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "848bff5841bcd87266adf68d297c18d2000e4321", default-features = false, features = ["wayland", "x11"] }
 
 [build-dependencies]
 embed-resource = "3"

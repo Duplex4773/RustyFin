@@ -1,9 +1,9 @@
 use std::{
     cell::Cell,
-    mem::size_of,
     rc::Rc,
     time::{Duration, Instant},
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::{
     Foundation::HWND,
     System::{
@@ -36,6 +36,17 @@ impl Performance {
         self.paints.set(0);
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn sample(&mut self) {
+        let now = Instant::now();
+        let elapsed = self
+            .sampled
+            .replace(now)
+            .map(|at| now.duration_since(at).as_secs_f64());
+        let paints = self.paints.replace(0);
+        self.ui_fps = elapsed.map(|seconds| f64::from(paints) / seconds);
+    }
+
     pub(super) fn due(&self) -> bool {
         self.enabled
             && self
@@ -43,6 +54,7 @@ impl Performance {
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
     }
 
+    #[cfg(target_os = "windows")]
     pub(super) fn sample(&mut self, hwnd: HWND, native: Option<&super::native::Native>) {
         let now = Instant::now();
         let elapsed = self
@@ -51,7 +63,7 @@ impl Performance {
             .map(|at| now.duration_since(at).as_secs_f64());
         let paints = self.paints.replace(0);
         self.ui_fps = elapsed.map(|seconds| f64::from(paints) / seconds);
-        let bytes = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let bytes = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         let mut counters = PROCESS_MEMORY_COUNTERS {
             cb: bytes,
             ..Default::default()

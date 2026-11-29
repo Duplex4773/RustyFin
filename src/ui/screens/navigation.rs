@@ -437,7 +437,7 @@ impl Library {
                     .child(bar)
                     .child(titlebar::drag_area(w).h(px(vertical_padding))),
             )
-            .when(!w.is_fullscreen(), |d| d.child(titlebar::buttons(w)))
+            .when(!w.is_fullscreen(), |d| d.child(titlebar::buttons(w, cx)))
             .when(!w.is_maximized() && !w.is_fullscreen(), |d| {
                 d.child(titlebar::top_resize_edge())
             })

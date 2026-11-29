@@ -328,7 +328,12 @@ mod tests {
 
 fn config(device: String) -> Result<ClientConfig> {
     Ok(ClientConfig {
-        device_name: "Windows".into(),
+        device_name: if cfg!(target_os = "linux") {
+            "Linux"
+        } else {
+            "Windows"
+        }
+        .into(),
         installation_id: device,
         app_version: crate::VERSION.into(),
         storage: crate::preferences::storage_roots()?,

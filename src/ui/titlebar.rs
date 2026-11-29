@@ -32,7 +32,7 @@ pub(super) fn drag_area(w: &Window) -> Div {
     })
 }
 
-pub(super) fn buttons(w: &Window) -> Div {
+pub(super) fn buttons(w: &Window, _cx: &Context<super::Library>) -> Div {
     use WindowControlArea::*;
     let maximized = w.is_maximized();
     let mut row = div()
@@ -89,12 +89,19 @@ pub(super) fn buttons(w: &Window) -> Div {
                     .text_color(rgb(0xd6dbe4))
                     .group_hover(id, |s| s.text_color(rgb(TEXT))),
             );
+        #[cfg(target_os = "linux")]
+        let button = button.on_click(_cx.listener(move |view, _, w, cx| match area {
+            Min => w.minimize_window(),
+            Max => w.zoom_window(),
+            Close => view.close_linux_window(w, cx),
+            _ => {}
+        }));
         row = row.child(accessibility::window_button(button, name, area));
     }
     row
 }
 
-pub(super) fn strip(w: &Window) -> Div {
+pub(super) fn strip(w: &Window, cx: &Context<super::Library>) -> Div {
     div()
         .relative()
         .occlude()
@@ -114,6 +121,6 @@ pub(super) fn strip(w: &Window) -> Div {
                 .pl(px(14.))
                 .child(crate::navigation_icons::waterline(78., 20.)),
         )
-        .child(buttons(w))
+        .child(buttons(w, cx))
         .when(!w.is_maximized(), |d| d.child(top_resize_edge()))
 }

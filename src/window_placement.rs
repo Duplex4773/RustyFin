@@ -64,6 +64,7 @@ impl Placement {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn fullscreen(w: &mut Window, cx: &App, preferred: Option<&str>) {
     use windows::{
         Win32::{
@@ -88,4 +89,9 @@ pub fn fullscreen(w: &mut Window, cx: &App, preferred: Option<&str>) {
         }
     }
     w.toggle_fullscreen();
+}
+
+#[cfg(target_os = "linux")]
+pub fn fullscreen(window: &mut Window, _: &App, _: Option<&str>) {
+    window.toggle_fullscreen();
 }

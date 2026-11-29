@@ -70,8 +70,8 @@ pub fn remove_secret(name: &str) -> Result<()> {
     }
     Ok(())
 }
-pub struct WindowsCredentials;
-impl crate::jellyfin::CredentialStore for WindowsCredentials {
+pub struct DesktopCredentials;
+impl crate::jellyfin::CredentialStore for DesktopCredentials {
     fn profiles(&self) -> Result<Vec<Account>> {
         let mut n = 0;
         let mut list = std::ptr::null_mut();

@@ -779,13 +779,7 @@ impl Library {
                     },
                 )
                 .track_focus(&self.menu_focus.fullscreen)
-                .on_click(cx.listener(|s, _, w, cx| {
-                    crate::window_placement::fullscreen(
-                        w,
-                        cx,
-                        s.prefs.fullscreen_display.as_deref(),
-                    )
-                })),
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_player_fullscreen(w, cx))),
             );
         let row = div()
             .w_full()
@@ -923,11 +917,7 @@ impl Library {
                     })
                     .on_click(cx.listener(|s, event: &ClickEvent, w, cx| {
                         if event.click_count() == 2 {
-                            crate::window_placement::fullscreen(
-                                w,
-                                cx,
-                                s.prefs.fullscreen_display.as_deref(),
-                            );
+                            s.toggle_player_fullscreen(w, cx);
                         }
                     })),
             );

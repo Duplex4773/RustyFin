@@ -70,9 +70,7 @@ impl Library {
     }
 
     pub(super) fn read_display(&mut self, w: &Window, cx: &mut Context<Self>) {
-        self.hdr = crate::player::parent(w)
-            .and_then(crate::player::HdrSettings::read)
-            .ok();
+        self.hdr = crate::player::hdr_settings(w);
         self.busy = false;
         cx.notify();
     }

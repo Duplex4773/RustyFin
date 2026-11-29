@@ -1,6 +1,7 @@
+use accesskit::{Action, Live, Node, NodeId, Rect, Role, Toggled};
+#[cfg(target_os = "windows")]
 use accesskit::{
-    Action, ActionData, ActionHandler, ActionRequest, ActivationHandler, Live, Node, NodeId, Rect,
-    Role, Toggled, Tree, TreeId, TreeUpdate,
+    ActionData, ActionHandler, ActionRequest, ActivationHandler, Tree, TreeId, TreeUpdate,
 };
 use gpui::{prelude::*, *};
 use gpui_component::input::{Input, InputState};
@@ -11,8 +12,10 @@ use std::{
     rc::{Rc, Weak},
 };
 
+#[cfg(target_os = "windows")]
 const ROOT: NodeId = NodeId(0);
 
+#[cfg(target_os = "windows")]
 fn slider_value(data: Option<ActionData>) -> Option<f64> {
     let value = match data? {
         ActionData::NumericValue(value) => value,
@@ -26,13 +29,16 @@ thread_local! {
     static WINDOW: RefCell<Weak<RefCell<Bridge>>> = RefCell::default();
 }
 
+#[cfg(target_os = "windows")]
 enum Message {
     Activated,
     Action(ActionRequest),
 }
 
+#[cfg(target_os = "windows")]
 struct Events(async_channel::Sender<Message>);
 
+#[cfg(target_os = "windows")]
 impl ActivationHandler for Events {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
         let _ = self.0.try_send(Message::Activated);
@@ -40,6 +46,7 @@ impl ActivationHandler for Events {
     }
 }
 
+#[cfg(target_os = "windows")]
 impl ActionHandler for Events {
     fn do_action(&mut self, request: ActionRequest) {
         let _ = self.0.try_send(Message::Action(request));
@@ -51,6 +58,7 @@ pub(super) struct Accessibility {
 }
 
 struct Bridge {
+    #[cfg(target_os = "windows")]
     adapter: accesskit_windows::SubclassingAdapter,
     active: bool,
     generation: u64,
@@ -109,11 +117,13 @@ pub(super) fn playback_focused(w: &Window, cx: &App, keyboard: bool) -> bool {
     state.playback_focus.is_some()
 }
 
+#[cfg(target_os = "windows")]
 impl Accessibility {
     pub(super) fn attach(w: &Window, cx: &mut Context<super::Library>) -> Option<Self> {
         let hwnd = crate::player::parent(w).ok()?;
         let (send, recv) = async_channel::unbounded();
         let bridge = Rc::new(RefCell::new(Bridge {
+            #[cfg(target_os = "windows")]
             adapter: accesskit_windows::SubclassingAdapter::new(
                 accesskit_windows::HWND(hwnd.0),
                 Events(send.clone()),
@@ -268,6 +278,7 @@ impl Accessibility {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn click(position: Point<Pixels>, w: &Window) {
     use windows::Win32::{
         Foundation::{LPARAM, WPARAM},
@@ -288,6 +299,7 @@ fn click(position: Point<Pixels>, w: &Window) {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub(super) fn frame() -> Option<impl IntoElement> {
     let bridge = bridge().filter(|bridge| bridge.borrow().active)?;
     Some(
@@ -320,6 +332,7 @@ pub(super) fn frame() -> Option<impl IntoElement> {
     )
 }
 
+#[cfg(target_os = "windows")]
 impl Bridge {
     fn publish(&mut self, w: &Window, cx: &App) -> Option<accesskit_windows::QueuedEvents> {
         let mut entries = std::mem::take(&mut self.entries);
@@ -720,4 +733,16 @@ fn slider(
         target,
         false,
     ))
+}
+
+#[cfg(target_os = "linux")]
+impl Accessibility {
+    pub(super) fn attach(_: &Window, _: &mut Context<super::Library>) -> Option<Self> {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn frame() -> Option<Div> {
+    None
 }

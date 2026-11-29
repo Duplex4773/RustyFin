@@ -412,13 +412,16 @@ impl Library {
         self.restore_seerr();
         self.restore_services();
         self.restore_anime();
-        self.accounts = credentials::WindowsCredentials
-            .profiles()
-            .unwrap_or_default();
-        if let Ok(Some(a)) = credentials::WindowsCredentials.load()
-            && !self.accounts.iter().any(|saved| saved.key() == a.key())
+        #[cfg(target_os = "windows")]
         {
-            self.accounts.push(a);
+            self.accounts = credentials::DesktopCredentials
+                .profiles()
+                .unwrap_or_default();
+            if let Ok(Some(a)) = credentials::DesktopCredentials.load()
+                && !self.accounts.iter().any(|saved| saved.key() == a.key())
+            {
+                self.accounts.push(a);
+            }
         }
         self.connected = self
             .server

@@ -547,13 +547,14 @@ impl Library {
         );
         use super::settings::section_stack;
         let mut outputs = choices();
-        for (i, (id, name)) in std::iter::once((None, "Windows default".to_owned()))
-            .chain(
-                self.audio_devices
-                    .iter()
-                    .map(|(id, n)| (Some(id.clone()), n.clone())),
-            )
-            .enumerate()
+        for (i, (id, name)) in
+            std::iter::once((None, crate::player::DEFAULT_AUDIO_OUTPUT.to_owned()))
+                .chain(
+                    self.audio_devices
+                        .iter()
+                        .map(|(id, n)| (Some(id.clone()), n.clone())),
+                )
+                .enumerate()
         {
             outputs = outputs.child(
                 self.settings_choice(

@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
 };
@@ -64,6 +65,7 @@ impl WheelMotion {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn wheel_lines() -> Option<u32> {
     let mut lines = 0u32;
     // SAFETY: SPI_GETWHEELSCROLLLINES writes one UINT.
@@ -96,6 +98,7 @@ pub(super) fn animations_enabled() -> bool {
     })
 }
 
+#[cfg(target_os = "windows")]
 fn read_animation_preference() -> bool {
     let mut enabled = windows::core::BOOL::default();
     // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL.
@@ -314,4 +317,14 @@ mod tests {
         b.advance(at(350), limit);
         assert_eq!(b.position, -limit);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn wheel_lines() -> Option<u32> {
+    Some(3)
+}
+
+#[cfg(target_os = "linux")]
+fn read_animation_preference() -> bool {
+    true
 }

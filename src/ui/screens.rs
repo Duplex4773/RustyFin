@@ -90,6 +90,7 @@ impl ViewState {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub(super) fn icon(code: &'static str, size: f32) -> Div {
     div()
         .flex_none()
@@ -97,6 +98,34 @@ pub(super) fn icon(code: &'static str, size: f32) -> Div {
         .text_size(px(size))
         .line_height(px(size + 2.))
         .child(code)
+}
+#[cfg(target_os = "linux")]
+pub(super) fn icon(code: &'static str, size: f32) -> Div {
+    let glyph = match code {
+        PLAY => "\u{25b6}",
+        PAUSE => "\u{2161}",
+        BACK => "\u{2190}",
+        NEXT | "\u{e70d}" => "\u{203a}",
+        PREV => "\u{2039}",
+        REFRESH => "\u{21bb}",
+        VIDEO => "\u{25a3}",
+        SORT => "\u{2195}",
+        "\u{e712}" => "\u{2026}",
+        "\u{e7f0}" => "CC",
+        "\u{e8d6}" => "\u{266b}",
+        "\u{e9e9}" => "\u{2699}",
+        "\u{e73f}" | "\u{e740}" => "\u{26f6}",
+        "\u{e73e}" => "\u{2713}",
+        "\u{e74d}" => "\u{00d7}",
+        "\u{e710}" => "+",
+        "\u{e71a}" | "\u{e74f}" | "\u{e767}" => "\u{266a}",
+        _ => "",
+    };
+    div()
+        .flex_none()
+        .text_size(px(size))
+        .line_height(px(size + 2.))
+        .child(glyph)
 }
 fn label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div()
@@ -1488,7 +1517,8 @@ impl Library {
                 );
             }
             for (i, a) in self.accounts.iter().enumerate() {
-                let account = a.clone();
+                let a = a.profile();
+                let key = a.key();
                 panel = panel.child(
                     pill(
                         ("saved-profile", i),
@@ -1500,9 +1530,7 @@ impl Library {
                         None,
                         false,
                     )
-                    .on_click(
-                        cx.listener(move |s, _, w, cx| s.choose_account(account.clone(), w, cx)),
-                    ),
+                    .on_click(cx.listener(move |s, _, w, cx| s.choose_account(&key, w, cx))),
                 );
             }
         }
@@ -1591,6 +1619,19 @@ impl Render for Library {
         } else if self.artwork.trickplay.active() {
             self.artwork.trickplay.clear(w, cx);
         }
+        #[cfg(target_os = "linux")]
+        let frame = {
+            let previous = match self.player.as_mut() {
+                Some(player) => player
+                    .video_frame(w)
+                    .and_then(|frame| self.video_image.replace(frame)),
+                None => self.video_image.take(),
+            };
+            if let Some(old) = previous {
+                cx.drop_image(old, Some(w));
+            }
+            self.video_image.clone()
+        };
         if let Some(p) = &self.player
             && let Some(opacity) = chrome_opacity
         {
@@ -1620,8 +1661,16 @@ impl Render for Library {
                     }
                 }));
             let video = div().size_full().relative().flex().flex_col();
+            #[cfg(target_os = "linux")]
+            let video = video.bg(gpui::black()).children(frame.map(|image| {
+                gpui::img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Fill)
+            }));
             return root
-                .when(!w.is_fullscreen(), |d| d.child(titlebar::strip(w)))
+                .when(!w.is_fullscreen(), |d| d.child(titlebar::strip(w, cx)))
                 .child(
                     div()
                         .relative()
@@ -1714,7 +1763,7 @@ impl Render for Library {
             d.child(self.artwork.glass.ambient())
         })
         .when(self.server.is_none() && !w.is_fullscreen(), |d| {
-            d.child(titlebar::strip(w))
+            d.child(titlebar::strip(w, cx))
         })
         .child(
             div()

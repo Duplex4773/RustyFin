@@ -1,29 +1,59 @@
 use crate::jellyfin::PlaybackEvent;
+#[cfg(target_os = "linux")]
+#[path = "../linux/platform.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+#[path = "../linux/reporting.rs"]
+pub(crate) mod reporting;
+#[cfg(target_os = "linux")]
+pub use linux::{
+    HdrSettings, OutputLost, SdrOutput, audio_devices, display_label, endpoints, hdr_settings,
+    local, prepare_route, sdr_output, transport,
+};
+
+#[cfg(target_os = "windows")]
+pub fn hdr_settings(window: &Window) -> Option<HdrSettings> {
+    parent(window).and_then(HdrSettings::read).ok()
+}
+#[cfg(target_os = "windows")]
 mod display;
+#[cfg(target_os = "windows")]
 mod endpoints;
+#[cfg(target_os = "windows")]
 pub use display::{HdrSettings, SdrOutput};
+#[cfg(target_os = "windows")]
 pub use endpoints::devices as audio_devices;
+#[cfg(target_os = "windows")]
 mod local;
 mod mel;
 pub use mel::LayerError;
 mod mpv;
 pub use mpv::Metric;
 pub use mpv::ShaderStatus;
+#[cfg(target_os = "windows")]
 mod native;
 mod performance;
+#[cfg(target_os = "windows")]
 mod refresh;
+#[cfg(target_os = "windows")]
 pub mod transport;
+#[cfg(target_os = "windows")]
 pub use native::OutputLost;
 
-use crate::jellyfin::{PlayRequest, Route};
+use crate::jellyfin::PlayRequest;
+#[cfg(target_os = "windows")]
+use crate::jellyfin::Route;
 use crate::preferences::Shader;
-use anyhow::{Context, Result, ensure};
+#[cfg(target_os = "windows")]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use gpui::Window;
+#[cfg(target_os = "windows")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{
-    sync::mpsc::{self, Sender},
-    time::{Duration, Instant},
-};
+#[cfg(target_os = "windows")]
+use std::sync::mpsc::{self, Sender};
+use std::time::{Duration, Instant};
+#[cfg(target_os = "windows")]
 use windows::{
     Win32::{
         Foundation::{HWND, RECT},
@@ -31,6 +61,11 @@ use windows::{
     },
     core::w,
 };
+
+#[cfg(target_os = "windows")]
+pub const DEFAULT_AUDIO_OUTPUT: &str = "Windows default";
+#[cfg(target_os = "linux")]
+pub const DEFAULT_AUDIO_OUTPUT: &str = "System default";
 
 const CONTROLS_IDLE: Duration = Duration::from_millis(2600);
 const CONTROLS_REVEAL: Duration = Duration::from_millis(150);
@@ -119,6 +154,7 @@ mod tests {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn display_label(id: gpui::DisplayId) -> Option<String> {
     let device =
         refresh::monitor_device(windows::Win32::Graphics::Gdi::HMONITOR(u64::from(id) as _))?;
@@ -129,10 +165,12 @@ pub fn display_label(id: gpui::DisplayId) -> Option<String> {
     Some(format!("Display {number}"))
 }
 
+#[cfg(target_os = "windows")]
 pub fn sdr_output(window: &Window) -> Option<SdrOutput> {
     display::sdr_output(parent(window).ok()?)
 }
 
+#[cfg(target_os = "windows")]
 pub fn prepare_route(
     request: &mut PlayRequest,
     sdr: Option<SdrOutput>,
@@ -169,9 +207,12 @@ pub struct Status {
 
 enum Engine {
     Mpv(mpv::Mpv),
+    #[cfg(target_os = "windows")]
     Native(native::Native),
 }
+#[cfg(target_os = "windows")]
 struct Surface(HWND);
+#[cfg(target_os = "windows")]
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
@@ -183,19 +224,25 @@ impl Drop for Surface {
 pub struct Player {
     // The engine must release its presentation resources before destroying the HWND.
     engine: Engine,
+    #[cfg(target_os = "windows")]
     surface: Surface,
     pub label: String,
     pub opening_request: PlayRequest,
     pub route_notice: Option<&'static str>,
     pub performance: performance::Performance,
+    #[cfg(target_os = "linux")]
+    frame_error: Option<anyhow::Error>,
     pub local_file: bool,
     buffered_local_file: bool,
     pub status: Status,
+    #[cfg(target_os = "windows")]
     refresh: Option<refresh::RefreshMatch>,
     pub transport: Option<transport::Transport>,
+    #[cfg(target_os = "windows")]
     report: Sender<(PlaybackEvent, f64, bool)>,
     reported_start: bool,
     last_report: Instant,
+    #[cfg(target_os = "windows")]
     surface_rect: RECT,
     opened: Instant,
     last_pointer: gpui::Point<gpui::Pixels>,
@@ -208,6 +255,7 @@ pub struct Player {
     pub pcm_volume: Option<f64>,
 }
 
+#[cfg(target_os = "windows")]
 pub(crate) fn parent(window: &Window) -> Result<HWND> {
     match HasWindowHandle::window_handle(window)
         .map_err(|e| anyhow::anyhow!("Reading the player window handle: {e}"))?
@@ -218,6 +266,7 @@ pub(crate) fn parent(window: &Window) -> Result<HWND> {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn surface_rect(window: &Window) -> RECT {
     let bounds = window.viewport_size();
     let scale = window.scale_factor();
@@ -234,10 +283,12 @@ impl Player {
     pub fn open(
         window: &Window,
         request: &PlayRequest,
-        item: &crate::jellyfin::Item,
+        #[cfg_attr(target_os = "linux", allow(unused_variables))] item: &crate::jellyfin::Item,
         prefs: &crate::preferences::Preferences,
     ) -> Result<Self> {
+        #[cfg(target_os = "windows")]
         let surface_rect = surface_rect(window);
+        #[cfg(target_os = "windows")]
         let surface = Surface(unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE,
@@ -263,14 +314,17 @@ impl Player {
         });
         let seekable = request.seekable;
         let online = request.reporter.is_some();
+        #[cfg(target_os = "windows")]
         let reporter = request.reporter.clone();
+        #[cfg(target_os = "windows")]
         let (report, rx) = mpsc::channel();
+        #[cfg(target_os = "windows")]
         std::thread::spawn(move || {
             for (event, position, paused) in rx {
                 if let Some(reporter) = &reporter
-                    && let Err(e) = reporter.report(event, position, paused)
+                    && reporter.report(event, position, paused).is_err()
                 {
-                    eprintln!("Jellyfin playback report failed: {e}");
+                    eprintln!("Jellyfin playback report failed.");
                 }
             }
         });
@@ -285,6 +339,7 @@ impl Player {
                 .any(|(available, _)| available == id)
         });
         let buffer_seconds = prefs.playback_buffer(!seekable);
+        #[cfg(target_os = "windows")]
         let (engine, label) = match &request.route {
             Route::Mpv
             | Route::MpvDolby
@@ -320,27 +375,46 @@ impl Player {
                 (Engine::Native(native), label)
             }
         };
+        #[cfg(target_os = "windows")]
         let transport =
             transport::Transport::new(parent(window)?, item, request.audio_only, seekable)
                 .map_err(|e| eprintln!("Windows media controls unavailable: {e:#}"))
                 .ok();
+        #[cfg(target_os = "linux")]
+        let (engine, label, transport) = (
+            Engine::Mpv(mpv::Mpv::open(
+                (),
+                request,
+                &prefs.mpv,
+                endpoint,
+                buffer_seconds,
+            )?),
+            String::from("mpv · software"),
+            None,
+        );
         let mut performance = performance::Performance::default();
         performance.set_enabled(prefs.performance_overlay);
         Ok(Self {
             transport,
+            #[cfg(target_os = "windows")]
             refresh: request
                 .frame_rate
                 .filter(|_| prefs.match_refresh && !request.audio_only)
                 .map(refresh::RefreshMatch::new),
             engine,
+            #[cfg(target_os = "windows")]
             surface,
             label,
             opening_request: request.clone(),
             route_notice: request.route.startup_notice(),
+            #[cfg(target_os = "linux")]
+            frame_error: None,
             local_file: !online,
             buffered_local_file: !online && buffer_seconds.is_none(),
             performance,
+            #[cfg(target_os = "windows")]
             report,
+            #[cfg(target_os = "windows")]
             surface_rect,
             reported_start: false,
             status: Status {
@@ -363,6 +437,32 @@ impl Player {
             caption_height: 0.,
             pcm_volume: None,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn video_frame(&mut self, window: &Window) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        if self.audio_only || self.frame_error.is_some() {
+            return None;
+        }
+        let size = window.viewport_size();
+        let scale = window.scale_factor();
+        let width = (f32::from(size.width) * scale).round().max(1.) as u32;
+        let height = (f32::from(size.height - crate::ui::titlebar::height(window)) * scale)
+            .round()
+            .max(1.) as u32;
+        let Engine::Mpv(mpv) = &mut self.engine;
+        if !self.status.paused || !self.status.video_presented {
+            window.request_animation_frame();
+        }
+        match mpv.frame(width, height) {
+            Ok(frame) => frame.map(|frame| {
+                std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)]))
+            }),
+            Err(error) => {
+                self.frame_error = Some(error);
+                None
+            }
+        }
     }
 
     pub fn wake_controls(&mut self) {
@@ -414,29 +514,36 @@ impl Player {
     }
 
     pub fn poll(&mut self, window: &Window) -> Result<()> {
-        if let Some(refresh) = &mut self.refresh {
-            refresh.update(self.surface.0, window.is_fullscreen());
+        #[cfg(target_os = "linux")]
+        if let Some(error) = self.frame_error.take() {
+            return Err(error);
         }
         self.pointer_moved(window.mouse_position(), window);
-        let rect = surface_rect(window);
-        if self.surface_rect != rect {
-            unsafe {
-                SetWindowPos(
-                    self.surface.0,
-                    None,
-                    rect.left,
-                    rect.top,
-                    rect.right,
-                    rect.bottom - rect.top,
-                    SWP_NOACTIVATE | SWP_NOZORDER,
-                )?;
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(refresh) = &mut self.refresh {
+                refresh.update(self.surface.0, window.is_fullscreen());
             }
-            if let Engine::Native(p) = &self.engine
-                && self.status.ready
-            {
-                p.resize()?;
+            let rect = surface_rect(window);
+            if self.surface_rect != rect {
+                unsafe {
+                    SetWindowPos(
+                        self.surface.0,
+                        None,
+                        rect.left,
+                        rect.top,
+                        rect.right,
+                        rect.bottom - rect.top,
+                        SWP_NOACTIVATE | SWP_NOZORDER,
+                    )?;
+                }
+                if let Engine::Native(p) = &self.engine
+                    && self.status.ready
+                {
+                    p.resize()?;
+                }
+                self.surface_rect = rect;
             }
-            self.surface_rect = rect;
         }
         let mut s = match &mut self.engine {
             Engine::Mpv(p) => {
@@ -447,6 +554,7 @@ impl Player {
                 }
                 status
             }
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => {
                 let status = p.poll()?;
                 self.label = p.label();
@@ -471,6 +579,7 @@ impl Player {
         );
         let pcm = match &self.engine {
             Engine::Mpv(p) => s.ready && p.has_pcm_output(),
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => s.ready && p.has_pcm_output(),
         };
         self.pcm_volume = pcm.then_some(self.pcm_volume.unwrap_or(1.));
@@ -478,11 +587,17 @@ impl Player {
         let last_position = self.status.position;
         self.status = s;
         if self.performance.due() {
-            let native = match &self.engine {
-                Engine::Native(p) => Some(p),
-                Engine::Mpv(_) => None,
-            };
-            self.performance.sample(self.surface.0, native);
+            #[cfg(target_os = "windows")]
+            {
+                let native = match &self.engine {
+                    #[cfg(target_os = "windows")]
+                    Engine::Native(p) => Some(p),
+                    Engine::Mpv(_) => None,
+                };
+                self.performance.sample(self.surface.0, native);
+            }
+            #[cfg(target_os = "linux")]
+            self.performance.sample();
         }
         if self.status.ended && self.status.position <= 0.0 {
             self.status.position = last_position;
@@ -490,6 +605,7 @@ impl Player {
         if self.status.ready && !self.reported_start {
             self.send(PlaybackEvent::Started);
             self.reported_start = true;
+            self.last_report = Instant::now();
         } else if self.status.ready
             && (pause_changed || self.last_report.elapsed() >= Duration::from_secs(10))
         {
@@ -499,6 +615,11 @@ impl Player {
         Ok(())
     }
     fn send(&self, event: PlaybackEvent) {
+        #[cfg(target_os = "linux")]
+        if let Some(reporter) = self.opening_request.reporter.clone() {
+            reporting::report(reporter, event, self.status.position, self.status.paused);
+        }
+        #[cfg(target_os = "windows")]
         let _ = self
             .report
             .send((event, self.status.position, self.status.paused));
@@ -507,6 +628,7 @@ impl Player {
         if self.pcm_volume.is_some() {
             match &self.engine {
                 Engine::Mpv(p) => p.set_volume(volume)?,
+                #[cfg(target_os = "windows")]
                 Engine::Native(p) => p.set_volume(volume)?,
             }
             self.pcm_volume = Some(volume);
@@ -523,6 +645,7 @@ impl Player {
 
     pub fn audio_output(&self) -> Option<String> {
         match &self.engine {
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => p.audio_output(),
             Engine::Mpv(p) => p.audio_output(),
         }
@@ -531,12 +654,16 @@ impl Player {
     pub fn metric(&self, metric: Metric) -> Option<&str> {
         match &self.engine {
             Engine::Mpv(p) => p.metric(metric),
+            #[cfg(target_os = "windows")]
             Engine::Native(_) => None,
         }
     }
 
     pub fn native_bitstream(&self) -> bool {
-        matches!(&self.engine, Engine::Native(n) if n.bitstreaming())
+        #[cfg(target_os = "windows")]
+        return matches!(&self.engine, Engine::Native(n) if n.bitstreaming());
+        #[cfg(target_os = "linux")]
+        false
     }
     pub fn switch_mpv_device(&self, id: Option<&str>) -> Result<bool> {
         if let Engine::Mpv(engine) = &self.engine {
@@ -550,6 +677,7 @@ impl Player {
     }
     pub(crate) fn caption_source(&self) -> Option<&local::LocalSource> {
         match &self.engine {
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => p.local_source(),
             Engine::Mpv(_) => None,
         }
@@ -600,6 +728,7 @@ impl Player {
     }
     pub fn supports_speed(&self, rate: f64) -> bool {
         match &self.engine {
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => p.supports_speed(rate),
             Engine::Mpv(_) => true,
         }
@@ -607,6 +736,7 @@ impl Player {
     pub fn speed(&self, rate: f64) -> Result<()> {
         match &self.engine {
             Engine::Mpv(p) => p.set_number("speed", rate),
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => p.speed(rate),
         }
     }
@@ -625,6 +755,7 @@ impl Player {
     pub fn toggle(&self) -> Result<()> {
         match &self.engine {
             Engine::Mpv(p) => p.toggle(),
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => p.toggle(),
         }
     }
@@ -636,6 +767,7 @@ impl Player {
         self.status.buffered_end = 0.;
         match &self.engine {
             Engine::Mpv(p) => p.seek(seconds),
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => p.seek(seconds),
         }
     }
@@ -648,6 +780,7 @@ impl Player {
         self.status.buffered_end = 0.;
         match &self.engine {
             Engine::Mpv(p) => p.seek_to(seconds.max(0.)),
+            #[cfg(target_os = "windows")]
             Engine::Native(p) => p.seek_to(seconds),
         }
     }
@@ -660,6 +793,7 @@ impl Drop for Player {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn diagnostics(file: Option<std::ffi::OsString>, probe_output: bool, mel: bool) -> Result<()> {
     use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
     unsafe {
