@@ -4,18 +4,9 @@ use rustyfin_core::jellyfin::{
     Account, CatalogQuery, ClientConfig, CredentialStore, MediaChoice, PlaybackEvent, Server,
 };
 use rustyfin_core::preferences::{self, Preferences, StorageRoots};
-use serde_json::{Value, json};
-use std::{
-    cell::RefCell,
-    io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-};
-
+use rustyfin_jellyfin_fixture::Fixture;
+use serde_json::json;
+use std::cell::RefCell;
 #[derive(Default)]
 struct Vault(RefCell<Option<Vec<u8>>>);
 impl CredentialStore for Vault {
@@ -39,134 +30,9 @@ impl CredentialStore for Vault {
     }
 }
 
-struct Fixture {
-    address: String,
-    reports: Arc<Mutex<Vec<(String, String, Value)>>>,
-    stop: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-impl Fixture {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let reports = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let shutdown = stop.clone();
-        let events = Arc::clone(&reports);
-        let worker = thread::spawn(move || {
-            for connection in listener.incoming() {
-                let mut stream = connection.unwrap();
-                if shutdown.load(Ordering::Acquire) {
-                    break;
-                }
-                let mut reader = BufReader::new(&stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                let target = line.split_whitespace().nth(1).unwrap();
-                let (prefix, path) = target.trim_start_matches('/').split_once('/').unwrap();
-                let host = match prefix {
-                    "east" => "Android",
-                    "west" => "Linux",
-                    _ => panic!("proxy prefix lost"),
-                };
-                let route = path.split('?').next().unwrap();
-                let mut auth = String::new();
-                let mut length = 0;
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    if header == "\r\n" {
-                        break;
-                    }
-                    let (name, value) = header.split_once(':').unwrap();
-                    if name.eq_ignore_ascii_case("authorization") {
-                        auth = value.trim().to_string();
-                    }
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse().unwrap();
-                    }
-                }
-                for value in [
-                    format!("Device=\"{host}\""),
-                    format!("DeviceId=\"install-{prefix}\""),
-                    "Version=\"2.1\"".into(),
-                ] {
-                    assert!(auth.contains(&value));
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                if !route.starts_with("Users/Authenticate") && !route.starts_with("QuickConnect/") {
-                    assert!(auth.contains(&format!("Token=\"secret-{prefix}\"")));
-                }
-                let item = json!({"Id":"film","Type":"Movie","Name":prefix,"UserData":{"PlaybackPositionTicks":420_000_000},"Chapters":[{"Name":"Opening","StartPositionTicks":0}]});
-                let response = match route {
-                    "QuickConnect/Initiate" => json!({"Code":"123456","Secret":"pairing"}),
-                    "QuickConnect/Connect" => {
-                        assert!(target.contains("secret=pairing"));
-                        json!({"Authenticated":true})
-                    }
-                    "Users/AuthenticateWithQuickConnect" => {
-                        assert_eq!(body["Secret"],"pairing");
-                        json!({"AccessToken":format!("secret-{prefix}"),"User":{"Id":"same-user","Name":prefix}})
-                    }
-                    "Users/AuthenticateByName" => {
-                        assert_eq!(body["Username"], prefix);
-                        assert_eq!(body["Pw"], "fixture-password");
-                        json!({"AccessToken":format!("secret-{prefix}"),"User":{"Id":"same-user","Name":prefix}})
-                    }
-                    "Items" => json!({"Items":[item], "TotalRecordCount":1}),
-                    "Items/film" => item,
-                    "MediaSegments/film" => json!({"Items":[]}),
-                    "Items/film/PlaybackInfo" => {
-                        assert!(target.contains("mediaSourceId=cut"));
-                        assert_eq!(body["EnableDirectPlay"], true);
-                        assert_eq!(body["EnableDirectStream"], false);
-                        assert_eq!(body["EnableTranscoding"], false);
-                        // Missing HEVC range metadata is sufficient for an original-file consumer.
-                        json!({"PlaySessionId":"same-session", "MediaSources":[
-                            {"Id":"other","Container":"mp4","SupportsDirectPlay":true},
-                            {"Id":"cut","Container":"mkv","SupportsDirectPlay":true,"MediaStreams":[
-                                {"Type":"Video","Codec":"hevc"},
-                                {"Type":"Audio","Index":1,"Codec":"aac"},
-                                {"Type":"Audio","Index":3,"Codec":"flac"}]}]})
-                    }
-                    "UserItems/film/UserData" => {
-                        assert_eq!(prefix, "west");
-                        assert_eq!(body["PlaybackPositionTicks"], 900_000_000);
-                        assert_eq!(body["Played"], false);
-                        Value::Null
-                    }
-                    "Sessions/Playing" | "Sessions/Playing/Progress" | "Sessions/Playing/Stopped" => {
-                        events.lock().unwrap().push((prefix.into(), route.into(), body));
-                        Value::Null
-                    }
-                    _ => panic!("unexpected Jellyfin path {route}"),
-                }.to_string();
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
-            }
-        });
-        Self {
-            address,
-            reports,
-            stop,
-            worker: Some(worker),
-        }
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect(&self.address);
-        if !thread::panicking() {
-            self.worker.take().unwrap().join().unwrap();
-        }
-    }
-}
-
 #[test]
 fn original_file_and_reports_follow_the_selected_account() -> Result<()> {
-    let fixture = Fixture::start();
+    let fixture = Fixture::start()?;
     let temp = tempfile::tempdir()?;
     let storage = StorageRoots {
         data: temp.path().join("profiles"),
@@ -179,10 +45,7 @@ fn original_file_and_reports_follow_the_selected_account() -> Result<()> {
             app_version: "2.1".into(),
             storage: storage.clone(),
         };
-        let server = Server::new(
-            &format!("http://{}/{prefix}", fixture.address),
-            config.clone(),
-        )?;
+        let server = Server::new(&fixture.url(prefix), config.clone())?;
         let vault = Vault::default();
         let account = if prefix == "east" {
             let pairing = server.pair()?.unwrap();
@@ -282,7 +145,30 @@ fn original_file_and_reports_follow_the_selected_account() -> Result<()> {
         900_000_000
     );
 
-    let reports = fixture.reports.lock().unwrap();
+    let calls = fixture.calls();
+    let sync: Vec<_> = calls
+        .iter()
+        .filter(|c| c.route == "UserItems/film/UserData")
+        .collect();
+    assert_eq!(sync.len(), 1);
+    assert_eq!(sync[0].account, "west");
+    assert_eq!(sync[0].progress, Some((900_000_000, false)));
+    for call in calls {
+        if call.route == "Items/film/PlaybackInfo" {
+            assert_eq!(call.selected_source.as_deref(), Some("cut"));
+        }
+        assert_eq!(
+            call.device,
+            if call.account == "east" {
+                "Android"
+            } else {
+                "Linux"
+            }
+        );
+        assert_eq!(call.installation, format!("install-{}", call.account));
+        assert_eq!(call.version, "2.1");
+    }
+    let reports = fixture.reports();
     assert_eq!(reports.len(), 6);
     for (i, (prefix, path, body)) in reports.iter().enumerate() {
         assert_eq!(prefix, ["east", "west"][i % 2]);

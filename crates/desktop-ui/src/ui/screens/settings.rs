@@ -311,43 +311,41 @@ impl Library {
     fn settings_overview(&self, wide: bool, cx: &mut Context<Self>) -> Div {
         use SettingsPage::*;
         let host = self.server.as_ref().map_or("", Server::host);
-        let experience = rows([
-            self.category(
+        let experience = group()
+            .child(self.category(
                 Playback,
                 PLAY,
-                "Dolby Vision, audio output and subtitles",
-                cx,
-            ),
-            self.category(
-                Display,
-                "\u{e7f4}",
-                if cfg!(windows) {
-                    "Monitor and Windows HDR settings"
+                if crate::player::PLAYBACK_CAPS.native_dolby {
+                    "Dolby Vision, audio output and subtitles"
                 } else {
-                    "Monitor and video output"
+                    "Video scaling, audio and subtitles"
                 },
                 cx,
-            ),
-            self.category(
+            ))
+            .when(crate::player::PLAYBACK_CAPS.display_controls, |d| {
+                d.child(self.category(Display, "\u{e7f4}", "Monitor and Windows HDR settings", cx))
+            })
+            .child(self.category(
                 Home,
                 "\u{e713}",
                 "Choose a recommendation provider and arrange shelves",
                 cx,
-            ),
-            self.settings_row(
-                cx,
-                "rotation",
-                "\u{e91b}",
-                "Rotate featured titles",
-                "Cycle through featured titles on Discover",
-                toggle(self.rotate),
-            )
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.rotate = !s.rotate;
-                s.dwell.reset();
-                s.save_preferences(cx);
-            })),
-        ]);
+            ))
+            .child(
+                self.settings_row(
+                    cx,
+                    "rotation",
+                    "\u{e91b}",
+                    "Rotate featured titles",
+                    "Cycle through featured titles on Discover",
+                    toggle(self.rotate),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.rotate = !s.rotate;
+                    s.dwell.reset();
+                    s.save_preferences(cx);
+                })),
+            );
         let connections = rows([
             self.category(Services, REFRESH, "Seerr, AniList, MDBList and Discord", cx),
             self.settings_row(

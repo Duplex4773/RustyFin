@@ -4,6 +4,7 @@ use crate::{
     jellyfin::{MediaChoice, Segment},
     preferences::{self, Shader},
 };
+use rustyfin_core::session::SessionRules;
 use std::collections::VecDeque;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -155,11 +156,9 @@ pub(super) struct Controls {
     pub episode_hover: Option<(EpisodeDirection, Instant)>,
     pub episode_focus: Option<(EpisodeDirection, Instant)>,
     pub next_lookup_finished: bool,
-    pub watching_credits: bool,
+    pub session: SessionRules,
     pub sleep: Option<Instant>,
     pub sleep_at_end: bool,
-    pub skipped: Option<u64>,
-    pub outro_deadline: Option<(u64, f64)>,
     pub warning: String,
     pub profile_notice: Option<(&'static str, Instant)>,
 }
@@ -169,44 +168,6 @@ pub(super) enum EpisodeDirection {
     Previous,
     Next,
 }
-impl Controls {
-    pub(super) fn auto_skip_target(&mut self, position: f64, offer_choice: bool) -> Option<f64> {
-        let Some(segment) = self
-            .segments
-            .iter()
-            .find(|s| matches!(s.kind.as_str(), "Intro" | "Outro") && s.active(position))
-        else {
-            self.skipped = None;
-            self.outro_deadline = None;
-            return None;
-        };
-        if self.skipped == Some(segment.start_ticks) {
-            return None;
-        }
-        if segment.kind == "Outro" {
-            if self.watching_credits {
-                return None;
-            }
-            if offer_choice {
-                // Count playback time, so pausing also pauses the credits decision.
-                let (marker, until) = self
-                    .outro_deadline
-                    .get_or_insert((segment.start_ticks, position + 10.));
-                if *marker != segment.start_ticks || position + 10. < *until {
-                    *marker = segment.start_ticks;
-                    *until = position + 10.;
-                }
-                if position < *until {
-                    return None;
-                }
-            }
-        }
-        self.skipped = Some(segment.start_ticks);
-        self.outro_deadline = None;
-        Some(segment.end_ticks as f64 / 10_000_000.)
-    }
-}
-
 pub(super) struct Retry {
     pub item: Item,
     pub choice: MediaChoice,
@@ -491,9 +452,7 @@ impl Library {
         self.controls.previous_episode = None;
         self.controls.episode_hover = None;
         self.controls.next_lookup_finished = false;
-        self.controls.watching_credits = false;
-        self.controls.outro_deadline = None;
-        self.controls.skipped = None;
+        self.controls.session = SessionRules::default();
         self.controls.profile_notice = None;
     }
 
@@ -1147,10 +1106,9 @@ impl Library {
         if !p.status.ready
             || p.panel_open
             || self.scrub.is_some()
-            || self.controls.watching_credits
-            || self.controls.sleep_at_end
-            || !self.playing.as_ref().is_some_and(|i| i.kind == "Episode")
-            || !in_credits(
+            || !self.controls.session.offer_next_during_credits(
+                self.playing.as_ref().is_some_and(|i| i.kind == "Episode"),
+                self.controls.sleep_at_end,
                 p.status.position,
                 p.status.duration,
                 &self.controls.segments,
@@ -1162,13 +1120,13 @@ impl Library {
     }
 
     pub(super) fn watch_credits(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.controls.watching_credits = true;
+        self.controls.session.watch_credits();
         self.focus.focus(w, cx);
         cx.notify();
     }
 
     pub(super) fn play_from_credits(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.credits_prompt().is_none() {
+        if self.credits_prompt().is_none() || !self.controls.session.claim_end() {
             return;
         }
         if let Some(player) = &mut self.player {
@@ -1318,57 +1276,6 @@ fn validate_shader_file(path: &std::path::Path) -> Result<()> {
         "The file does not contain an mpv shader hook."
     );
     Ok(())
-}
-
-fn in_credits(position: f64, duration: f64, segments: &[Segment]) -> bool {
-    duration > 0.
-        && position > 0.
-        && (segments
-            .iter()
-            .any(|s| s.kind == "Outro" && s.active(position))
-            || duration - position <= 15_f64.min(duration * 0.1))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Controls, Segment, in_credits};
-
-    fn marker(kind: &str, start: u64, end: u64) -> Segment {
-        Segment {
-            kind: kind.into(),
-            start_ticks: start * 10_000_000,
-            end_ticks: end * 10_000_000,
-        }
-    }
-
-    #[test]
-    fn credits_use_markers_and_a_short_tail_for_unmarked_episodes() {
-        let markers = [marker("Outro", 100, 110)];
-        assert!(in_credits(102., 300., &markers));
-        assert!(!in_credits(111., 300., &markers)); // Post-credits scene.
-        assert!(in_credits(289., 300., &[]));
-        assert!(!in_credits(5., 10., &[]));
-        assert!(!in_credits(0., 0., &[]));
-    }
-
-    #[test]
-    fn credit_choice_preserves_auto_skip_and_watch_credits_overrides_it() {
-        let mut controls = Controls {
-            segments: vec![marker("Intro", 5, 15), marker("Outro", 100, 140)],
-            ..Default::default()
-        };
-        assert_eq!(controls.auto_skip_target(6., true), Some(15.));
-        assert_eq!(controls.auto_skip_target(7., true), None);
-        assert_eq!(controls.auto_skip_target(101., true), None);
-        assert_eq!(controls.auto_skip_target(101., true), None);
-        assert_eq!(controls.auto_skip_target(110., true), None);
-        assert_eq!(controls.auto_skip_target(111., true), Some(140.));
-        controls.auto_skip_target(50., true);
-        controls.watching_credits = true;
-        assert_eq!(controls.auto_skip_target(120., false), None);
-        controls.watching_credits = false;
-        assert_eq!(controls.auto_skip_target(120., false), Some(140.));
-    }
 }
 
 #[cfg(test)]

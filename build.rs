@@ -43,11 +43,12 @@ fn main() {
         .expect("embedding the RustyFin application icon and version");
     }
     println!("cargo:rerun-if-changed=assets/shaders");
-    // Keep third-party shaders replaceable beside the executable, including
-    // their notices. OUT_DIR is under <profile>/build/<package>/out.
+    // Cargo's package directory can have a separate fingerprint directory.
+    // Keep the shaders and notices beside the executable in either layout.
     let shaders = out
         .ancestors()
-        .nth(3)
+        .find(|directory| directory.file_name().is_some_and(|name| name == "build"))
+        .and_then(|directory| directory.parent())
         .expect("Cargo profile directory")
         .join("shaders");
     fs::create_dir_all(&shaders).expect("creating the shader directory");

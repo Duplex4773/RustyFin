@@ -114,7 +114,7 @@ impl Library {
         {
             streams = streams.child(label(path.clone(), 13., MUTED));
         }
-        let native = self.prefs.windows_dolby && crate::jellyfin::native_dolby(source);
+        let native = crate::player::PLAYBACK_CAPS.native_dolby && self.prefs.windows_dolby && crate::jellyfin::native_dolby(source);
         for (i, track) in source.media_streams.iter().flatten().enumerate() {
             let text = track.label();
             streams = streams.child(label(format!("{}   {}", track.kind, text), 13., MUTED));
@@ -380,10 +380,10 @@ impl Library {
             .child(label(selected.description(), 14., BODY))
             .when(!selected.overrides().is_empty(), |d| d.child(overrides))
             .child(title("Dither depth · Automatic", 14.).mt_1())
-            .child(choices().child(label(display, 13., MUTED)).child(
+            .when(crate::player::PLAYBACK_CAPS.display_controls, |d| d.child(choices().child(label(display, 13., MUTED)).child(
                 self.settings_choice(cx, "refresh-scaling-display", "Refresh display", false)
                     .on_click(cx.listener(|s, _, w, cx| s.read_display(w, cx)))
-            ))
+            )))
             .child(label("Applies to the next mpv video. A selected shader takes priority until you switch it off. View the active dither depth in the Performance overlay.", 13., MUTED))
     }
 
@@ -651,7 +651,7 @@ impl Library {
             .child(section_card(
                 "Audio output",
                 group()
-                    .child(options(outputs)).child(label("Applies when playback starts.",13.,MUTED).px_3())
+                    .when(crate::player::PLAYBACK_CAPS.audio_endpoints, |d| d.child(options(outputs)).child(label("Applies when playback starts.",13.,MUTED).px_3()))
                     .child(passthrough)
                     .child(options(channels))
                     .child(audio),

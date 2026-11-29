@@ -1,3 +1,5 @@
 //! Shared Jellyfin client and profile storage. Network operations block; call them on a worker thread.
+pub mod downloads;
 pub mod jellyfin;
 pub mod preferences;
+pub mod session;

@@ -7,7 +7,7 @@ pub(super) const PANEL: u32 = SURFACE;
 const EDGE: f32 = 14.;
 const DOCK_PADDING: f32 = 10.;
 const DOCK_GAP: f32 = 4.;
-const CONTROLS_HEIGHT: f32 = OSD_MARGIN_BOTTOM
+pub(super) const CONTROLS_HEIGHT: f32 = OSD_MARGIN_BOTTOM
     + 2.
     + 2. * DOCK_PADDING
     + CLOCK_HEIGHT
@@ -823,7 +823,7 @@ impl Library {
         let segment = self.controls.segments.iter().find(|g| {
             (match g.kind.as_str() {
                 "Intro" => true,
-                "Outro" => !self.controls.watching_credits,
+                "Outro" => !self.controls.session.watching_credits(),
                 _ => show_bar,
             }) && g.active(p.status.position)
         })?;
@@ -848,7 +848,7 @@ impl Library {
                     if let Some(player) = &s.player
                         && end > player.status.position
                     {
-                        s.controls.skipped = Some(start);
+                        s.controls.session.mark_skipped(start);
                         s.seek_to(end, cx);
                     }
                 })),
@@ -1082,7 +1082,7 @@ impl Library {
                 || self.downloads.playing.is_some();
             let left = ((duration - time).max(0.) / self.controls.speed.max(0.25)).ceil() as u64;
             let heading = if !p.status.paused
-                && let Some((_, at)) = self.controls.outro_deadline
+                && let Some((_, at)) = self.controls.session.outro_deadline()
                 && at > time
                 && at < duration
             {

@@ -5,13 +5,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct SyncRule {
-    pub series: String,
-    pub name: String,
-    pub limit: usize,
-    pub specials: bool,
-}
+use rustyfin_core::downloads::{self, Coordinator, SyncRule};
 #[derive(Default)]
 pub(super) struct Downloads {
     pub records: Vec<Download>,
@@ -20,14 +14,12 @@ pub(super) struct Downloads {
     worker: Option<Task<()>>,
     pub rules: Vec<SyncRule>,
     rule_job: Option<Task<()>>,
-    last_rules: Option<Instant>,
+    coordinator: Coordinator,
     cancel: Arc<std::sync::atomic::AtomicBool>,
     sync: Option<Task<()>>,
     pub notice: String,
     pub playing: Option<Download>,
     pub queue: std::collections::VecDeque<Download>,
-    last_sync: Option<Instant>,
-    checkpoint: Option<Instant>,
 }
 impl Drop for Downloads {
     fn drop(&mut self) {
@@ -119,20 +111,10 @@ impl Library {
         let Some(path) = &self.downloads.profile else {
             return;
         };
-        let mut rules = self.downloads.rules.clone();
-        rules.retain(|r| r.series != series.id);
-        if limit > 0 {
-            rules.push(SyncRule {
-                series: series.id.clone(),
-                name: series.name.clone(),
-                limit,
-                specials,
-            });
-        }
-        match preferences::save(&path.join("sync-rules.json"), &rules) {
-            Ok(()) => {
+        match downloads::save_rule(path, &self.downloads.rules, series, limit, specials) {
+            Ok(rules) => {
                 self.downloads.rules = rules;
-                self.downloads.last_rules = None;
+                self.downloads.coordinator.rules_changed();
             }
             Err(e) => self.downloads.notice = e.to_string(),
         }
@@ -156,22 +138,7 @@ impl Library {
         self.work(
             w,
             cx,
-            move || {
-                let profile = server.profile_path()?;
-                let items = server.queue(None, Some(&parent), false)?;
-                let mut result = Ok(());
-                for item in items {
-                    if cancel.load(Ordering::Acquire) {
-                        break;
-                    }
-                    let choice = preferences::load(&preferences::item_path(&profile, &item.id))?;
-                    if let Err(e) = server.add_download(&item, &choice) {
-                        result = Err(e);
-                        break;
-                    }
-                }
-                Ok((Download::list(&profile)?, result))
-            },
+            move || downloads::enqueue_group(&server, &parent, &cancel),
             |s, (records, result), w, cx| {
                 s.downloads.records = records;
                 s.navigate(Screen::Downloads, w, cx);
@@ -180,13 +147,7 @@ impl Library {
         );
     }
     fn discover_downloads(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if self.downloads.rules.is_empty()
-            || self.downloads.rule_job.is_some()
-            || self
-                .downloads
-                .last_rules
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(15 * 60))
-        {
+        if self.downloads.rules.is_empty() || self.downloads.rule_job.is_some() {
             return;
         }
         let Some(server) = self.server.clone() else {
@@ -194,39 +155,12 @@ impl Library {
         };
         let rules = self.downloads.rules.clone();
         let cancel = self.downloads.cancel.clone();
-        self.downloads.last_rules = Some(Instant::now());
-        let task = cx.background_executor().spawn(async move {
-            let profile = server.profile_path()?;
-            let known: std::collections::HashSet<_> = Download::list(&profile)?
-                .into_iter()
-                .map(|d| d.item.id)
-                .collect();
-            for rule in rules {
-                if cancel.load(Ordering::Acquire) {
-                    break;
-                }
-                let series = server.item(&rule.series)?;
-                for ep in server
-                    .queue(None, Some(&series), false)?
-                    .into_iter()
-                    .filter(|i| {
-                        i.user_data.as_ref().and_then(|u| u.played) != Some(true)
-                            && (rule.specials || i.parent_index_number != Some(0))
-                    })
-                    .take(rule.limit)
-                {
-                    if cancel.load(Ordering::Acquire) {
-                        break;
-                    }
-                    if known.contains(&ep.id) {
-                        continue;
-                    }
-                    let choice = preferences::load(&preferences::item_path(&profile, &ep.id))?;
-                    server.add_download(&ep, &choice)?;
-                }
-            }
-            Download::list(&profile)
-        });
+        if !self.downloads.coordinator.begin_rules(Instant::now()) {
+            return;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { downloads::refresh_rules(&server, &rules, &cancel) });
         self.downloads.rule_job = Some(cx.spawn_in(w, async move |view, cx| {
             let result = task.await;
             let _ = view.update(cx, |s, cx| {
@@ -245,20 +179,8 @@ impl Library {
         else {
             return;
         };
-        if self.downloads.sync.is_none()
-            && self
-                .downloads
-                .last_sync
-                .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
-        {
-            self.downloads.last_sync = Some(Instant::now());
-            let pending: Vec<_> = self
-                .downloads
-                .records
-                .iter()
-                .filter(|d| d.dir(path).join("pending.json").exists())
-                .cloned()
-                .collect();
+        if self.downloads.sync.is_none() && self.downloads.coordinator.begin_sync(Instant::now()) {
+            let pending = downloads::pending(&self.downloads.records, path);
             if !pending.is_empty() {
                 let client = server.clone();
                 let work = cx
@@ -282,13 +204,7 @@ impl Library {
             }
             return;
         }
-        let Some(d) = self
-            .downloads
-            .records
-            .iter()
-            .find(|d| !d.ready(path) && !d.paused(path))
-            .cloned()
-        else {
+        let Some(d) = downloads::next_transfer(&self.downloads.records, path).cloned() else {
             return;
         };
         let state = Arc::new(Transfer::default());
@@ -346,7 +262,7 @@ impl Library {
             request.subtitle_size = self.prefs.subtitle_size;
             self.playing = Some(item);
             self.downloads.playing = Some(d);
-            self.downloads.checkpoint = Some(Instant::now());
+            self.downloads.coordinator.started(Instant::now());
             self.start_player(request, w, cx)
         });
         if let Err(e) = result {
@@ -363,23 +279,7 @@ impl Library {
         let Some(profile) = &self.downloads.profile else {
             return;
         };
-        let mut downloads: Vec<_> = self
-            .downloads
-            .records
-            .iter()
-            .filter(|d| {
-                d.ready(profile)
-                    && !d.removed(profile)
-                    && ((from.item.album_id.is_some() && from.item.album_id == d.item.album_id)
-                        || (from.item.series_id.is_some()
-                            && from.item.series_id == d.item.series_id))
-            })
-            .cloned()
-            .collect();
-        downloads.sort_by_key(|d| (d.item.parent_index_number, d.item.index_number));
-        let mut seen = std::collections::HashSet::new();
-        downloads.retain(|d| seen.insert(d.item.id.clone()));
-        let mut queue = std::collections::VecDeque::from(downloads);
+        let mut queue = downloads::offline_group(&self.downloads.records, from, profile);
         if let Some(first) = queue.pop_front() {
             self.play_download(first, w, cx);
             self.downloads.queue = queue;
@@ -387,20 +287,16 @@ impl Library {
     }
     pub(super) fn checkpoint_download(&mut self, ticks: u64, ended: bool, force: bool) {
         if let (Some(d), Some(profile)) = (&self.downloads.playing, &self.downloads.profile)
-            && (force
-                || self
-                    .downloads
-                    .checkpoint
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(10)))
-        {
-            self.downloads.checkpoint = Some(Instant::now());
-            if let Err(e) = d.progress(
+            && let Err(e) = self.downloads.coordinator.checkpoint(
+                d,
                 profile,
                 ticks,
-                ended || d.item.user_data.as_ref().and_then(|u| u.played) == Some(true),
-            ) {
-                self.downloads.notice = format!("Could not save offline progress. {e}");
-            }
+                ended,
+                force,
+                Instant::now(),
+            )
+        {
+            self.downloads.notice = format!("Could not save offline progress. {e}");
         }
     }
 }

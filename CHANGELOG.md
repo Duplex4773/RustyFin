@@ -2,6 +2,18 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.6 - 2026-11-29
+
+- Bottom-aligned mpv subtitles move above the desktop playback dock and return when it fades.
+- Linux playback settings show the audio and video options the host supports. GPU shader upscalers remain available with OpenGL.
+- Embedded mpv windows use a fixed player title throughout playback and episode changes, keeping authenticated stream URLs out of the Windows accessibility pane name.
+
+## 0.1.5 - 2026-11-29
+
+- Choosing **Watch credits** keeps the episode playing through the outro. At natural EOF, autoplay or an explicit queue can advance once. Sleep at end takes precedence. Jellyfin receives the stop on the account that supplied the episode.
+- The desktop player now uses shared Rust session rules, ordered playback reporting, a portable libmpv command/event client and profile-scoped download coordination. Windows keeps its native Dolby Vision route and Linux keeps its native video surface.
+- Added a local two-account Jellyfin fixture with playable media, artwork and range downloads for Windows, Android and Linux integration tests.
+
 ## 0.1.4 - 2026-11-29
 
 - Windows now launches the shared GPUI desktop crate. Linux can use the same Discover, library, title details, Settings and player screens, including their focus behavior, artwork and animations.

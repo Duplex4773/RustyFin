@@ -1067,7 +1067,7 @@ impl Library {
         let offset = self.state.offset;
         match self.state.screen.clone() {
             Screen::Discover => self.load_home(window, cx),
-            Screen::Settings(SettingsPage::Display | SettingsPage::Playback) => {
+            Screen::Settings(SettingsPage::Display | SettingsPage::Playback) if crate::player::PLAYBACK_CAPS.display_controls => {
                 self.read_display(window, cx)
             }
             Screen::Settings(_) => cx.notify(),
@@ -1631,15 +1631,22 @@ impl Library {
                             this.playback_error(&request, error, window, cx);
                         }
                         Ok(()) if player.status.ended => {
-                            this.anime_finished(window, cx);
-                            if this.controls.watching_credits
-                                || (this.controls.queue.is_none()
-                                    && this.downloads.queue.is_empty()
-                                    && !this.prefs.autoplay)
+                            let queued =
+                                this.controls.queue.is_some() || !this.downloads.queue.is_empty();
+                            let sleeping = this.controls.sleep_at_end
+                                || this.controls.sleep.is_some_and(|t| Instant::now() >= t);
+                            if let Some(action) =
+                                this.controls
+                                    .session
+                                    .on_end(this.prefs.autoplay, queued, sleeping)
                             {
-                                this.stop();
-                            } else {
-                                this.advance(window, cx);
+                                this.anime_finished(window, cx);
+                                match action {
+                                    rustyfin_core::session::EndAction::Advance => {
+                                        this.advance(window, cx)
+                                    }
+                                    rustyfin_core::session::EndAction::Stop => this.stop(),
+                                }
                             }
                         }
                         Ok(()) => {
@@ -1679,10 +1686,11 @@ impl Library {
                                     this.playing.as_ref().is_some_and(|i| i.kind == "Episode")
                                         && (has_next || lookup_pending)
                                         && !this.controls.sleep_at_end;
-                                if let Some(end) = this
-                                    .controls
-                                    .auto_skip_target(player.status.position, offer_choice)
-                                    && let Err(e) = player.seek_to(end)
+                                if let Some(end) = this.controls.session.auto_skip_target(
+                                    &this.controls.segments,
+                                    player.status.position,
+                                    offer_choice,
+                                ) && let Err(e) = player.seek_to(end)
                                 {
                                     this.controls.warning = e.to_string();
                                 }

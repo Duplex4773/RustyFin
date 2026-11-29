@@ -70,7 +70,7 @@ pub(super) struct Metrics {
 }
 
 impl Mpv {
-    pub(in crate::player) fn probe_performance(&mut self) {
+    pub fn probe_performance(&mut self) {
         let metrics = &mut self.metrics;
         if metrics.pending > 0
             || metrics
@@ -143,7 +143,7 @@ impl Mpv {
         }
     }
 
-    pub(in crate::player) fn metric(&self, metric: Metric) -> Option<&str> {
+    pub fn metric(&self, metric: Metric) -> Option<&str> {
         self.metrics.values.get(&metric).map(String::as_str)
     }
 }

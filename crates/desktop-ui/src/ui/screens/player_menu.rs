@@ -300,16 +300,18 @@ impl Library {
                     .into_any_element(),
             );
         }
-        let device = self
-            .prefs
-            .audio_endpoint
-            .as_ref()
-            .and_then(|id| self.audio_devices.iter().find(|(key, _)| key == id))
-            .map_or("System default", |(_, name)| name);
-        rows.push(
-            self.navigate_setting(AudioOutput, device.to_owned(), cx)
-                .into_any_element(),
-        );
+        if crate::player::PLAYBACK_CAPS.audio_endpoints {
+            let device = self
+                .prefs
+                .audio_endpoint
+                .as_ref()
+                .and_then(|id| self.audio_devices.iter().find(|(key, _)| key == id))
+                .map_or("Windows default", |(_, name)| name);
+            rows.push(
+                self.navigate_setting(AudioOutput, device.to_owned(), cx)
+                    .into_any_element(),
+            );
+        }
         if let Some(shader) = p.shader() {
             rows.push(
                 self.navigate_setting(Shaders, shader.label().to_owned(), cx)
@@ -571,8 +573,9 @@ impl Library {
 
     fn menu_rows(&self, page: PlayerMenu, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match page {
+            AudioOutput if !crate::player::PLAYBACK_CAPS.audio_endpoints => Vec::new(),
             AudioOutput => {
-                std::iter::once((None, "System default".to_owned()))
+                std::iter::once((None, "Windows default".to_owned()))
                     .chain(
                         self.audio_devices
                             .iter()
@@ -902,29 +905,34 @@ impl Library {
             .iter()
             .cloned()
             .map(Shader::Custom);
-        let rtx_selected = current == &Shader::RtxVsr;
-        let rtx_label = Shader::RtxVsr.label().to_owned();
-        let rtx_row = match p.rtx_support() {
-            Ok(()) => action_row(
-                "rtx-video-super-resolution",
-                rtx_label,
-                None,
-                Some(rtx_selected),
-            )
-            .when(rtx_selected, |d| self.initial_menu_button(d))
-            .on_click(cx.listener(move |s, _, _, cx| {
-                s.select_shader(
-                    if rtx_selected {
-                        Shader::Off
-                    } else {
-                        Shader::RtxVsr
-                    },
-                    cx,
-                );
-            })),
-            Err(reason) => unavailable_shader_row("rtx-video-super-resolution", rtx_label, reason),
-        };
-        let mut rows = vec![rtx_row.into_any_element()];
+        let mut rows = Vec::new();
+        if crate::player::PLAYBACK_CAPS.rtx_vsr {
+            let rtx_selected = current == &Shader::RtxVsr;
+            let rtx_label = Shader::RtxVsr.label().to_owned();
+            let rtx_row = match p.rtx_support() {
+                Ok(()) => action_row(
+                    "rtx-video-super-resolution",
+                    rtx_label,
+                    None,
+                    Some(rtx_selected),
+                )
+                .when(rtx_selected, |d| self.initial_menu_button(d))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.select_shader(
+                        if rtx_selected {
+                            Shader::Off
+                        } else {
+                            Shader::RtxVsr
+                        },
+                        cx,
+                    );
+                })),
+                Err(reason) => {
+                    unavailable_shader_row("rtx-video-super-resolution", rtx_label, reason)
+                }
+            };
+            rows.push(rtx_row.into_any_element());
+        }
         for (i, shader) in Shader::PRESETS.iter().cloned().chain(custom).enumerate() {
             let id = ("player-shader", i);
             let name = shader.label().to_owned();

@@ -1,0 +1,193 @@
+use anyhow::Result;
+use rustyfin_core::{
+    downloads::{self, Coordinator},
+    jellyfin::{ClientConfig, Server, offline::Transfer},
+    preferences::StorageRoots,
+    session::{EndAction, SessionReports, SessionRules},
+};
+use rustyfin_jellyfin_fixture::Fixture;
+use std::{
+    path::Path,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
+
+fn login(fixture: &Fixture, root: &Path, account: &str) -> Result<Server> {
+    let config = ClientConfig {
+        device_name: "Session test".into(),
+        installation_id: "fixture-install".into(),
+        app_version: "1".into(),
+        storage: StorageRoots {
+            data: root.join("profiles"),
+            cache: root.join("cache"),
+        },
+    };
+    let server = Server::new(&fixture.url(account), config.clone())?;
+    Server::restore(
+        server.authenticate_by_name(account, "fixture-password")?,
+        config,
+    )
+}
+
+#[test]
+fn watch_credits_advances_once_and_reports_to_the_episode_owner() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let active = login(&fixture, root.path(), "east")?;
+    let other = login(&fixture, root.path(), "west")?;
+    let collision = active.item("episode-1")?;
+    let selected = other.item("episode-1")?;
+    assert_eq!(collision.id, selected.id);
+    assert_ne!(collision.origin, selected.origin);
+    let owner = active
+        .source_server(
+            std::slice::from_ref(&other),
+            &[],
+            selected.origin.as_deref(),
+        )
+        .unwrap();
+    let media = owner.prepare_original(selected, None, None)?;
+    let mut reports = SessionReports::new(media.request.reporter);
+    let now = Instant::now();
+    assert!(reports.observe(false, 0., false, now).is_none());
+    reports.observe(true, 42., false, now).unwrap().deliver()?;
+    assert!(
+        reports
+            .observe(true, 43., false, now + Duration::from_secs(1))
+            .is_none()
+    );
+    reports
+        .observe(true, 101., false, now + Duration::from_secs(60))
+        .unwrap()
+        .deliver()?;
+    let mut rules = SessionRules::default();
+    assert!(rules.offer_next_during_credits(true, false, 101., 120., &media.segments));
+    assert_eq!(rules.auto_skip_target(&media.segments, 101., true), None);
+    rules.watch_credits();
+    assert!(!rules.offer_next_during_credits(true, false, 112., 120., &media.segments));
+    assert_eq!(rules.auto_skip_target(&media.segments, 119., true), None);
+    let mut advances = 0;
+    for _ in 0..2 {
+        if let Some(action) = rules.on_end(true, false, false) {
+            assert_eq!(action, EndAction::Advance);
+            reports.finish(120., false).unwrap().deliver()?;
+            let next = owner.next_episode(&media.item)?.unwrap();
+            assert_eq!(next.id, "episode-2");
+            let next = owner.prepare_original(next, None, None)?;
+            SessionReports::new(next.request.reporter)
+                .observe(true, 0., false, now)
+                .unwrap()
+                .deliver()?;
+            advances += 1;
+        }
+    }
+    assert_eq!(advances, 1);
+    assert!(reports.finish(120., false).is_none());
+    assert!(reports.observe(true, 120., false, now).is_none());
+    let events = fixture.reports();
+    assert_eq!(
+        events
+            .iter()
+            .map(|(_, path, _)| path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Sessions/Playing",
+            "Sessions/Playing/Progress",
+            "Sessions/Playing/Stopped",
+            "Sessions/Playing"
+        ]
+    );
+    assert!(
+        events
+            .iter()
+            .all(|(account, _, body)| account == "west" && body["PlaySessionId"] == "same-session")
+    );
+    assert_eq!(events[2].2["ItemId"], "episode-1");
+    assert_eq!(events[2].2["MediaSourceId"], "ep-cut-1");
+    assert_eq!(events[2].2["PositionTicks"], 1200000000);
+    assert_eq!(events[3].2["ItemId"], "episode-2");
+    Ok(())
+}
+#[test]
+fn watch_credits_respects_sleep_and_explicit_queues() {
+    for (autoplay, queue, sleep, expected) in [
+        (false, false, false, EndAction::Stop),
+        (false, true, false, EndAction::Advance),
+        (true, true, true, EndAction::Stop),
+    ] {
+        let mut rules = SessionRules::default();
+        rules.watch_credits();
+        assert_eq!(rules.on_end(autoplay, queue, sleep), Some(expected));
+        assert!(!rules.claim_end());
+    }
+    let mut rules = SessionRules::default();
+    assert!(rules.claim_end());
+    assert_eq!(rules.on_end(true, false, false), None);
+}
+#[test]
+fn series_downloads_use_the_profile_rule_and_checkpoint_schedule() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let server = login(&fixture, root.path(), "west")?;
+    let profile = server.profile_path()?;
+    let series = server.item("series")?;
+    let rules = downloads::save_rule(&profile, &[], &series, 1, false)?;
+    let cancel = AtomicBool::new(false);
+    let other = login(&fixture, root.path(), "east")?;
+    assert!(downloads::enqueue_group(&other, &series, &cancel).is_err());
+    let records = downloads::refresh_rules(&server, &rules, &cancel)?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(downloads::refresh_rules(&server, &rules, &cancel)?.len(), 1);
+    let d = downloads::next_transfer(&records, &profile).unwrap();
+    d.set_paused(&profile, true)?;
+    assert!(downloads::next_transfer(&records, &profile).is_none());
+    d.set_paused(&profile, false)?;
+    server.transfer(d, &Transfer::default())?;
+    assert!(downloads::next_transfer(&records, &profile).is_none());
+    let (all, result) = downloads::enqueue_group(&server, &series, &cancel)?;
+    result?;
+    assert_eq!(all.len(), 2);
+    assert_eq!(downloads::offline_group(&all, d, &profile).len(), 1);
+    let second = downloads::next_transfer(&all, &profile).unwrap();
+    // Simulate a saved prefix from a previous run using the fixture's stable ETag.
+    let original = std::fs::read(d.dir(&profile).join("original"))?;
+    let folder = second.dir(&profile);
+    std::fs::write(folder.join("partial"), &original[..128])?;
+    std::fs::write(
+        folder.join("partial.json"),
+        serde_json::to_vec(&serde_json::json!({"validator":r#""fixture-v1""#}))?,
+    )?;
+    server.transfer(second, &Transfer::default())?;
+    assert_eq!(std::fs::read(folder.join("original"))?, original);
+    assert!(fixture.calls().iter().any(|c| c.account == "west"
+        && c.route == "Items/ep-cut-2/Download"
+        && c.byte_range == "bytes=128-"));
+    assert_eq!(downloads::offline_group(&all, d, &profile).len(), 2);
+    let mut coordinator = Coordinator::default();
+    let now = Instant::now();
+    assert!(coordinator.begin_rules(now));
+    assert!(!coordinator.begin_rules(now));
+    coordinator.rules_changed();
+    assert!(coordinator.begin_rules(now));
+    assert!(coordinator.begin_sync(now));
+    assert!(!coordinator.begin_sync(now));
+    assert!(coordinator.begin_sync(now + Duration::from_secs(60)));
+    coordinator.started(now);
+    coordinator.checkpoint(d, &profile, 100, false, false, now)?;
+    assert!(downloads::pending(&all, &profile).is_empty());
+    coordinator.checkpoint(
+        d,
+        &profile,
+        200,
+        false,
+        false,
+        now + Duration::from_secs(10),
+    )?;
+    assert_eq!(downloads::pending(&all, &profile).len(), 1);
+    coordinator.checkpoint(d, &profile, 300, true, true, now + Duration::from_secs(11))?;
+    assert_eq!(
+        d.item_with_progress(&profile)?.user_data.unwrap().played,
+        Some(true)
+    );
+    Ok(())
+}
