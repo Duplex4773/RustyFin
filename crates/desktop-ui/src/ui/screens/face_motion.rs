@@ -114,18 +114,22 @@ impl RenderOnce for MotionFace {
 }
 
 pub(super) fn raised_bounds(slot: Bounds<Pixels>, value: f32) -> Bounds<Pixels> {
-    if value == 0. {
+    if value == 0. || !scrolling::animations_enabled() {
         return slot;
     }
-    let lift = if scrolling::animations_enabled() {
-        value
-    } else {
-        0.
-    };
-    let dx = slot.size.width * (0.015 * lift);
-    let dy = slot.size.height * (0.015 * lift);
+    lift_bounds(slot, value)
+}
+
+fn lift_bounds(slot: Bounds<Pixels>, value: f32) -> Bounds<Pixels> {
+    let grow_x = slot.size.width * 0.015;
+    let grow_y = slot.size.height * 0.015;
+    let rise = px(2.);
+    // The zoom and translation share the space above the artwork. Leave room for rounding.
+    let lift = value * (px(POSTER_HEADROOM - 0.5) / (grow_y + rise)).min(1.);
+    let dx = grow_x * lift;
+    let dy = grow_y * lift;
     Bounds::new(
-        slot.origin - point(dx, dy + px(2. * lift)),
+        slot.origin - point(dx, dy + rise * lift),
         size(slot.size.width + dx * 2., slot.size.height + dy * 2.),
     )
 }
@@ -174,17 +178,8 @@ pub(super) fn art_actions(
             focus: None,
             duration: (0.205, 0.175),
             draw: Box::new(move |t| {
-                let lift = if scrolling::animations_enabled() {
-                    t
-                } else {
-                    0.
-                };
                 div().relative().size_full().child(
-                    raised_art(art, slot, t)
-                        .when(lift > 0., |d| {
-                            d.layer_scale(1. + 0.03 * lift)
-                                .layer_translate(point(px(0.), px(-2. * lift)))
-                        })
+                    raised_art(art, raised_bounds(slot, t), t)
                         .when_some(action.filter(|_| t > 0.), |d, button| {
                             d.child(
                                 div()
@@ -215,7 +210,21 @@ pub(super) fn art_actions(
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Instant, Spring};
+    use super::{Bounds, Duration, Instant, POSTER_HEADROOM, Spring, lift_bounds, point, px, size};
+
+    #[test]
+    fn card_artwork_keeps_its_top_inside_the_reserved_space_at_full_lift() {
+        for (width, height) in [(232., 130.), (155., 233.), (254., 381.), (360., 540.)] {
+            let slot = Bounds::new(
+                point(px(24.), px(POSTER_HEADROOM)),
+                size(px(width), px(height)),
+            );
+            let raised = lift_bounds(slot, 1.);
+            assert_eq!(lift_bounds(slot, 0.), slot);
+            assert!(raised.top() >= px(0.49) && raised.top() < slot.top());
+            assert!(raised.size.width > slot.size.width && raised.size.height > slot.size.height);
+        }
+    }
 
     #[test]
     fn focus_spring_retargets_in_place_and_snaps_for_reduced_motion() {

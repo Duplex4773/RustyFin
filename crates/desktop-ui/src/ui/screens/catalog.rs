@@ -114,7 +114,7 @@ impl Library {
                 Screen::Library(Tab::Browse | Tab::Recommended, _)
             );
         let image_height = (layout.card_width * if square { 1. } else { 1.5 }).round();
-        let row_height = image_height + 33. + POSTER_LIFT;
+        let row_height = image_height + 33. + POSTER_HEADROOM;
         if self.catalog_preview_visible() && !self.state.screen.spotlight() {
             // A short gallery's tray sits immediately below its last row.
             // Longer libraries keep the tray visible as the wall scrolls.
@@ -271,7 +271,7 @@ impl Library {
                     div()
                         .flex_none()
                         .w(px(layout.card_width))
-                        .mt(px(POSTER_LIFT))
+                        .mt(px(POSTER_HEADROOM))
                         .h(px(image_height))
                         .rounded(px(8.))
                         .bg(rgb(SURFACE)),

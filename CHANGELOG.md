@@ -9,6 +9,7 @@ Entries are grouped by development build, newest first. Builds tested locally an
 - Keep Linux video playing when no audio device can open. The player shows a warning and can advance after Watch credits.
 - Keep the Up next card and all credits actions inside the desktop player at fractional display scaling.
 - Confirm active shaders in the Linux OpenGL player and show the measured shader pass timings in the performance overlay.
+- Keep the top edge of posters and thumbnails visible when a card lifts on hover or focus.
 
 ## 0.1.11 - 2026-11-29
 
