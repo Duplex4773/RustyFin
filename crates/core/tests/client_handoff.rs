@@ -170,11 +170,18 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
     );
     assert!(fixture.reports().is_empty());
 
-    let mut reports = SessionReports::new(Some(sdr.reporter));
+    let renderer = sdr.into_renderer_input();
+    assert_eq!(renderer.source.id, "unsupported-cut");
+    assert_eq!(renderer.audio_index, Some(3));
+    assert!(renderer.seekable);
+    let before_retry = recent_calls().len();
+    assert!(renderer.request_server_sdr().is_err());
+    assert_eq!(recent_calls().len(), before_retry);
+    let mut reports = SessionReports::new(renderer.reporter);
     let now = Instant::now();
-    assert!(reports.observe(false, sdr.resume, false, now).is_none());
+    assert!(reports.observe(false, renderer.resume, false, now).is_none());
     reports
-        .observe(true, sdr.resume, false, now)
+        .observe(true, renderer.resume, false, now)
         .unwrap()
         .deliver()?;
     assert!(
@@ -191,7 +198,7 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
     for ((prefix, _, body), position) in recorded.iter().zip([420_000_000, 450_000_000]) {
         assert_eq!(prefix, "west");
         assert_eq!(body["ItemId"], "fallback-film");
-        assert_eq!(body["PlaySessionId"], sdr.session);
+        assert_eq!(body["PlaySessionId"], renderer.session);
         assert_eq!(body["MediaSourceId"], "unsupported-cut");
         assert_eq!(body["PositionTicks"], position);
         assert_eq!(body["PlayMethod"], "Transcode");

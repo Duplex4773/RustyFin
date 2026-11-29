@@ -17,6 +17,34 @@ pub struct SdrPlayback {
     pub external_subtitle: Option<Url>,
 }
 
+impl SdrPlayback {
+    /// Adapt the negotiated stream to existing renderers that accept `OriginalPlayback`.
+    /// The track indices still describe the source edition, not the HLS rendition.
+    pub fn into_renderer_input(self) -> OriginalPlayback {
+        let subtitle_track = self
+            .subtitle_index
+            .and_then(|index| self.source.subtitle_track(index))
+            .cloned();
+        OriginalPlayback {
+            url: self.url,
+            source: self.source,
+            session: self.session,
+            item: self.item,
+            resume: self.resume,
+            format: "H.264 SDR".into(),
+            audio_index: self.audio_index,
+            subtitle_index: self.subtitle_index,
+            subtitle_track,
+            external_subtitle: self.external_subtitle,
+            audio_only: false,
+            frame_rate: None,
+            seekable: true,
+            reporter: Some(self.reporter),
+            _live: None,
+        }
+    }
+}
+
 impl OriginalPlayback {
     /// Explicitly negotiate a server SDR fallback using this file's authenticated account.
     pub fn request_server_sdr(&self) -> Result<SdrPlayback> {
@@ -28,6 +56,10 @@ impl OriginalPlayback {
             .reporter
             .as_ref()
             .context("This offline file needs a local renderer with Dolby Vision reshaping.")?;
+        ensure!(
+            !reporter.transcoded,
+            "This session already uses Jellyfin SDR playback."
+        );
         ensure!(
             self.item == reporter.ids.0 && self.source.id == reporter.ids.1,
             "The playback item or edition no longer matches its reporting session."
