@@ -44,9 +44,9 @@ To package that release, install Inno Setup 6.3 or newer and run `.\scripts\Buil
 
 ## Build versions
 
-Windows development builds start at `0.1.0`. Run `.\scripts\Build.ps1` for each new build. Debug and Release share one patch sequence in the checkout. The script records the version in `VERSION` after Cargo succeeds and the executable reports the expected version. A failed build leaves that number available for the retry. Include `VERSION` with the project changes when committing a build.
+Main / Windows sets the shared three-part version in `VERSION`. Regular Windows, Linux and Android builds from that shared source all use it. If Linux or Android needs a platform hotfix on that source, its build adds a fourth component. The first Android hotfix on `0.1.13` is `0.1.13.1`, and Linux has its own counter.
 
-Tests, checks and direct Cargo builds use the recorded version. To identify a build, open Settings, check the executable’s Windows file properties, or run `rustyfin.exe --version`. Use the script’s `-Version` option for an intentional milestone such as the first stable `1.0.0`.
+Every fix applied to Main / Windows advances the shared patch number by one, including Windows-only fixes. Run `.\scripts\Build.ps1 -NextPatch` when preparing the fix and commit the updated `VERSION` with it. The script records the new base after a successful build and executable version check. Use `-Version <new-base>` for a deliberate milestone. Regular rebuilds use the recorded version. The desktop app shows its version in Settings and reports it with `rustyfin --version`. See the [publishing handoff](CONTRIBUTING.md#github-publishing) for hotfix builds.
 
 The UI and widgets in the [shared GPUI desktop crate](crates/desktop-ui/README.md) use one renderer. Cargo locks the Sonora GPUI revision, and the vendored GPUI Component 0.11.0 preserves font letter spacing when rendering input gutters. The vendored Windows backend from that revision draws the GPUI overlay above native video child windows. [Sonora GPUI source](https://github.com/sonorahq/gpui/tree/848bff5841bcd87266adf68d297c18d2000e4321)
 

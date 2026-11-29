@@ -6,6 +6,16 @@ plugins {
 
 val nativeHdr = providers.gradleProperty("rustyfinNativeHdr").orElse("false").get().toBoolean()
 val releaseJnaAar = providers.gradleProperty("rustyfinReleaseJnaAar")
+val sharedVersion = providers.fileContents(rootProject.layout.projectDirectory.file("../VERSION"))
+    .asText.get().trim()
+require(Regex("(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}").matches(sharedVersion) &&
+    sharedVersion.split('.').all { (it.toIntOrNull() ?: Int.MAX_VALUE) <= 65535 }) {
+    "VERSION must have three components that fit in 16 bits."
+}
+val hotfix = providers.gradleProperty("rustyfinHotfix").orNull
+require(hotfix == null || Regex("[1-9][0-9]*").matches(hotfix)) {
+    "rustyfinHotfix must be a positive build counter without leading zeros."
+}
 if (nativeHdr) layout.buildDirectory.set(layout.projectDirectory.dir("build/native-hdr"))
 
 android {
@@ -19,7 +29,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = if (hotfix == null) sharedVersion else "$sharedVersion.$hotfix"
         ndk.abiFilters += providers.gradleProperty("rustyfinAbis")
             .orElse("arm64-v8a,x86_64").get().split(",")
     }

@@ -2,7 +2,8 @@ param(
     [string]$Ndk = $env:ANDROID_NDK_HOME,
     [ValidateSet('arm64-v8a','x86_64')][string[]]$Abi = @('arm64-v8a','x86_64'),
     [switch]$NativeHdrPrototype,
-    [switch]$Release
+    [switch]$Release,
+    [ValidatePattern('^[1-9][0-9]*\z')][string]$Hotfix
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -46,14 +47,17 @@ New-Item -ItemType Directory -Force $brand | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'assets\brand\waterline.png') -Destination $brand
 $env:CARGO_TARGET_DIR = Join-Path $PSScriptRoot '.gradle\rust-target'
 $cache = Join-Path $env:LOCALAPPDATA 'RustyFinAndroidTools'
-$releaseGradleOptions = @()
+$gradleOptions = @()
+if ($PSBoundParameters.ContainsKey('Hotfix')) {
+    $gradleOptions += "-PrustyfinHotfix=$Hotfix"
+}
 if ($Release) {
     $jnaAar = Join-Path $cache 'jna-5.17.0-rustyfin-release.aar'
     $jnaHash = '924490970ABE18BE543291CF0BC3F7FC7D5941C3967BACFC78DC3F6C25548100'
     if (!(Test-Path -LiteralPath $jnaAar) -or (Get-FileHash -LiteralPath $jnaAar).Hash -ne $jnaHash) {
         throw 'Install the verified JNA release AAR in the RustyFin Android tools cache. See android/README.md.'
     }
-    $releaseGradleOptions = @("-PrustyfinReleaseJnaAar=$jnaAar")
+    $gradleOptions += "-PrustyfinReleaseJnaAar=$jnaAar"
 }
 $mpvRelease = '2026-09-17'
 $mpv = Join-Path $cache "mpv-android-$mpvRelease.apk"
@@ -121,7 +125,7 @@ try {
     Pop-Location
 }
 $hdr = $NativeHdrPrototype.ToString().ToLowerInvariant()
-& (Join-Path $PSScriptRoot 'gradlew.bat') -p $PSScriptRoot $assembleTask "-PrustyfinAbis=$($Abi -join ',')" "-PrustyfinNativeHdr=$hdr" @releaseGradleOptions
+& (Join-Path $PSScriptRoot 'gradlew.bat') -p $PSScriptRoot $assembleTask "-PrustyfinAbis=$($Abi -join ',')" "-PrustyfinNativeHdr=$hdr" @gradleOptions
 if ($NativeHdrPrototype) {
     $prototype = Join-Path $build 'outputs\prototype'
     New-Item -ItemType Directory -Force $prototype | Out-Null

@@ -1,34 +1,49 @@
 use std::{env, fs, io, path::PathBuf};
 
+fn is_base_version(value: &str) -> bool {
+    value.split('.').count() == 3
+        && value.split('.').all(|part| {
+            part.parse::<u16>()
+                .is_ok_and(|number| number.to_string() == part)
+        })
+}
+
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     println!("cargo:rerun-if-env-changed=RUSTYFIN_BUILD_VERSION");
     println!("cargo:rerun-if-changed=VERSION");
-    let version = env::var("RUSTYFIN_BUILD_VERSION").unwrap_or_else(|_| {
-        match fs::read_to_string("VERSION") {
-            Ok(value) => value.trim().to_owned(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                env!("CARGO_PKG_VERSION").into()
-            }
-            Err(error) => panic!("reading VERSION: {error}"),
-        }
-    });
-    let parts: Vec<_> = version.split('.').collect();
+    let base = match fs::read_to_string("VERSION") {
+        Ok(value) => value.trim().to_owned(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => env!("CARGO_PKG_VERSION").into(),
+        Err(error) => panic!("reading VERSION: {error}"),
+    };
     assert!(
-        parts.len() == 3
-            && parts.iter().all(|part| {
-                part.parse::<u16>()
-                    .is_ok_and(|number| number.to_string() == *part)
-            }),
-        "invalid RustyFin build version: {version}"
+        is_base_version(&base),
+        "invalid RustyFin base version: {base}"
     );
+    let version = env::var("RUSTYFIN_BUILD_VERSION").unwrap_or_else(|_| base.clone());
+    let target = env::var("CARGO_CFG_TARGET_OS");
+    let valid_version = if target.as_deref() == Ok("linux") {
+        version == base
+            || version
+                .strip_prefix(&base)
+                .and_then(|suffix| suffix.strip_prefix('.'))
+                .is_some_and(|counter| {
+                    !counter.is_empty()
+                        && !counter.starts_with('0')
+                        && counter.bytes().all(|byte| byte.is_ascii_digit())
+                })
+    } else {
+        is_base_version(&version)
+    };
+    assert!(valid_version, "invalid RustyFin build version: {version}");
     println!("cargo:rustc-env=RUSTYFIN_VERSION={version}");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    if target.as_deref() == Ok("windows") {
         fs::write(
             out.join("rustyfin-version.h"),
             format!(
                 "#define RUSTYFIN_VERSION_NUM {},0\n#define RUSTYFIN_VERSION_STR \"{version}\"\n",
-                parts.join(",")
+                version.replace('.', ",")
             ),
         )
         .expect("writing the Windows version header");

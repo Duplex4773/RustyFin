@@ -4,7 +4,7 @@ Windows is the primary target. Windows and Linux run the same GPUI application f
 
 | Chat | Responsibilities |
 | --- | --- |
-| Main / Windows | Leads new feature development. Owns shared Jellyfin behavior, recommendations, public Rust APIs, the shared GPUI screens and assets, playback and download policy, the shared libmpv client and test fixtures. Owns Windows-specific integrations, numbered builds, the Windows changelog, the installer and Windows validation. |
+| Main / Windows | Leads new feature development. Owns shared Jellyfin behavior, recommendations, public Rust APIs, the shared GPUI screens and assets, playback and download policy, the shared libmpv client and test fixtures. Owns Windows-specific integrations, the shared base version, the Windows changelog, the installer and Windows validation. |
 | Linux | Adopts the shared desktop revision. Owns Linux windowing, compositor and libmpv surface integration, audio and display, accessibility and input, the credential service, packaging and native testing on Wayland and X11. |
 | Android | Owns Kotlin and Compose, the Rust bridge and its dependency pins, Keystore, libmpv and Surface lifecycle, audio focus and background scheduling, APK packaging and device testing. |
 | GitHub publishing | Receives handoffs, verifies which source commit and package go together, and handles GitHub source pushes, tags, release notes and asset uploads. |
@@ -70,12 +70,17 @@ If adoption fails on either platform, keep the last working revision for that pl
 
 Queue tested source and package handoffs as separate turns using `codex queue --thread <chat-UUID> --message <text>`. If queuing is unavailable, save the handoff locally and report its path.
 
-Hand off from the implementation worktree to the **GitHub publishing chat** when the source or package is ready. Source pushes and package releases can happen independently. Each platform sets its own version and release schedule. Published packages appear on [GitHub Releases](https://github.com/Duplex4773/RustyFin/releases).
+Hand off from the implementation worktree to the **GitHub publishing chat** when the source or package is ready. Source pushes and package releases can happen independently. Each platform sets its own release schedule. Published packages appear on [GitHub Releases](https://github.com/Duplex4773/RustyFin/releases).
+
+Main / Windows owns the shared three-part `VERSION` and increments the patch number for every fix applied to Main / Windows, including Windows-only fixes. A fix on `0.1.13` advances the base to `0.1.14`. Linux and Android use `0.1.14` when they adopt that shared source. Commit the three-part `VERSION` with the Main / Windows fix and carry it into each adopting checkout.
+
+On an unchanged shared base, Linux and Android can append their own positive hotfix counter. For example, Android can ship `0.1.13.1` and `0.1.13.2` while Linux independently ships its own `0.1.13.1`. The first hotfix for each platform on a new base starts at `1`.
 
 Every handoff includes the following.
 
 - **Publishing request** — source only or source and a package, the platform, the branch or ref to push, the full tested commit SHA and any shared revision the client adopts or pins. Commit the intended changes and any manifest, lockfile or version updates before handing over the SHA.
-- **Build details** — for a package, give the version, exact artifact filename and path, target OS and architecture or ABI, and the commands needed to build and package it. Build from the source at the handed-off SHA. For a source-only handoff, give the relevant build or test commands.
+- **Build details** — for a package, give the version, exact artifact filename and path, SHA-256 checksum, target OS and architecture or ABI, and the commands needed to build and package it. Build from the source at the handed-off SHA. For a source-only handoff, give the relevant build or test commands.
+- **Platform hotfix** — include the shared base version and its full commit SHA, the exact tested platform commit SHA, and the resulting four-part version.
 - **Verification** — give the checks actually run, their results, the OS or device used for native testing, known gaps and a short summary for the release notes. Report cross-compilation and real playback separately.
 
 | Platform | Include with a package handoff |
@@ -84,7 +89,7 @@ Every handoff includes the following.
 | Linux | The package format, architecture, supported distro or runtime dependencies, installation instructions and the Wayland and X11 checks performed. |
 | Android | The APK, `versionName` and `versionCode`, supported ABIs, minimum Android version, signing type and install or upgrade results. Identify a debug or prototype APK as a preview. |
 
-The GitHub publishing chat checks the commit, version and artifact, then pushes the requested source refs. For a package release it tags the exact build commit using a platform-prefixed tag such as `windows-v0.1.5`, `linux-v0.1.0` or `android-v0.1.0`, then publishes the package, SHA-256 checksum and release notes to GitHub.
+The GitHub publishing chat checks the commit, version and artifact, then pushes the requested source refs. For a package release it tags the exact build commit using a platform-prefixed tag such as `windows-v0.1.13`, `linux-v0.1.13.1` or `android-v0.1.13.1`, then publishes the package, SHA-256 checksum and release notes to GitHub.
 
 ## Release builds and privacy
 
@@ -107,6 +112,8 @@ Git Control runs this procedure for every source push and for every package head
    ~~~
 
    Use `windows`, `linux` or `android` for `PLATFORM`.
+
+   For a Linux or Android hotfix, add `--hotfix N --base-commit SHARED_BASE_SHA`. `--commit` still identifies the tested platform commit. For a local Linux Cargo build, set `RUSTYFIN_BUILD_VERSION` to the full four-part version. For a local Android build, pass `-Hotfix N` to `android/Build-Android.ps1`.
 
    - **Windows** builds on x64 Windows using the committed `VERSION`, MSVC and Inno Setup. Put an `innounp` that supports the installed Inno version on `PATH` or set `RUSTYFIN_INNOUNP` to its executable. The verifier extracts the finished installer and scans its EXE, native DLLs, bundled dependencies and other files. For Authenticode-signed RustyFin files, review the public project certificate and set `RUSTYFIN_AUTHENTICODE_SHA256` to its approved fingerprint.
    - **Linux** builds on x86_64 Linux with the desktop build dependencies. The release is a `.tar.gz` containing the binary, shaders and licenses with neutral archive metadata. The Linux handoff identifies the distro and runtime dependencies tested.

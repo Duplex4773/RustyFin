@@ -29,6 +29,8 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 
 The build defaults to arm64-v8a and x86_64. For a single device architecture, use `-Abi arm64-v8a` or `-Abi x86_64`. The script verifies the upstream mpv-android release archive, extracts its native player libraries, cross-compiles the bridge, generates the UniFFI Kotlin sources, and assembles the debug APK. Build outputs and generated sources are under `android/app/build`.
 
+The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` for the first Android-only build on a shared base. Android maintains its separate, increasing `versionCode` for APK releases. See the [publishing handoff](../CONTRIBUTING.md#github-publishing) for the required version and commit details.
+
 The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `19e9d32d70c644a17a3e30daf346c05fa4c3a759`. [Published shared revision](https://github.com/Duplex4773/RustyFin/commit/19e9d32d70c644a17a3e30daf346c05fa4c3a759) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.

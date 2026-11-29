@@ -1,8 +1,9 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Recorded')]
 param(
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
-    [string]$Version
+    [Parameter(ParameterSetName = 'Explicit')][string]$Version,
+    [Parameter(ParameterSetName = 'Patch')][switch]$NextPatch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,7 +23,7 @@ function Read-BuildVersion([string]$Value) {
     return $parsed
 }
 
-# Both configurations share the sequence. Keep the handle until the version is committed.
+# Serialize builds that may update the shared version.
 $lockPath = Join-Path $target 'rustyfin-build.lock'
 while ($true) {
     try {
@@ -45,10 +46,12 @@ try {
         Read-BuildVersion $Version
     } elseif ($null -eq $last) {
         [version]'0.1.0'
-    } else {
+    } elseif ($NextPatch) {
         Read-BuildVersion ('{0}.{1}.{2}' -f $last.Major, $last.Minor, ($last.Build + 1))
+    } else {
+        $last
     }
-    if ($null -ne $last -and $next -le $last) {
+    if ($PSBoundParameters.ContainsKey('Version') -and $null -ne $last -and $next -le $last) {
         throw "The requested version $next must be newer than $last."
     }
 
@@ -70,12 +73,14 @@ try {
         throw "The built executable did not report RustyFin $next."
     }
 
-    $staged = Join-Path $project ([IO.Path]::GetRandomFileName())
-    [IO.File]::WriteAllText($staged, $next.ToString() + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
-    if ($null -eq $last) {
-        [IO.File]::Move($staged, $record)
-    } else {
-        [IO.File]::Replace($staged, $record, [System.Management.Automation.Language.NullString]::Value)
+    if ($next -ne $last) {
+        $staged = Join-Path $project ([IO.Path]::GetRandomFileName())
+        [IO.File]::WriteAllText($staged, $next.ToString() + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        if ($null -eq $last) {
+            [IO.File]::Move($staged, $record)
+        } else {
+            [IO.File]::Replace($staged, $record, [System.Management.Automation.Language.NullString]::Value)
+        }
     }
     Write-Host "Built RustyFin $next at $exe"
 } finally {

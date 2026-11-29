@@ -18,7 +18,8 @@ sys.dont_write_bytecode = True
 
 from release_privacy import PrivacyScan, ReleaseError, SHA, check_source, file_hash, full_commit, run
 
-VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
+VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+HOTFIX = re.compile(r"[1-9][0-9]*")
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_ENVIRONMENT = frozenset("""
@@ -94,7 +95,7 @@ def android_tools():
     return [java, "-jar", signer], build_tools / f"zipalign{suffix}", build_tools / f"aapt{suffix}"
 
 
-def verify_android(file):
+def verify_android(file, version=None):
     sign, zipalign, aapt = android_tools()
     expected = signing_fingerprint("RUSTYFIN_ANDROID_SIGNER_SHA256")
     info = run([*sign, "verify", "--print-certs", file], capture=True, label="APK signature verification")
@@ -104,16 +105,18 @@ def verify_android(file):
     badging = run([aapt, "dump", "badging", file], capture=True, label="APK manifest verification")
     if b"application-debuggable" in badging or not badging.startswith(b"package: name='org.rustyfin.app' "):
         raise ReleaseError("The APK is debuggable or uses a non-release application ID.")
+    if version is not None and f" versionName='{version}'".encode() not in badging.splitlines()[0]:
+        raise ReleaseError("The APK versionName does not match the requested version.")
     run([zipalign, "-c", "-P", "16", "4", file], quiet=True, label="APK alignment verification")
 
 
-def verify_artifact(kind, file, scan):
+def verify_artifact(kind, file, scan, version=None):
     suffix = {"windows": "-windows-x64-setup.exe", "linux": ".tar.gz", "android": ".apk"}[kind]
     if not file.is_file() or not file.name.endswith(suffix):
         raise ReleaseError("The artifact name or format does not match the selected platform.")
     scan.file(file)
     if kind == "android":
-        verify_android(file)
+        verify_android(file, version)
     if kind == "windows":
         verify_windows_identity(file)
         unpacker = tool(os.environ.get("RUSTYFIN_INNOUNP", "innounp"))
@@ -185,7 +188,26 @@ def package_linux(checkout, artifact):
                     package.addfile(entry, content)
 
 
-def build_package(kind, checkout, temporary, env):
+def release_version(kind, checkout, hotfix, base_commit):
+    base = (checkout / "VERSION").read_text(encoding="utf-8").strip()
+    if not VERSION.fullmatch(base) or any(int(part) > 65535 for part in base.split('.')):
+        raise ReleaseError("The committed VERSION must have three components that fit in 16 bits.")
+    if hotfix is None:
+        if base_commit is not None:
+            raise ReleaseError("Use --base-commit with --hotfix.")
+        return base
+    if kind == "windows" or not HOTFIX.fullmatch(hotfix):
+        raise ReleaseError("Use a positive --hotfix counter without leading zeros for Linux or Android.")
+    if base_commit is None or not SHA.fullmatch(base_commit) or full_commit(checkout, base_commit) != base_commit:
+        raise ReleaseError("Use the full shared base commit SHA with --base-commit.")
+    committed_base = run(["git", "show", f"{base_commit}:VERSION"], cwd=checkout,
+                         capture=True, label="Shared base version lookup").decode().strip()
+    if committed_base != base:
+        raise ReleaseError("The shared base commit and platform commit must have the same VERSION.")
+    return f"{base}.{hotfix}"
+
+
+def build_package(kind, checkout, temporary, env, version, hotfix):
     env["SOURCE_DATE_EPOCH"] = run(["git", "show", "-s", "--format=%ct", "HEAD"], cwd=checkout,
                                    capture=True, label="Source timestamp lookup").decode().strip()
     if kind == "android":
@@ -198,14 +220,12 @@ def build_package(kind, checkout, temporary, env):
         for name in ("Cargo.toml", "Cargo.lock"):
             source_scan.file(checkout / "crates/android-bridge" / name, name)
         command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "android/Build-Android.ps1", "-Release"]
+        if hotfix is not None:
+            command.extend(("-Hotfix", hotfix))
         run(command, cwd=checkout, env=env, label="Android release build")
-        version = re.search(r'versionName\s*=\s*"([^"]+)"',
-                            (checkout / "android/app/build.gradle.kts").read_text(encoding="utf-8"))
-        if not version or not VERSION.fullmatch(version[1]):
-            raise ReleaseError("The Android versionName must be a three-part release version.")
         unsigned = checkout / "android/app/build/outputs/apk/release/app-release-unsigned.apk"
         aligned = temporary / "aligned.apk"
-        artifact = temporary / f"RustyFin-{version[1]}-android.apk"
+        artifact = temporary / f"RustyFin-{version}-android.apk"
         run([zipalign, "-P", "16", "-f", "4", unsigned, aligned], quiet=True, label="APK alignment")
         command = [*sign, "sign", "--ks", keystore, "--ks-key-alias", alias,
                    "--ks-pass", "env:RUSTYFIN_ANDROID_STORE_PASSWORD", "--out", artifact]
@@ -213,9 +233,8 @@ def build_package(kind, checkout, temporary, env):
             command.extend(("--key-pass", "env:RUSTYFIN_ANDROID_KEY_PASSWORD"))
         run([*command, aligned], quiet=True, label="Project APK signing")
         return artifact
-    version = (checkout / "VERSION").read_text(encoding="utf-8").strip()
-    if not VERSION.fullmatch(version):
-        raise ReleaseError("The committed VERSION must be a three-part release version.")
+    if kind == "linux":
+        env["RUSTYFIN_BUILD_VERSION"] = version
     run(["cargo", "build", "--locked", "--release", "--bin", "rustyfin"], cwd=checkout,
         env=env, label=f"{kind} release build")
     if kind == "windows":
@@ -224,12 +243,16 @@ def build_package(kind, checkout, temporary, env):
             run(["pwsh", "-NoProfile", "-NonInteractive", "-File", f"scripts/{script}", *args],
                 cwd=checkout, env=env, label=script)
         return checkout / "target/installer" / f"RustyFin-{version}-windows-x64-setup.exe"
+    actual = run([checkout / "target/release/rustyfin", "--version"], cwd=checkout, env=env,
+                 capture=True, label="Linux executable version check").decode().strip()
+    if actual != f"RustyFin {version}":
+        raise ReleaseError("The Linux executable does not report the requested version.")
     artifact = temporary / f"RustyFin-{version}-linux-x86_64.tar.gz"
     package_linux(checkout, artifact)
     return artifact
 
 
-def build(kind, commit, output, markers_file):
+def build(kind, commit, output, markers_file, hotfix=None, base_commit=None):
     if not SHA.fullmatch(commit) or full_commit(ROOT, commit) != commit:
         raise ReleaseError("Use the full release commit SHA.")
     expected_host = "Linux" if kind == "linux" else "Windows"
@@ -245,9 +268,10 @@ def build(kind, commit, output, markers_file):
             quiet=True, label="Isolated source checkout")
         run(["git", "checkout", "--quiet", "--detach", commit], cwd=checkout,
             quiet=True, label="Exact release commit checkout")
-        artifact = build_package(kind, checkout, temporary, rust_environment(checkout, kind))
+        version = release_version(kind, checkout, hotfix, base_commit)
+        artifact = build_package(kind, checkout, temporary, rust_environment(checkout, kind), version, hotfix)
         scan = PrivacyScan(markers_file, (ROOT, temporary))
-        digest = verify_artifact(kind, artifact, scan)
+        digest = verify_artifact(kind, artifact, scan, version)
         output.mkdir(parents=True, exist_ok=True)
         destination = output / artifact.name
         if destination.exists():
@@ -269,7 +293,9 @@ def build(kind, commit, output, markers_file):
         finally:
             staging_file.unlink(missing_ok=True)
         print(f"{digest}  {artifact.name}")
-        print(f"Verified release commit {commit}.")
+        print(f"Verified {kind} {version} from commit {commit}.")
+        if base_commit is not None:
+            print(f"Shared base {version.rsplit('.', 1)[0]} from commit {base_commit}.")
 
 
 def main():
@@ -284,6 +310,8 @@ def main():
     compile_release = actions.add_parser("build", help="build and verify a package from the exact commit")
     compile_release.add_argument("platform", choices=platforms)
     compile_release.add_argument("--commit", required=True)
+    compile_release.add_argument("--hotfix", help="positive platform hotfix counter for Linux or Android")
+    compile_release.add_argument("--base-commit", help="full shared base commit SHA for a hotfix")
     compile_release.add_argument("--out", type=Path, required=True)
     verify = actions.add_parser("verify", help="inspect a final package and print its SHA-256")
     verify.add_argument("platform", choices=platforms)
@@ -291,7 +319,7 @@ def main():
     args = cli.parse_args()
     try:
         if args.action == "build":
-            build(args.platform, args.commit, args.out, args.private_markers)
+            build(args.platform, args.commit, args.out, args.private_markers, args.hotfix, args.base_commit)
         else:
             scan = PrivacyScan(args.private_markers, (ROOT,))
             if args.action == "source":

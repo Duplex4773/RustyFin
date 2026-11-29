@@ -2,18 +2,35 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
-## Unreleased
+## 0.1.15 - 2026-11-29
+
+- Use one shared three-part version for Windows, Linux and Android. Each Main / Windows fix advances the patch number. Linux and Android can append independent hotfix counters on an unchanged shared base.
+- Verify the reported Linux executable or signed Android APK version before accepting a release package.
+
+## 0.1.14 - 2026-11-29
+
+Local Windows build from `52ccc4c`.
+
+- Center the icons inside the video player's buttons.
+- Keep the bundled Details and playback icons on Linux when installed fonts use the same private-use characters.
+- Correct Linux Dolby Vision colour on SDR displays with a capable embedded mpv renderer or a Jellyfin SDR transcode. Keep compatible base layers playable through the legacy OpenGL renderer.
+- Let clients opt into a Jellyfin SDR transcode when Direct Play is unavailable for the chosen edition, preserving resume and the owning account's playback reports.
+
+## 0.1.13 - 2026-11-29
+
+Local Windows build from `920d317`.
+
+- Keep the top edge of posters and thumbnails visible when a card lifts on hover or focus.
+
+## 0.1.12 - 2026-11-29
+
+Local Windows build from `912090b`.
 
 - Preserve the Jellyfin account on season results so titles open from the correct server when season IDs collide.
 - Keep Linux playback controls responsive after track switches and paused seeks. Embedded Matroska subtitles can show a cue that began before the seek.
 - Keep Linux video playing when no audio device can open. The player shows a warning and can advance after Watch credits.
 - Keep the Up next card and all credits actions inside the desktop player at fractional display scaling.
 - Confirm active shaders in the Linux OpenGL player and show the measured shader pass timings in the performance overlay.
-- Keep the top edge of posters and thumbnails visible when a card lifts on hover or focus.
-- Keep the bundled Details and playback icons on Linux when installed fonts use the same private-use characters.
-- Correct Linux Dolby Vision colour on SDR displays with a capable embedded mpv renderer or a Jellyfin SDR transcode. Keep compatible base layers playable through the legacy OpenGL renderer.
-- Let clients opt into a Jellyfin SDR transcode when Direct Play is unavailable for the chosen edition, preserving resume and the owning account's playback reports.
-- Center the icons inside the video player's buttons.
 
 ## 0.1.11 - 2026-11-29
 
