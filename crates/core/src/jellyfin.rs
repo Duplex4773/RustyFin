@@ -10,6 +10,7 @@ mod catalog;
 mod discover_shelves;
 pub mod discovery;
 pub mod edit;
+pub mod episodes;
 pub mod featured;
 pub mod federation;
 pub mod formats;

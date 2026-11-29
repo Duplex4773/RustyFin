@@ -52,6 +52,31 @@ fn artwork_cache_reuses_desktop_entries_and_separates_accounts() -> Result<()> {
 }
 
 #[test]
+fn episode_group_resolves_the_current_season_without_losing_the_account() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let server = login(&fixture, root.path(), "west")?;
+    let mut episode = server.item("episode-2")?;
+    episode.season_id = None;
+    let group = server.episode_group(&episode, vec![], 0)?;
+    assert_eq!(
+        group.seasons[group.selected].id.as_deref(),
+        Some("season-1")
+    );
+    assert!(group.episodes.iter().all(|e| e.origin == episode.origin));
+    assert_eq!(
+        group
+            .episodes
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
+        ["episode-1", "episode-2"]
+    );
+    assert!(server.episode_group(&episode, group.seasons, 1).is_err());
+    Ok(())
+}
+
+#[test]
 fn stale_subtitle_preferences_recover_but_explicit_selections_stay_strict() -> Result<()> {
     use rustyfin_core::{
         jellyfin::{MediaChoice, PlaybackSelection, PlaybackWarning},
@@ -232,6 +257,17 @@ fn series_downloads_use_the_profile_rule_and_checkpoint_schedule() -> Result<()>
         && c.route == "Items/ep-cut-2/Download"
         && c.byte_range == "bytes=128-"));
     assert_eq!(downloads::offline_group(&all, d, &profile).len(), 2);
+    let mut with_duplicate = all.clone();
+    with_duplicate.push(d.clone());
+    let group = rustyfin_core::jellyfin::episodes::downloaded_episode_group(
+        &profile,
+        &with_duplicate,
+        &d.item,
+        None,
+    );
+    assert_eq!(group.seasons[group.selected].number, Some(1));
+    assert_eq!(group.episodes.len(), 2);
+    assert_eq!(group.episodes[0].id, "episode-1");
     let mut coordinator = Coordinator::default();
     let now = Instant::now();
     assert!(coordinator.begin_rules(now));

@@ -1,0 +1,129 @@
+//! Episode lists for a particular season, online or from an existing download profile.
+use super::{Item, Server, offline::Download};
+use anyhow::{Context, Result};
+use std::{collections::HashSet, path::Path};
+
+#[derive(Clone)]
+pub struct EpisodeSeason {
+    pub id: Option<String>,
+    pub number: Option<u32>,
+    pub name: String,
+}
+
+impl EpisodeSeason {
+    fn named(number: Option<u32>, id: Option<String>) -> Self {
+        let name = match number {
+            Some(0) => "Specials".into(),
+            Some(n) => format!("Season {n}"),
+            None => "All episodes".into(),
+        };
+        Self { id, number, name }
+    }
+}
+
+/// Seasons in display order, the selected season index, and its episodes.
+pub struct EpisodeGroup {
+    pub seasons: Vec<EpisodeSeason>,
+    pub selected: usize,
+    pub episodes: Vec<Item>,
+}
+
+fn current_season(seasons: &[EpisodeSeason], playing: &Item) -> Option<usize> {
+    playing
+        .season_id
+        .as_ref()
+        .and_then(|id| seasons.iter().position(|s| s.id.as_ref() == Some(id)))
+        .or_else(|| {
+            seasons
+                .iter()
+                .position(|s| s.number == playing.parent_index_number)
+        })
+}
+
+impl Server {
+    /// Pass an empty season list to discover seasons and select the playing episode's season.
+    pub fn episode_group(
+        &self,
+        playing: &Item,
+        mut seasons: Vec<EpisodeSeason>,
+        selected: usize,
+    ) -> Result<EpisodeGroup> {
+        self.ensure_origin(playing)?;
+        let series = playing
+            .series_id
+            .as_deref()
+            .context("This episode has no series ID.")?;
+        let selected = if seasons.is_empty() {
+            seasons = self
+                .seasons(series)?
+                .into_iter()
+                .map(|s| EpisodeSeason {
+                    id: Some(s.id),
+                    number: s.index_number,
+                    name: s.name,
+                })
+                .collect();
+            current_season(&seasons, playing).unwrap_or_else(|| {
+                seasons.push(EpisodeSeason::named(
+                    playing.parent_index_number,
+                    playing.season_id.clone(),
+                ));
+                seasons.len() - 1
+            })
+        } else {
+            selected
+        };
+        let season = seasons
+            .get(selected)
+            .context("This season is unavailable.")?;
+        let episodes = self.season_episodes(series, season.id.as_deref())?;
+        Ok(EpisodeGroup {
+            seasons,
+            selected,
+            episodes,
+        })
+    }
+}
+
+/// Group the ready episodes in a single account's download profile.
+pub fn downloaded_episode_group(
+    profile: &Path,
+    records: &[Download],
+    playing: &Item,
+    season: Option<&EpisodeSeason>,
+) -> EpisodeGroup {
+    let mut seen = HashSet::new();
+    let mut items: Vec<_> = records
+        .iter()
+        .filter(|d| {
+            playing.series_id.is_some()
+                && d.item.kind == "Episode"
+                && d.item.series_id == playing.series_id
+                && d.ready(profile)
+                && seen.insert(d.item.id.clone())
+        })
+        .map(|d| {
+            d.item_with_progress(profile)
+                .unwrap_or_else(|_| d.item.clone())
+        })
+        .collect();
+    if !items.iter().any(|i| i.id == playing.id) {
+        items.push(playing.clone());
+    }
+    items.sort_by_key(|i| (i.parent_index_number, i.index_number));
+    let mut numbers: Vec<_> = items.iter().map(|i| i.parent_index_number).collect();
+    numbers.dedup();
+    let number = season.map_or(playing.parent_index_number, |s| s.number);
+    let selected = numbers.iter().position(|&n| n == number).unwrap_or(0);
+    let number = numbers[selected];
+    items.retain(|i| i.parent_index_number == number);
+    let seasons = numbers
+        .into_iter()
+        .map(|n| EpisodeSeason::named(n, None))
+        .collect();
+    EpisodeGroup {
+        seasons,
+        selected,
+        episodes: items,
+    }
+}
