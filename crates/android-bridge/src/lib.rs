@@ -3,9 +3,10 @@ use rustyfin_core::{
     downloads::Coordinator,
     jellyfin::{
         Account, AccountProfile, ArtKind, CatalogQuery, ClientConfig, CredentialStore, Item,
-        MediaChoice, OriginalPlayback, Segment, Server,
+        MediaChoice, OriginalPlayback, Segment, Server, Stream,
     },
     preferences::{self, StorageRoots},
+    timeline::seconds_from_ticks,
 };
 use std::{
     collections::HashMap,
@@ -156,6 +157,23 @@ pub struct Track {
     pub kind: String,
 }
 
+impl Track {
+    fn from_stream(stream: &Stream) -> Option<Self> {
+        let index = stream.index?;
+        matches!(stream.kind.as_str(), "Audio" | "Subtitle").then(|| Self {
+            index,
+            name: stream
+                .display_title
+                .clone()
+                .or_else(|| stream.title.clone())
+                .or_else(|| stream.language.clone())
+                .or_else(|| stream.codec.clone())
+                .unwrap_or_else(|| format!("{} {}", stream.kind, index)),
+            kind: stream.kind.clone(),
+        })
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct Edition {
     pub id: String,
@@ -182,6 +200,10 @@ pub struct Prepared {
     next: Option<Title>,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     offline: Option<offline::LocalMedia>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    preference: Option<(PathBuf, MediaChoice)>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    warning: Option<String>,
 }
 
 #[derive(Default)]
@@ -413,7 +435,12 @@ impl Client {
         let item = action(owner.item(&key.id), "Could not load title details.")?;
         let children = match item.kind.as_str() {
             "Series" => match owner.seasons(&item.id) {
-                Ok(seasons) if !seasons.is_empty() => seasons,
+                Ok(mut seasons) if !seasons.is_empty() => {
+                    for season in &mut seasons {
+                        season.origin = Some(key.origin.clone());
+                    }
+                    seasons
+                }
                 _ => action(
                     owner.season_episodes(&item.id, None),
                     "Could not load seasons or episodes.",
@@ -452,29 +479,13 @@ impl Client {
                     .media_streams
                     .iter()
                     .flatten()
-                    .filter_map(|stream| {
-                        let index = stream.index?;
-                        if !matches!(stream.kind.as_str(), "Audio" | "Subtitle") {
-                            return None;
-                        }
-                        Some(Track {
-                            index,
-                            name: stream
-                                .display_title
-                                .clone()
-                                .or_else(|| stream.title.clone())
-                                .or_else(|| stream.language.clone())
-                                .or_else(|| stream.codec.clone())
-                                .unwrap_or_else(|| format!("{} {}", stream.kind, index)),
-                            kind: stream.kind.clone(),
-                        })
-                    })
+                    .filter_map(Track::from_stream)
                     .collect(),
             })
             .collect();
         Ok(Details {
             overview: item.overview.clone(),
-            resume_seconds: item.position() as f64 / 10_000_000.0,
+            resume_seconds: seconds_from_ticks(item.position()),
             title: item.into(),
             editions,
             selection: Selection {
@@ -511,11 +522,11 @@ impl Client {
         &self,
         key: TitleKey,
         from_beginning: bool,
-        selection: Selection,
+        selection: Option<Selection>,
     ) -> Result<Arc<Prepared>, BridgeError> {
         let owner = self.owner(Some(&key.origin))?;
         let item = action(owner.item(&key.id), "Could not refresh the selected title.")?;
-        self.prepare_online(owner, item, from_beginning, Some(selection.into()))
+        self.prepare_online(owner, item, from_beginning, selection.map(Into::into))
     }
 
     pub fn prepare_next(&self, key: TitleKey) -> Result<Arc<Prepared>, BridgeError> {
@@ -537,12 +548,11 @@ impl Client {
             owner.prepare_original(item, from_beginning.then_some(0.0), choice),
             "Jellyfin could not open this edition for original-file playback.",
         )?;
-        action(
+        let path = action(
             owner.profile_path().and_then(|profile| {
-                preferences::save(
-                    &preferences::item_path(&profile, &prepared.item.id),
-                    &prepared.choice,
-                )
+                let path = preferences::item_path(&profile, &prepared.item.id);
+                preferences::save(&path, &prepared.choice)?;
+                Ok(path)
             }),
             "Could not save the selected edition and tracks.",
         )?;
@@ -559,6 +569,8 @@ impl Client {
                 })
                 .flatten(),
             offline: None,
+            preference: Some((path, prepared.choice)),
+            warning: prepared.warning.map(|warning| warning.message().into()),
         }))
     }
 }

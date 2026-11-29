@@ -31,7 +31,8 @@ import org.rustyfin.bridge.Client
 import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadKey
 import org.rustyfin.bridge.DownloadTransfer
-import org.rustyfin.bridge.EmbeddedSubtitle
+import org.rustyfin.bridge.PlaybackTracks
+import org.rustyfin.bridge.Track
 import org.rustyfin.bridge.BrowseLibrary
 import org.rustyfin.bridge.Player
 import org.rustyfin.bridge.PlayerStatus
@@ -117,9 +118,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         private set
     var nativePlayback by mutableStateOf(false)
         private set
-    var embeddedSubtitles by mutableStateOf<List<EmbeddedSubtitle>>(emptyList())
-        private set
-    var subtitleLabel by mutableStateOf("Initial track")
+    var playbackTracks by mutableStateOf(PlaybackTracks(emptyList(), emptyList()))
         private set
     var busy by mutableStateOf(false)
         private set
@@ -306,11 +305,12 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun play(fromBeginning: Boolean, native: Boolean = false) {
-        val title = details?.title ?: return
-        val choice = selection
+        val detail = details ?: return
+        val title = detail.title
+        val choice = selection.takeUnless { it == detail.selection }
         request {
             val prepared = withContext(io) { client.prepare(title.key, fromBeginning, choice) }
-            startPlayer(prepared, title, native, offline = false, chosenSubtitle = choice.subtitle)
+            startPlayer(prepared, title, native, offline = false)
             pollPlayback()
         }
     }
@@ -322,7 +322,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     private suspend fun startPlayer(
-        prepared: Prepared, title: Title, native: Boolean, offline: Boolean, chosenSubtitle: Int? = null,
+        prepared: Prepared, title: Title, native: Boolean, offline: Boolean,
     ) {
         val current = try {
             withContext(playerIo) {
@@ -339,9 +339,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         nativePlayback = native
         playingOffline = offline
         playingTitle = title
-        embeddedSubtitles = if (native) withContext(playerIo) { current.embeddedSubtitles() } else emptyList()
-        subtitleLabel = if (chosenSubtitle == -1) "Off"
-            else embeddedSubtitles.firstOrNull { it.index == chosenSubtitle }?.name ?: "Initial track"
+        playbackTracks = withContext(playerIo) { current.tracks() }
         if (!hasAudioFocus) requestPlaybackFocus()
         withContext(playerIo) { current.foreground(active && hasAudioFocus) }
         attachOutputs()
@@ -355,6 +353,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                     val frame = withContext(playerIo) { current.poll() }
                     if (player !== current) break
                     status = frame
+                    frame.trackWarning?.let { error = it }
                     if (frame.ended) {
                         val next = frame.next
                         if (next == null) {
@@ -453,17 +452,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun watchCredits() = playerCommand { watchCredits() }
     fun playNext() = playerCommand { playNext() }
 
-    fun chooseEmbeddedSubtitle(track: EmbeddedSubtitle?) {
-        val current = player ?: return
-        viewModelScope.launch {
-            try {
-                withContext(playerIo) { current.changeEmbeddedSubtitle(track?.index) }
-                if (player === current) subtitleLabel = track?.name ?: "Off"
-            } catch (e: Exception) {
-                showError(e)
-            }
-        }
-    }
+    fun chooseAudio(track: Track) = playerCommand { changeAudio(track.index) }
+    fun chooseEmbeddedSubtitle(track: Track?) = playerCommand { changeEmbeddedSubtitle(track?.index) }
 
     fun stop(message: String? = null) {
         val finished = player ?: return
