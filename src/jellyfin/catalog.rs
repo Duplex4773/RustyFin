@@ -1,5 +1,6 @@
-use super::{Item, Page, Server, read};
+use super::{Item, Page, Server, Stream, read};
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io::Read};
 
 pub const PAGE_SIZE: usize = 36;
@@ -375,10 +376,28 @@ mod discover_tests {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowseFilters {
+    pub genre: Option<String>,
+    pub year: Option<u32>,
+    pub under_minutes: Option<u32>,
+    pub uhd: bool,
+    pub hdr: bool,
+    pub watch_later: bool,
+}
+
+// Persist only the known Jellyfin query tokens accepted by the two deserializers.
+type QueryToken = &'static str;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CatalogQuery {
-    pub kind: &'static str,
-    pub sort: &'static str,
+    #[serde(deserialize_with = "catalog_kind")]
+    pub kind: QueryToken,
+    pub filters: BrowseFilters,
+    #[serde(deserialize_with = "catalog_sort")]
+    pub sort: QueryToken,
     pub descending: bool,
     pub favorites: bool,
     pub unwatched: bool,
@@ -401,10 +420,37 @@ impl Item {
     }
 }
 
+fn catalog_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let value = String::deserialize(d)?;
+    Ok([
+        "Movie",
+        "Series",
+        "Episode",
+        "MusicAlbum",
+        "MusicArtist",
+        "Audio",
+        "MusicVideo",
+        "Folder",
+        "BoxSet",
+        "Playlist",
+        CatalogQuery::favourites().kind,
+    ]
+    .into_iter()
+    .find(|k| *k == value)
+    .unwrap_or("Movie"))
+}
+fn catalog_sort<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let value = String::deserialize(d)?;
+    Ok(["SortName", "CommunityRating", "DateCreated"]
+        .into_iter()
+        .find(|k| *k == value)
+        .unwrap_or("SortName"))
+}
 impl Default for CatalogQuery {
     fn default() -> Self {
         Self {
             kind: "Movie",
+            filters: Default::default(),
             sort: "SortName",
             descending: false,
             favorites: false,
@@ -416,6 +462,56 @@ impl Default for CatalogQuery {
 }
 
 impl CatalogQuery {
+    pub fn watch_later() -> Self {
+        Self {
+            kind: Self::favourites().kind,
+            filters: BrowseFilters {
+                watch_later: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    pub fn local_filters(&self) -> bool {
+        self.filters.under_minutes.is_some()
+            || self.filters.uhd
+            || self.filters.hdr
+            || self.filters.watch_later
+    }
+
+    fn matches_file(&self, item: &Item) -> bool {
+        let f = &self.filters;
+        if let Some(limit) = f.under_minutes
+            && !item
+                .run_time_ticks
+                .is_some_and(|n| n > 0 && n < u64::from(limit) * 600_000_000)
+        {
+            return false;
+        }
+        if !f.uhd && !f.hdr {
+            return true;
+        }
+        let matches = |s: &Stream| {
+            s.kind == "Video"
+                && !s.is_attached_pic
+                && (!f.uhd || s.width.unwrap_or(0) >= 3800 || s.height.unwrap_or(0) >= 2160)
+                && (!f.hdr
+                    || s.is_dolby_vision()
+                    || s.range().is_some_and(|r| {
+                        r.starts_with("HDR") || matches!(r.as_str(), "PQ" | "HLG")
+                    })
+                    || s.color_transfer
+                        .as_deref()
+                        .is_some_and(|t| matches!(t, "smpte2084" | "arib-std-b67")))
+        };
+        item.media_sources
+            .iter()
+            .flatten()
+            .flat_map(|s| s.media_streams.iter().flatten())
+            .chain(item.media_streams.iter().flatten())
+            .any(matches)
+    }
     pub fn favourites() -> Self {
         Self {
             kind: "Movie,Series,Episode,Video,BoxSet,Audio,MusicAlbum,MusicArtist,MusicVideo",
@@ -489,6 +585,106 @@ impl Server {
                 )
             })
             .collect())
+    }
+
+    pub fn browse_genres(&self) -> Result<Vec<String>> {
+        let mut genres = std::collections::BTreeSet::new();
+        let mut offset = 0;
+        loop {
+            let page: Page = read(self.get(&["Genres"]).query(&[
+                ("userId", self.user_id()?),
+                ("startIndex", &offset.to_string()),
+                ("limit", "200"),
+                ("sortBy", "SortName"),
+            ]))?;
+            let count = page.items.len();
+            genres.extend(
+                page.items
+                    .into_iter()
+                    .map(|i| i.name)
+                    .filter(|name| !name.trim().is_empty()),
+            );
+            offset += count;
+            if count == 0 || offset >= page.total_record_count {
+                break;
+            }
+        }
+        Ok(genres.into_iter().collect())
+    }
+    pub fn combined_shortlist(q: &CatalogQuery, servers: &[Self]) -> Result<(Page, Vec<String>)> {
+        let mut titles = Vec::new();
+        let mut failures = Vec::new();
+        for server in servers {
+            match server.filtered_catalog(q) {
+                Ok(page) => titles.extend(page.items),
+                Err(e) => failures.push(format!("{}: {e}", server.host())),
+            }
+        }
+        anyhow::ensure!(
+            failures.is_empty() || failures.len() < servers.len(),
+            "{}",
+            failures.join("; ")
+        );
+        titles.sort_by_cached_key(|i| i.sort_name.as_deref().unwrap_or(&i.name).to_lowercase());
+        match q.sort {
+            "DateCreated" => titles.sort_by(|a, b| a.date_created.cmp(&b.date_created)),
+            "CommunityRating" => titles.sort_by(|a, b| {
+                a.community_rating
+                    .unwrap_or(0.)
+                    .total_cmp(&b.community_rating.unwrap_or(0.))
+            }),
+            _ => {}
+        }
+        if q.descending {
+            titles.reverse();
+        }
+        Ok((
+            Page {
+                total_record_count: titles.len(),
+                items: titles,
+            },
+            failures,
+        ))
+    }
+
+    pub fn filtered_catalog(&self, q: &CatalogQuery) -> Result<Page> {
+        let later = if q.filters.watch_later {
+            Some(self.watch_later()?)
+        } else {
+            None
+        };
+        let mut items = Vec::new();
+        let mut start = 0;
+        if !later.as_ref().is_some_and(|ids| ids.is_empty()) {
+            loop {
+                let mut request = self.catalog_request(q, None, start, 200)?.query(&[(
+                    "fields",
+                    "Overview,Genres,MediaSources,MediaStreams,ProviderIds,SortName,DateCreated",
+                )]);
+                if let Some(ids) = later.as_ref().filter(|set| set.len() <= 100) {
+                    request = request
+                        .query(&[("ids", ids.iter().cloned().collect::<Vec<_>>().join(","))]);
+                }
+                let page: Page = read(request)?;
+                let count = page.items.len();
+                anyhow::ensure!(
+                    count > 0 || start >= page.total_record_count,
+                    "Jellyfin returned an empty page before the end of the library."
+                );
+                start += count;
+                items.extend(page.items.into_iter().filter(|i| {
+                    q.matches_file(i) && later.as_ref().is_none_or(|ids| ids.contains(&i.id))
+                }));
+                if count == 0 || start >= page.total_record_count {
+                    break;
+                }
+            }
+        }
+        self.identify_items(&mut items);
+        Ok(Page {
+            total_record_count: items.len(),
+            items,
+        })
     }
 
     pub fn catalog(
@@ -571,6 +767,12 @@ impl Server {
                 ("sortOrder", order),
             ])
         };
+        if let Some(genre) = &q.filters.genre {
+            request = request.query(&[("genres", genre)]);
+        }
+        if let Some(year) = q.filters.year {
+            request = request.query(&[("years", year)]);
+        }
         if let Some(term) = search {
             request = request.query(&[("searchTerm", term)]);
         }
@@ -870,6 +1072,20 @@ impl Server {
         shuffle: bool,
     ) -> Result<Vec<Item>> {
         use rand::seq::SliceRandom;
+        if let Some(q) = query.filter(|q| q.filters != BrowseFilters::default()) {
+            let mut items = Vec::new();
+            for i in self.filtered_catalog(q)?.items {
+                if i.playable() {
+                    items.push(i);
+                } else if matches!(i.kind.as_str(), "Series" | "MusicAlbum" | "BoxSet") {
+                    items.extend(self.queue(None, Some(&i), false)?);
+                }
+            }
+            if shuffle {
+                items.shuffle(&mut rand::rng());
+            }
+            return Ok(items);
+        }
         let mut items = Vec::new();
         let mut offset = 0;
         loop {
@@ -972,5 +1188,53 @@ impl Server {
         let mut bytes = Vec::new();
         response.take(12 * 1024 * 1024).read_to_end(&mut bytes)?;
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod advanced_view_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn saved_view_filters_require_one_matching_video_and_known_runtime() {
+        let mut q = CatalogQuery {
+            unwatched: true,
+            descending: true,
+            sort: "DateCreated",
+            library: Some("films".into()),
+            ..Default::default()
+        };
+        q.filters = BrowseFilters {
+            genre: Some("Science Fiction".into()),
+            year: Some(2020),
+            under_minutes: Some(120),
+            uhd: true,
+            hdr: true,
+            watch_later: false,
+        };
+        let reopened: CatalogQuery =
+            serde_json::from_value(serde_json::to_value(&q).unwrap()).unwrap();
+        assert!(q == reopened);
+        let check = |runtime: Option<u64>, streams: Vec<serde_json::Value>| {
+            let editions = streams
+                .into_iter()
+                .map(|s| json!({"MediaStreams":[s]}))
+                .collect::<Vec<_>>();
+            let item = serde_json::from_value(
+                json!({"Id":"f","Name":"Film","RunTimeTicks":runtime,"MediaSources":editions}),
+            )
+            .unwrap();
+            reopened.matches_file(&item)
+        };
+        let under = Some(119 * 600_000_000);
+        let video = |width, range| json!({"Type":"Video","Width":width,"VideoRange":range});
+        assert!(check(under, vec![video(3840, "HDR10")]));
+        assert!(!check(
+            under,
+            vec![video(3840, "SDR"), video(1920, "HDR10")]
+        ));
+        assert!(!check(Some(120 * 600_000_000), vec![video(3840, "HDR10")]));
+        assert!(!check(None, vec![video(3840, "HDR10")]));
+        assert!(!check(under, vec![]));
     }
 }

@@ -336,7 +336,16 @@ impl WindowsWindowInner {
                                 | WS_MAXIMIZEBOX
                                 | WS_MINIMIZEBOX
                                 | WS_CAPTION);
-                        let physical_bounds = this.state.display.get().physical_bounds();
+                        let target =
+                            unsafe { RemovePropW(this.hwnd, w!("RustyFin.FullscreenMonitor")) }
+                                .unwrap_or_default();
+                        let display = if target.is_invalid() {
+                            None
+                        } else {
+                            WindowsDisplay::new(DisplayId::new(target.0 as u64))
+                        }
+                        .unwrap_or_else(|| this.state.display.get());
+                        let physical_bounds = display.physical_bounds();
                         StyleAndBounds {
                             style,
                             x: physical_bounds.left().0,

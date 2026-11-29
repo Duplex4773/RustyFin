@@ -105,6 +105,7 @@ impl PlayerMenu {
             Shaders => "Shaders",
             Quality => "Quality",
             Timer => "Sleep Timer",
+            AudioOutput => "Audio output",
             AudioSync => "Audio Sync",
             SubtitleSync => "Subtitle Sync",
             Audio => "Audio Tracks",
@@ -126,7 +127,7 @@ impl PlayerMenu {
             Timer => "\u{e708}",
             AudioSync => "\u{e895}",
             SubtitleSync | Subtitles => "\u{e7f0}",
-            Audio => "\u{e8d6}",
+            Audio | AudioOutput => "\u{e8d6}",
             Chapters => "\u{e8fd}",
             Episodes | EpisodeSeasons => "\u{e8fd}",
             Queue => "\u{e8ef}",
@@ -250,11 +251,9 @@ fn speed_label(speed: f64) -> String {
 
 impl Library {
     pub(super) fn current_source(&self) -> Option<&Source> {
-        let sources = self.playing.as_ref()?.media_sources.as_deref()?;
-        sources
-            .iter()
-            .find(|s| s.id == self.controls.source)
-            .or_else(|| sources.first())
+        self.player
+            .as_ref()
+            .map(|player| &player.opening_request.source)
     }
 
     fn sleep_label(&self) -> String {
@@ -301,6 +300,16 @@ impl Library {
                     .into_any_element(),
             );
         }
+        let device = self
+            .prefs
+            .audio_endpoint
+            .as_ref()
+            .and_then(|id| self.audio_devices.iter().find(|(key, _)| key == id))
+            .map_or("Windows default", |(_, name)| name);
+        rows.push(
+            self.navigate_setting(AudioOutput, device.to_owned(), cx)
+                .into_any_element(),
+        );
         if let Some(shader) = p.shader() {
             rows.push(
                 self.navigate_setting(Shaders, shader.label().to_owned(), cx)
@@ -372,9 +381,7 @@ impl Library {
             }))
             .into_any_element(),
         );
-        if let Some(source) = self.current_source()
-            && self.downloads.playing.is_none()
-        {
+        if let Some(source) = self.current_source() {
             let streams = source.media_streams.as_deref().unwrap_or_default();
             if let Some(audio) = source
                 .selected_audio(self.controls.choice.audio)
@@ -455,7 +462,7 @@ impl Library {
 
     fn track_rows(&self, page: PlayerMenu, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        let source = &p.source;
+        let source = &p.opening_request.source;
         let current = &self.controls.choice;
         let audio = page == Audio;
         let index = if audio {
@@ -492,6 +499,16 @@ impl Library {
         if audio && let Some(output) = p.audio_output() {
             rows.push(readout("Output", output).into_any_element());
         }
+        if !audio
+            && !p.mpv()
+            && source
+                .media_streams
+                .iter()
+                .flatten()
+                .any(|t| t.bitmap_subtitle() && !t.is_external)
+        {
+            rows.push(label("Bitmap subtitles open in mpv at this position. On an HDR display, mpv renders HDR instead of sending native Dolby Vision. Choose a text track to stay in Dolby Vision.",13.,SECONDARY).px_3().into_any_element());
+        }
         if !audio {
             rows.push(add(0, "Off".into(), -1));
         }
@@ -500,7 +517,24 @@ impl Library {
                 && ((audio && t.kind == "Audio" && !t.is_external)
                     || (!audio && t.kind == "Subtitle"))
             {
-                if let Some(reason) = t.subtitle_limitation(!p.mpv()) {
+                if !p.mpv() && t.bitmap_subtitle() && !t.is_external {
+                    let choice = MediaChoice {
+                        subtitle: Some(index),
+                        source: Some(source.id.clone()),
+                        ..current.clone()
+                    };
+                    rows.push(
+                        action(
+                            ("bitmap-mpv", i),
+                            format!("{} · Switch to mpv", t.label()),
+                            None,
+                        )
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.switch_tracks(choice.clone(), w, cx)),
+                        )
+                        .into_any_element(),
+                    );
+                } else if let Some(reason) = t.subtitle_limitation(!p.mpv()) {
                     rows.push(
                         line()
                             .flex_col()
@@ -516,11 +550,46 @@ impl Library {
                 }
             }
         }
+        if self.downloads.playing.is_none()
+            && self
+                .playing
+                .as_ref()
+                .is_some_and(|i| i.kind == "Episode" && i.series_id.is_some())
+            && !self.busy
+            && p.status.ready
+            && self.controls.subtitle_job.is_none()
+        {
+            rows.insert(
+                0,
+                action("apply-series-tracks", "Apply to this series", None)
+                    .on_click(cx.listener(|s, _, _, cx| s.apply_playing_series_tracks(cx)))
+                    .into_any_element(),
+            );
+        }
         rows
     }
 
     fn menu_rows(&self, page: PlayerMenu, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match page {
+            AudioOutput => {
+                std::iter::once((None, "Windows default".to_owned()))
+                    .chain(
+                        self.audio_devices
+                            .iter()
+                            .map(|(id, name)| (Some(id.clone()), name.clone())),
+                    )
+                    .enumerate()
+                    .map(|(i, (id, name))| {
+                        let active = id == self.prefs.audio_endpoint;
+                        selection(("osd-output", i), name, active)
+                            .when(active, |row| self.initial_menu_button(row))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.change_audio_output(id.clone(), w, cx)
+                            }))
+                            .into_any_element()
+                    })
+                    .collect()
+            }
             Settings => self.settings_rows(p, cx),
             Shaders => self.shader_rows(p, cx),
             Audio | Subtitles => self.track_rows(page, p, cx),
@@ -753,6 +822,42 @@ impl Library {
                 if let Some(q) = &self.controls.queue {
                     if q.is_empty() {
                         rows.push(readout("Queue", "Empty").into_any_element());
+                    }
+                    if let Some(now) = &self.playing {
+                        let title = format!("Up Next – {}", now.name);
+                        let origin = now.origin.clone();
+                        let ids = std::iter::once(now)
+                            .chain(q.iter())
+                            .map(|i| i.id.clone())
+                            .collect::<Vec<_>>();
+                        if q.iter().all(|i| i.origin == origin) {
+                            rows.push(
+                                action("save-queue", "Save as new playlist", None)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        if s.busy {
+                                            return;
+                                        }
+                                        let Some(server) = s.source_server(origin.as_deref())
+                                        else {
+                                            return;
+                                        };
+                                        let (name, ids) = (title.clone(), ids.clone());
+                                        s.work(
+                                            w,
+                                            cx,
+                                            move || {
+                                                server.create_playlist(&name, &ids)?;
+                                                Ok(name)
+                                            },
+                                            |s, name, _, _| {
+                                                s.controls.warning = format!("Saved {name}");
+                                                Ok(())
+                                            },
+                                        );
+                                    }))
+                                    .into_any_element(),
+                            );
+                        }
                     }
                     for (i, item) in q.iter().take(50).enumerate() {
                         rows.push(

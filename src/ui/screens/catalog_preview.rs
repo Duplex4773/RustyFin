@@ -270,6 +270,9 @@ impl Library {
             }
         }));
         actions = actions.child(accessibility::focus(details, &self.preview_details_focus));
+        if item.playable() || item.kind == "Series" {
+            actions = actions.child(self.organize_button(item, cx));
+        }
         let inset = if spot {
             CONTENT_GUTTER
         } else if short {

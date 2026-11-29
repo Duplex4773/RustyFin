@@ -15,6 +15,7 @@ pub(super) enum PlayerMenu {
     Shaders,
     Quality,
     Timer,
+    AudioOutput,
     AudioSync,
     SubtitleSync,
     Audio,
@@ -242,6 +243,15 @@ impl Server {
             }
         };
         let mut request = self.playback(&item, &choice)?;
+        let mut prefs = prefs;
+        if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
+            && request
+                .subtitle_track
+                .as_ref()
+                .is_some_and(|t| t.bitmap_subtitle() && !t.is_external)
+        {
+            prefs.windows_dolby = false;
+        }
         crate::player::prepare_route(&mut request, sdr, &prefs);
         request.allow_passthrough = prefs.passthrough;
         request.subtitle_size = prefs.subtitle_size;
@@ -291,6 +301,52 @@ impl Server {
 }
 
 impl Library {
+    pub(super) fn change_audio_output(
+        &mut self,
+        id: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(player) = self.player.as_ref().filter(|p| p.status.ready) else {
+            return;
+        };
+        match player.switch_mpv_device(id.as_deref()) {
+            Err(error) => {
+                self.controls.warning = error.to_string();
+                cx.notify();
+                return;
+            }
+            Ok(true) => {
+                self.prefs.audio_endpoint = id;
+                self.save_preferences(cx);
+                return;
+            }
+            Ok(false) => {}
+        }
+        let mut request = player.opening_request.clone();
+        request.resume = if player.seekable {
+            player.status.position
+        } else {
+            0.
+        };
+        request.start_paused = player.status.paused;
+        self.sync_native_subtitle_request(&mut request);
+        self.release_player();
+        self.prefs.audio_endpoint = id;
+        self.save_preferences(cx);
+        if let Err(e) = self.start_player(request, w, cx) {
+            self.message = e.to_string();
+        }
+        if let Some(p) = &mut self.player {
+            p.panel_open = true;
+            let _ = p.speed(self.controls.speed);
+            let _ = p.zoom(self.controls.zoom);
+        }
+        self.controls.menu = PlayerMenu::AudioOutput;
+        self.menu_focus.entering.set(true);
+        cx.notify();
+    }
+
     pub(super) fn select_shader(&mut self, shader: Shader, cx: &mut Context<Self>) {
         let Some(player) = self.player.as_mut() else {
             return;
@@ -353,6 +409,8 @@ impl Library {
     }
 
     pub(super) fn load_preferences(&mut self) {
+        self.genres.clear();
+        self.genre_job = None;
         self.home_undo = None;
         self.formats.clear();
         let result = self
@@ -556,6 +614,35 @@ impl Library {
         self.start_player(prepared.request, w, cx)
     }
 
+    pub(super) fn apply_playing_series_tracks(&mut self, cx: &mut Context<Self>) {
+        let (Some(item), Some(player)) = (&self.playing, &self.player) else {
+            return;
+        };
+        if self.busy || !player.status.ready || self.controls.subtitle_job.is_some() {
+            return;
+        }
+        let Some(server) = self.source_server(item.origin.as_deref()) else {
+            return;
+        };
+        let source = &player.opening_request.source;
+        let subtitle = if player.mpv() {
+            self.controls
+                .choice
+                .subtitle
+                .or(source.default_subtitle_stream_index)
+        } else {
+            self.controls.native_subtitle_index
+        };
+        match server.save_series_tracks(item, source, self.controls.choice.audio, subtitle) {
+            Ok(()) => {
+                self.controls.profile_notice =
+                    Some(("Audio and subtitles saved for this series", Instant::now()));
+            }
+            Err(error) => self.controls.warning = error.to_string(),
+        }
+        cx.notify();
+    }
+
     pub(super) fn select_subtitle(
         &mut self,
         choice: MediaChoice,
@@ -565,7 +652,7 @@ impl Library {
         let Some(player) = self.player.as_ref() else {
             return;
         };
-        if player.mpv() {
+        if player.mpv() || self.downloads.playing.is_some() {
             self.switch_tracks(choice, w, cx);
             return;
         }
@@ -598,13 +685,14 @@ impl Library {
             self.save_subtitle_choice(choice, &server, &item);
             cx.notify();
         } else if let Some(track) = player
+            .opening_request
             .source
             .subtitle_track(index)
             .filter(|stream| stream.subtitle_limitation(true).is_none())
         {
             self.load_native_subtitles(
                 server,
-                player.source.id.clone(),
+                player.opening_request.source.id.clone(),
                 track.clone(),
                 Some(choice),
                 w,
@@ -802,7 +890,68 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy || self.downloads.playing.is_some() {
+        if self.busy {
+            return;
+        }
+        if let Some(download) = &self.downloads.playing {
+            let Some(profile) = &self.downloads.profile else {
+                return;
+            };
+            let Some(player) = self.player.as_ref().filter(|p| p.status.ready) else {
+                return;
+            };
+            let original = download.subtitle;
+            let mut edition = download.clone();
+            edition.subtitle = choice.subtitle.or(edition.subtitle).filter(|v| *v >= 0);
+            edition.audio = choice.audio.or(edition.audio);
+            let Ok((_, mut request, vtt)) = edition.local(profile) else {
+                self.controls.warning = "Could not reopen the downloaded file.".into();
+                cx.notify();
+                return;
+            };
+            let mut prefs = self.prefs.clone();
+            if let Some(track) = &request.subtitle_track {
+                if track.is_external
+                    && (edition.subtitle != original || request.external_subtitle.is_none())
+                {
+                    self.controls.warning =
+                        "This subtitle was not included in the download.".into();
+                    cx.notify();
+                    return;
+                }
+                if !track.is_external && track.bitmap_subtitle() {
+                    prefs.windows_dolby = false;
+                }
+            }
+            crate::player::prepare_route(&mut request, crate::player::sdr_output(w), &prefs);
+            request.resume = player.status.position;
+            request.start_paused = player.status.paused;
+            request.allow_passthrough = prefs.passthrough;
+            request.subtitle_size = prefs.subtitle_size;
+            let panel = player.panel_open;
+            let menu = self.controls.menu;
+            self.release_player();
+            self.controls.choice = choice;
+            self.controls.captions = if request.route.native_profile().is_some()
+                && edition.subtitle.is_some()
+                && edition.subtitle == original
+            {
+                Captions::parse(&vtt)
+            } else {
+                Default::default()
+            };
+            self.controls.native_subtitle_index = None;
+            self.controls.warning.clear();
+            if let Err(e) = self.start_player(request, w, cx) {
+                self.message = e.to_string();
+            }
+            if let Some(p) = &mut self.player {
+                p.panel_open = panel;
+                let _ = p.speed(self.controls.speed);
+                let _ = p.zoom(self.controls.zoom);
+            }
+            self.controls.menu = menu;
+            cx.notify();
             return;
         }
         let (Some(server), Some(item), Some(player)) = (
@@ -870,32 +1019,56 @@ impl Library {
         else {
             return;
         };
+        let shortlist_servers = library
+            .as_ref()
+            .filter(|q| q.filters.watch_later && q.library.is_none())
+            .map(|_| self.browse_servers());
         self.work(
             w,
             cx,
             move || {
-                let mut items = if mix {
-                    server.instant_mix(
-                        &parent
-                            .as_ref()
-                            .context("Choose music for an Instant Mix.")?
-                            .id,
-                    )?
-                } else if parent.as_ref().is_some_and(|p| p.kind == "MusicAlbum") && !shuffle {
-                    let mut q = Vec::new();
-                    let item = parent.as_ref().unwrap();
-                    loop {
-                        let page = server.children(item, None, q.len())?;
-                        let n = page.items.len();
-                        q.extend(page.items);
-                        if n == 0 || q.len() >= page.total_record_count {
-                            break;
+                let mut items =
+                    if let (Some(servers), Some(q)) = (shortlist_servers, library.as_ref()) {
+                        let (page, failures) = Server::combined_shortlist(q, &servers)?;
+                        anyhow::ensure!(failures.is_empty(), "{}", failures.join("; "));
+                        let mut playable = Vec::new();
+                        for item in page.items {
+                            if item.playable() {
+                                playable.push(item);
+                            } else if let Some(owner) = servers
+                                .iter()
+                                .find(|s| s.identity().map(|a| a.key()) == item.origin)
+                            {
+                                playable.extend(owner.queue(None, Some(&item), false)?);
+                            }
                         }
-                    }
-                    q
-                } else {
-                    server.queue(library.as_ref(), parent.as_ref(), shuffle)?
-                };
+                        if shuffle {
+                            use rand::seq::SliceRandom;
+                            playable.shuffle(&mut rand::rng());
+                        }
+                        playable
+                    } else if mix {
+                        server.instant_mix(
+                            &parent
+                                .as_ref()
+                                .context("Choose music for an Instant Mix.")?
+                                .id,
+                        )?
+                    } else if parent.as_ref().is_some_and(|p| p.kind == "MusicAlbum") && !shuffle {
+                        let mut q = Vec::new();
+                        let item = parent.as_ref().unwrap();
+                        loop {
+                            let page = server.children(item, None, q.len())?;
+                            let n = page.items.len();
+                            q.extend(page.items);
+                            if n == 0 || q.len() >= page.total_record_count {
+                                break;
+                            }
+                        }
+                        q
+                    } else {
+                        server.queue(library.as_ref(), parent.as_ref(), shuffle)?
+                    };
                 let mut items = VecDeque::from(std::mem::take(&mut items));
                 let first = items
                     .pop_front()

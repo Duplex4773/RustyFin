@@ -284,6 +284,7 @@ impl Mpv {
         hwnd: HWND,
         request: &crate::jellyfin::PlayRequest,
         settings: &MpvSettings,
+        endpoint: Option<&str>,
         buffer_seconds: Option<u32>,
     ) -> Result<Self> {
         let dir = env::current_exe()?
@@ -389,6 +390,7 @@ impl Mpv {
                 ("vo", "gpu-next".into()),
                 ("vid", if request.audio_only { "no" } else { "auto" }.into()),
                 ("ao", "wasapi".into()),
+                ("audio-device", super::endpoints::mpv_name(endpoint)),
                 (
                     "audio-channels",
                     match settings.channels {
@@ -721,6 +723,9 @@ impl Mpv {
         })
     }
 
+    pub fn audio_device(&self, id: Option<&str>) -> Result<()> {
+        self.run(&["set", "audio-device", &super::endpoints::mpv_name(id)])
+    }
     fn run(&self, args: &[&str]) -> Result<()> {
         let args = args
             .iter()

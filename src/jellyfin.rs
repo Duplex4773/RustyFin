@@ -16,7 +16,9 @@ pub mod formats;
 pub mod live;
 mod media;
 pub mod offline;
+mod playlists;
 pub(crate) mod recommendations;
+mod series_tracks;
 pub mod trickplay;
 pub use catalog::catalog_initial;
 pub use catalog::{Art, ArtKind, CatalogQuery, LIBRARY_PAGE_SIZE, PAGE_SIZE, Shelf, ShelfKind};
@@ -73,6 +75,7 @@ pub struct Item {
     pub sort_name: Option<String>,
     #[serde(default, rename = "Type")]
     pub kind: String,
+    pub playlist_item_id: Option<String>,
     pub can_download: Option<bool>,
     pub provider_ids: Option<HashMap<String, String>>,
     pub official_rating: Option<String>,
@@ -240,6 +243,8 @@ fn direct_play_profile() -> serde_json::Value {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Source {
+    #[serde(skip)]
+    pub series_subtitle: bool,
     pub id: String,
     pub name: Option<String>,
     pub path: Option<String>,
@@ -479,6 +484,7 @@ fn route(streams: &[Stream]) -> Result<Route> {
 
 #[derive(Clone)]
 pub struct PlayRequest {
+    pub hdr_route: Option<Route>,
     pub route: Route,
     pub url: Url,
     pub source: Source,
@@ -509,6 +515,7 @@ impl PlayRequest {
             Route::Mpv if !self.audio_only && self.source.has_hdr_video() => HdrSource::Hdr,
             Route::Mpv | Route::Sdr { .. } => return,
         };
+        self.hdr_route = Some(self.route.clone());
         self.route = Route::Sdr {
             source,
             hdr_available,
@@ -569,7 +576,7 @@ impl Server {
         let mut auth = format!(
             r#"MediaBrowser Client="RustyFin", Device="Windows", DeviceId="{}", Version="{}""#,
             self.device,
-            env!("CARGO_PKG_VERSION")
+            crate::VERSION
         );
         if let Some(a) = &self.account {
             auth.push_str(&format!(r#", Token="{}""#, a.token));
@@ -683,7 +690,7 @@ impl Server {
                     .or_else(|| info.media_sources.first())
                     .context("Jellyfin supplied no media sources.")?,
             };
-        let (source, lease) = if source.requires_opening {
+        let (mut source, lease) = if source.requires_opening {
             self.open_tuner(item, source, &info.play_session_id)?
         } else {
             (source.clone(), None)
@@ -698,6 +705,7 @@ impl Server {
             source.supports_direct_play,
             "Jellyfin does not allow Direct Play for this source."
         );
+        self.apply_series_defaults(item, &mut source)?;
         let streams = source.media_streams.as_deref().unwrap_or_default();
         let music = matches!(item.kind.as_str(), "Audio" | "TvChannel")
             && streams.iter().any(|s| s.kind == "Audio")
@@ -757,6 +765,7 @@ impl Server {
                 .to_ascii_uppercase()
         );
         Ok(PlayRequest {
+            hdr_route: None,
             url,
             route,
             frame_rate: source.frame_rate(),

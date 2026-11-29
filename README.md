@@ -9,18 +9,32 @@ RustyFin is a Windows x64 Jellyfin player built with Rust and GPUI. Sign in with
 
 [Changelog](CHANGELOG.md)
 
+## Windows installer
+
+Run `RustyFin-<version>-windows-x64-setup.exe` to install RustyFin for your Windows account. Setup adds a Start menu shortcut and offers a desktop shortcut. Run a newer installer to upgrade in place. Uninstall through **Settings → Apps → Installed apps**. Your profiles, artwork cache and sign-in data are stored separately from the installed files.
+
+The installer includes libmpv, the Windows Media Foundation backend, FFmpeg, Visual C++ runtime files and shaders for offline installation. The mpv build needs the Vulkan runtime supplied by your graphics driver. Windows N editions also need the Media Feature Pack for Media Foundation playback.
+
 ## Run
 
 Install rustup with the x64 MSVC target, the Visual Studio C++ build tools and a Windows SDK. The repository pins Rust 1.100.0 in `rust-toolchain.toml`. From the project directory in PowerShell, run
 
 ```powershell
-cargo build --locked
+.\scripts\Build.ps1 -Configuration Debug
 .\scripts\Get-Mpv.ps1
 .\scripts\Get-NativeMedia.ps1
 .\target\debug\rustyfin.exe
 ```
 
-The scripts install libmpv and build the x64 C++/WinRT Media Foundation source against a pinned FFmpeg development package. Both downloads are SHA-256 verified. Keep the `media` and `shaders` directories beside `rustyfin.exe`. For a release build, run `cargo build --locked --release` and pass `-OutputDirectory .\target\release` to both scripts.
+The dependency scripts install libmpv and build the x64 C++/WinRT Media Foundation source against a pinned FFmpeg development package. Both downloads are SHA-256 verified. Keep the `media` and `shaders` directories beside `rustyfin.exe`. For an optimized build, run `.\scripts\Build.ps1` and pass `-OutputDirectory .\target\release` to both dependency scripts.
+
+To package that release, install Inno Setup 6.3 or newer and run `.\scripts\Build-Installer.ps1`. The installer is written to `target\installer` and takes its version from the release executable. Packaging an existing build keeps its build number.
+
+## Build versions
+
+Development builds start at `0.1.0`. Run `.\scripts\Build.ps1` for each new build. Debug and Release share one patch sequence in the checkout. The script records the version in `VERSION` after Cargo succeeds and the executable reports the expected version. A failed build leaves that number available for the retry. Include `VERSION` with the project changes when committing a build.
+
+Tests, checks and direct Cargo builds use the recorded version. To identify a build, open Settings, check the executable’s Windows file properties, or run `rustyfin.exe --version`. Use the script’s `-Version` option for an intentional milestone such as the first stable `1.0.0`.
 
 The UI and its widgets share one renderer. Cargo locks the Sonora GPUI revision, and the vendored GPUI Component 0.11.0 preserves font letter spacing when rendering input gutters. The vendored Windows backend from that revision draws the GPUI overlay above native video child windows. [Sonora GPUI source](https://github.com/sonorahq/gpui/tree/848bff5841bcd87266adf68d297c18d2000e4321)
 

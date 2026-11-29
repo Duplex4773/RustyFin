@@ -1,5 +1,7 @@
 mod anime;
 mod browse;
+mod organize;
+pub(in crate::ui) use organize::Organizer;
 mod catalog;
 mod catalog_preview;
 pub(super) use catalog_preview::{CatalogCover, preview_art};
@@ -519,6 +521,22 @@ impl Library {
             },
         );
         let target = item.clone();
+        let card = card.when(
+            !matches!(
+                layout,
+                CardLayout::Shelf(ShelfKind::Continue | ShelfKind::LiveNow)
+            ),
+            |card| {
+                let item = target.clone();
+                card.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        s.open_organizer(item.clone(), w, cx);
+                    }),
+                )
+            },
+        );
         card.on_click(cx.listener(move |s, _, w, cx| match layout {
             CardLayout::Shelf(kind) => s.activate_home_item(kind, target.clone(), w, cx),
             CardLayout::Recommendation { .. } => s.open_item(target.clone(), w, cx),
@@ -948,6 +966,9 @@ impl Library {
     }
 
     fn secondary_actions(&self, item: &Item, mut actions: Div, cx: &mut Context<Self>) -> Div {
+        if item.playable() || item.kind == "Series" {
+            actions = actions.child(self.organize_button(item, cx));
+        }
         let resume_item = if item.kind == "Series" {
             self.state.series_target.as_ref()
         } else {
@@ -1299,6 +1320,15 @@ impl Library {
                                     },
                                 )),
                             )
+                        })
+                        .when(item.kind == "Playlist", |d| {
+                            d.children(self.playlist_entry_actions(
+                                item,
+                                child,
+                                i,
+                                page.total_record_count,
+                                cx,
+                            ))
                         })
                         .child(icon(NEXT, 14.))
                         .on_click(
@@ -1654,16 +1684,17 @@ impl Render for Library {
                     .and_then(|item| self.marquee_image(item, w))
             }
         };
-        let tint = self
-            .artwork
+        self.artwork
             .glass
             .sample(artwork.as_deref(), discover, motion, w, cx);
-        let content = if self.server.is_none() {
+        let content = if let Some(panel) = &self.state.organizer {
+            self.organizer_page(panel, cx)
+        } else if self.server.is_none() {
             self.connection(cx)
         } else {
             match &self.state.screen {
                 Screen::Detail(item, season) => self.detail(item, season.as_deref(), w, cx),
-                Screen::Discover => self.discover(tint, motion, w, cx),
+                Screen::Discover => self.discover(motion, w, cx),
                 Screen::Library(tab, q) => self.browse(*tab, q, w, cx),
                 Screen::Search(term) => self.search_view(term, w, cx),
                 Screen::Live(_) | Screen::Guide(_) | Screen::Timers(_) => self.live_view(cx),
@@ -1674,10 +1705,11 @@ impl Render for Library {
                 Screen::Downloads => self.download_view(cx),
             }
         };
-        let hero = matches!(self.state.screen, Screen::Detail(..))
-            || (self.state.screen.spotlight() && self.catalog_preview_visible())
-            || matches!(self.state.screen, Screen::Discover)
-                && self.featured.get(self.hero).is_some();
+        let hero = self.state.organizer.is_none()
+            && (matches!(self.state.screen, Screen::Detail(..))
+                || (self.state.screen.spotlight() && self.catalog_preview_visible())
+                || matches!(self.state.screen, Screen::Discover)
+                    && self.featured.get(self.hero).is_some());
         root.when(!discover || self.featured.get(self.hero).is_none(), |d| {
             d.child(self.artwork.glass.ambient())
         })

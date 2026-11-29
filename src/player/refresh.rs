@@ -32,7 +32,7 @@ fn mode(device: &[u16], index: ENUM_DISPLAY_SETTINGS_MODE) -> Option<DEVMODEW> {
     }
 }
 
-fn monitor_device(monitor: HMONITOR) -> Option<[u16; 32]> {
+pub(super) fn monitor_device(monitor: HMONITOR) -> Option<[u16; 32]> {
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
     unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) }

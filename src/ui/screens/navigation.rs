@@ -254,12 +254,26 @@ impl Library {
         }
         overflow.extend([
             Link::new(
+                "Watch Later",
+                "nav/libraries",
+                Screen::Library(Tab::Browse, CatalogQuery::watch_later()),
+                library.is_some_and(|(tab, q)| tab == Tab::Browse && q.filters.watch_later),
+            ),
+            Link::new(
+                "Playlists",
+                "nav/libraries",
+                Screen::Library(Tab::Playlists, Default::default()),
+                library.is_some_and(|(tab, _)| tab == Tab::Playlists),
+            ),
+            Link::new(
                 "All libraries",
                 "nav/libraries",
                 Screen::Library(Tab::Browse, Default::default()),
                 library.is_some_and(|(tab, q)| {
                     matches!(tab, Tab::Browse | Tab::Recommended | Tab::Playlists)
                         && q.library.is_none()
+                        && tab != Tab::Playlists
+                        && !q.filters.watch_later
                         && !q.favorites
                 }),
             ),

@@ -1,2 +1,31 @@
+#include "rustyfin-version.h"
+
 // GPUI loads the application's window class icon from group icon resource 1.
 1 ICON "assets/brand/waterline.ico"
+
+1 VERSIONINFO
+ FILEVERSION RUSTYFIN_VERSION_NUM
+ PRODUCTVERSION RUSTYFIN_VERSION_NUM
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0
+ FILEOS 0x40004L
+ FILETYPE 1
+ FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "RustyFin"
+            VALUE "FileVersion", RUSTYFIN_VERSION_STR
+            VALUE "InternalName", "rustyfin"
+            VALUE "OriginalFilename", "rustyfin.exe"
+            VALUE "ProductName", "RustyFin"
+            VALUE "ProductVersion", RUSTYFIN_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

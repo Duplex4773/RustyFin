@@ -101,9 +101,12 @@ fn ambient_dither() -> impl IntoElement {
     .size_full()
 }
 
-fn ambient_image(image: Arc<RenderImage>) -> gpui::Img {
-    let dx = 1. / WASH_WIDTH as f32;
-    let dy = 1. / WASH_HEIGHT as f32;
+// Put the one-texel guard outside the parent's clip, so linear filtering at
+// the visible edge never samples the next image in the sprite atlas.
+fn padded_image(image: Arc<RenderImage>) -> gpui::Img {
+    let size = image.size(0);
+    let dx = 1. / (size.width.0 - 2) as f32;
+    let dy = 1. / (size.height.0 - 2) as f32;
     img(image)
         .absolute()
         .left(relative(-dx))
@@ -215,10 +218,28 @@ fn hero_glow_frame(palette: &Palette) -> image::RgbaImage {
     })
 }
 
+fn shelf_light_frame(tint: Hsla) -> image::RgbaImage {
+    // Use the whole alpha range for the feather. The shelf sets the intensity
+    // when compositing so the dim edge doesn't quantise into visible bands.
+    let light = Rgba::from(hsla(tint.h, tint.s.min(0.34), 0.90, 1.));
+    let [b, g, r] = [light.b, light.g, light.r].map(|v| (255. * v).round() as u8);
+    image::RgbaImage::from_fn(161, 97, |ix, iy| {
+        let x = (ix as f32 - 80.) / 79.;
+        let y = (iy as f32 - 48.) / 47.;
+        let weight = ease((1. - x * x - y * y).max(0.));
+        image::Rgba([b, g, r, (255. * weight).round() as u8])
+    })
+}
+
+struct ShelfTextures {
+    wash: Arc<RenderImage>,
+    light: Arc<RenderImage>,
+}
+
 struct ArtworkLayers {
     ambient: Arc<RenderImage>,
     glow: Arc<RenderImage>,
-    wash: Option<Arc<RenderImage>>,
+    shelves: Option<ShelfTextures>,
     diffuse: Arc<RenderImage>,
 }
 
@@ -227,8 +248,9 @@ impl ArtworkLayers {
         cx.drop_image(self.ambient, Some(w));
         cx.drop_image(self.glow, Some(w));
         cx.drop_image(self.diffuse, Some(w));
-        if let Some(wash) = self.wash {
-            cx.drop_image(wash, Some(w));
+        if let Some(shelves) = self.shelves {
+            cx.drop_image(shelves.wash, Some(w));
+            cx.drop_image(shelves.light, Some(w));
         }
     }
 }
@@ -259,8 +281,6 @@ fn ease(t: f32) -> f32 {
 
 pub(super) struct ArtworkGlass {
     source: Option<(ImageId, bool)>,
-    from: Rgba,
-    to: Rgba,
     start: Instant,
     duration: f32,
     layers: Option<ArtworkLayers>,
@@ -271,8 +291,6 @@ impl Default for ArtworkGlass {
     fn default() -> Self {
         Self {
             source: None,
-            from: rgb(NEUTRAL),
-            to: rgb(NEUTRAL),
             start: Instant::now(),
             duration: 1.,
             layers: None,
@@ -282,13 +300,12 @@ impl Default for ArtworkGlass {
 }
 
 impl ArtworkGlass {
-    fn current(&self) -> (Rgba, f32) {
-        let t = if self.duration > 0. {
+    fn transition_progress(&self) -> f32 {
+        if self.duration > 0. {
             ease((self.start.elapsed().as_secs_f32() / self.duration).min(1.))
         } else {
             1.
-        };
-        (self.from.blend(Rgba { a: t, ..self.to }), t)
+        }
     }
 
     pub fn clear(&mut self, w: &mut Window, cx: &mut App) {
@@ -308,28 +325,28 @@ impl ArtworkGlass {
         animate: bool,
         w: &mut Window,
         cx: &mut App,
-    ) -> Rgba {
+    ) {
         let source = image.map(|im| (im.id, discover));
         if self.source != source {
             if let Some(old) = self.outgoing.take() {
                 old.release(w, cx);
             }
             self.outgoing = self.layers.take();
-            self.from = self.current().0;
             self.source = source;
-            self.to = rgb(NEUTRAL);
             if let Some(im) = image
                 && let Some(bytes) = im.as_bytes(0)
             {
                 let size = im.size(0);
                 let (width, height) = (size.width.0 as usize, size.height.0 as usize);
                 let palette = artwork_palette(bytes, width, height);
-                self.to = palette.tint.into();
                 let texture = |pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
                 self.layers = Some(ArtworkLayers {
                     ambient: texture(ambient_frame(Some(&palette))),
                     glow: texture(hero_glow_frame(&palette)),
-                    wash: discover.then(|| texture(wash_frame(&palette))),
+                    shelves: discover.then(|| ShelfTextures {
+                        wash: texture(wash_frame(&palette)),
+                        light: texture(shelf_light_frame(palette.tint)),
+                    }),
                     diffuse: texture(frosted_frame(bytes, width, height)),
                 });
             }
@@ -339,20 +356,19 @@ impl ArtworkGlass {
         if !animate {
             self.duration = 0.;
         }
-        let (color, t) = self.current();
+        let t = self.transition_progress();
         if t == 1.
             && let Some(old) = self.outgoing.take()
         {
             old.release(w, cx);
         }
-        if t < 1. && (self.from != self.to || self.outgoing.is_some() || self.layers.is_some()) {
+        if t < 1. && (self.outgoing.is_some() || self.layers.is_some()) {
             w.request_animation_frame();
         }
-        color
     }
 
     fn visible_layers(&self) -> impl Iterator<Item = (&ArtworkLayers, f32)> {
-        let (_, t) = self.current();
+        let t = self.transition_progress();
         [(self.outgoing.as_ref(), 1. - t), (self.layers.as_ref(), t)]
             .into_iter()
             .filter_map(|(layers, weight)| (weight > 0.).then_some((layers?, weight)))
@@ -360,13 +376,13 @@ impl ArtworkGlass {
 
     pub fn ambient(&self) -> Div {
         static FALLBACK: OnceLock<Arc<RenderImage>> = OnceLock::new();
-        let (_, t) = self.current();
+        let t = self.transition_progress();
         let background = div().absolute().inset_0().overflow_hidden();
         if t >= 1.
             && let Some(layers) = &self.layers
         {
             return background
-                .child(ambient_image(layers.ambient.clone()))
+                .child(padded_image(layers.ambient.clone()))
                 .child(ambient_dither());
         }
         let fallback = || {
@@ -382,7 +398,7 @@ impl ArtworkGlass {
             .outgoing
             .as_ref()
             .map_or_else(fallback, |l| l.ambient.clone());
-        let background = background.child(ambient_image(from));
+        let background = background.child(padded_image(from));
         background
             .when(
                 t < 1. && (self.layers.is_some() || self.outgoing.is_some()),
@@ -391,7 +407,7 @@ impl ArtworkGlass {
                         .layers
                         .as_ref()
                         .map_or_else(fallback, |l| l.ambient.clone());
-                    d.child(ambient_image(to).opacity(t))
+                    d.child(padded_image(to).opacity(t))
                 },
             )
             .child(ambient_dither())
@@ -422,7 +438,7 @@ impl ArtworkGlass {
             .overflow_hidden()
             .children(self.visible_layers().filter_map(|(layers, weight)| {
                 Some(
-                    img(layers.wash.clone()?)
+                    img(layers.shelves.as_ref()?.wash.clone())
                         .absolute()
                         // Map the visible slice to the unpadded part of the image.
                         .left(relative(-pad_x))
@@ -448,33 +464,33 @@ impl ArtworkGlass {
                     .opacity(weight * opacity)
             }))
     }
-}
 
-#[derive(Default)]
-pub(super) struct ShelfLight {
-    pub hovered: Option<usize>,
-    travel: Option<(f32, f32, Instant)>,
-}
-
-impl ShelfLight {
-    pub fn position(&mut self, target: f32, animate: bool, w: &Window) -> f32 {
-        if !animate {
-            self.travel = None;
-            return target;
-        }
-        let Some((from, to, start)) = self.travel else {
-            self.travel = Some((target, target, Instant::now()));
-            return target;
+    pub fn shelf_light(&self) -> Div {
+        static NEUTRAL_LIGHT: OnceLock<Arc<RenderImage>> = OnceLock::new();
+        let image = |layers: Option<&ArtworkLayers>| {
+            let texture = layers.and_then(|l| l.shelves.as_ref()).map_or_else(
+                || {
+                    NEUTRAL_LIGHT
+                        .get_or_init(|| {
+                            Arc::new(RenderImage::new(vec![image::Frame::new(
+                                shelf_light_frame(hsla(0., 0., 0.90, 1.)),
+                            )]))
+                        })
+                        .clone()
+                },
+                |s| s.light.clone(),
+            );
+            padded_image(texture)
         };
-        let t = ease((start.elapsed().as_secs_f32() / 0.26).min(1.));
-        let current = from + (to - from) * t;
-        if (target - to).abs() > 0.5 {
-            self.travel = Some((current, target, Instant::now()));
-            w.request_animation_frame();
-        } else if t < 1. && from != to {
-            w.request_animation_frame();
-        }
-        current
+        let t = self.transition_progress();
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .when(t < 1., |d| {
+                d.child(image(self.outgoing.as_ref()).opacity(1. - t))
+            })
+            .when(t > 0., |d| d.child(image(self.layers.as_ref()).opacity(t)))
     }
 }
 
@@ -554,6 +570,33 @@ mod tests {
         for y in 0..wash.height() {
             assert_eq!(wash[(0, y)], wash[(1, y)]);
             assert_eq!(wash[(WASH_WIDTH, y)], wash[(WASH_WIDTH + 1, y)]);
+        }
+    }
+
+    #[test]
+    fn shelf_light_has_a_bright_center_and_fades_continuously_to_clear_edges() {
+        let frame = shelf_light_frame(hsla(0.07, 0.36, 0.18, 1.));
+        let (width, height) = frame.dimensions();
+        let (cx, cy) = (width / 2, height / 2);
+        let [b, g, r, a] = frame[(cx, cy)].0;
+        assert!(r > b && b > 200);
+        assert_eq!(a, 255);
+        for (x, y, pixel) in frame.enumerate_pixels() {
+            assert_eq!(pixel.0[..3], [b, g, r]);
+            if x == 0 || y == 0 || x == width - 1 || y == height - 1 {
+                assert_eq!(pixel[3], 0);
+            }
+            if x < cx {
+                assert!(
+                    (0..=10).contains(&(i16::from(frame[(x + 1, y)][3]) - i16::from(pixel[3])))
+                );
+            }
+            if y < cy {
+                assert!(
+                    (0..=16).contains(&(i16::from(frame[(x, y + 1)][3]) - i16::from(pixel[3])))
+                );
+            }
+            assert_eq!(pixel[3], frame[(width - 1 - x, height - 1 - y)][3]);
         }
     }
 

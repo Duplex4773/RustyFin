@@ -139,6 +139,9 @@ impl Library {
     }
 
     pub(in crate::ui) fn enter_player_menu(&mut self, page: PlayerMenu, cx: &mut Context<Self>) {
+        if page == PlayerMenu::AudioOutput {
+            self.audio_devices = crate::player::audio_devices().unwrap_or_default();
+        }
         if self.controls.menu != page {
             self.menu_focus.scroll.set_offset(Point::default());
             let back = page == PlayerMenu::Settings
@@ -730,9 +733,7 @@ impl Library {
         if p.pcm_volume.is_some() {
             utility = utility.child(self.volume_control(w, p, cx));
         }
-        if self.downloads.playing.is_none()
-            && let Some(source) = self.current_source()
-        {
+        if let Some(source) = self.current_source() {
             let streams = source.media_streams.as_deref().unwrap_or_default();
             if streams.iter().any(|s| s.kind == "Subtitle") {
                 utility = utility.child(self.menu_button(
@@ -778,7 +779,13 @@ impl Library {
                     },
                 )
                 .track_focus(&self.menu_focus.fullscreen)
-                .on_click(|_, w, _| w.toggle_fullscreen()),
+                .on_click(cx.listener(|s, _, w, cx| {
+                    crate::window_placement::fullscreen(
+                        w,
+                        cx,
+                        s.prefs.fullscreen_display.as_deref(),
+                    )
+                })),
             );
         let row = div()
             .w_full()
@@ -914,11 +921,15 @@ impl Library {
                     .when(!show_bar, |d| {
                         d.children(accessibility::show_playback_controls())
                     })
-                    .on_click(|event: &ClickEvent, w, _| {
+                    .on_click(cx.listener(|s, event: &ClickEvent, w, cx| {
                         if event.click_count() == 2 {
-                            w.toggle_fullscreen();
+                            crate::window_placement::fullscreen(
+                                w,
+                                cx,
+                                s.prefs.fullscreen_display.as_deref(),
+                            );
                         }
-                    }),
+                    })),
             );
 
             if p.caption_height > 0. {

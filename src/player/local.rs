@@ -13,6 +13,7 @@ type Create = unsafe extern "C" fn(
     i32,
     Option<super::mel::Convert>,
     u32,
+    *const u16,
     *mut *mut c_void,
 ) -> HRESULT;
 type Clock = unsafe extern "C" fn(*mut c_void, f64, i32) -> i32;
@@ -50,7 +51,7 @@ fn api() -> Result<&'static Api> {
         )?;
         let loaded = Api {
             create: *library
-                .get(b"rf_create_v4\0")
+                .get(b"rf_create_v5\0")
                 .context("Update the local media backend with scripts/Get-NativeMedia.ps1.")?,
             mel_error: *library.get(b"rf_mel_error\0")?,
             probe: *library
@@ -169,6 +170,7 @@ impl LocalSource {
         passthrough: bool,
         mel: bool,
         buffer_seconds: u32,
+        endpoint: Option<&str>,
     ) -> Result<Self> {
         let api = api()?;
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
@@ -181,6 +183,7 @@ impl LocalSource {
                 passthrough.into(),
                 mel.then_some(super::mel::packet),
                 buffer_seconds,
+                wide(endpoint.unwrap_or_default()).as_ptr(),
                 &mut ptr,
             )
             .ok()?;

@@ -495,7 +495,16 @@ impl Library {
                         .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
                 )
             })
-            .child(page_heading(page.title(), 28.));
+            .child(page_heading(page.title(), 28.))
+            .when(page == SettingsPage::Overview, |d| {
+                d.child(
+                    div()
+                        .ml_auto()
+                        .text_sm()
+                        .text_color(rgb(META))
+                        .child(format!("RustyFin {}", crate::VERSION)),
+                )
+            });
         let wide = w.viewport_size().width >= px(1020.);
         let card = |form: Div| glass_panel(div()).w_full().p_2().child(form);
         let body = match page {

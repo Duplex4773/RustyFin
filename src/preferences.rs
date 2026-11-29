@@ -189,6 +189,9 @@ pub struct MpvSettings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub saved_views: std::collections::BTreeMap<String, crate::jellyfin::CatalogQuery>,
+    pub audio_endpoint: Option<String>,
+    pub fullscreen_display: Option<String>,
     pub poster_size: PosterSize,
     pub autoplay: bool,
     pub mpv: MpvSettings,
@@ -214,6 +217,9 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            saved_views: Default::default(),
+            audio_endpoint: None,
+            fullscreen_display: None,
             poster_size: PosterSize::default(),
             mpv: Default::default(),
             auto_skip: false,
@@ -471,7 +477,7 @@ pub enum PosterSize {
     Medium,
     Large,
 }
-fn directory() -> Result<PathBuf> {
+pub(crate) fn directory() -> Result<PathBuf> {
     let base = PathBuf::from(
         std::env::var_os("LOCALAPPDATA")
             .context("Windows local application data is unavailable.")?,

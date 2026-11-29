@@ -319,9 +319,22 @@ impl Library {
         let result = d.local(profile);
         let lyrics = preferences::load(&d.dir(profile).join("lyrics.json")).unwrap_or_default();
         let result = result.and_then(|(item, mut request, vtt)| {
-            crate::player::prepare_route(&mut request, crate::player::sdr_output(w), &self.prefs);
+            let mut prefs = self.prefs.clone();
+            if request
+                .subtitle_track
+                .as_ref()
+                .is_some_and(|t| t.bitmap_subtitle() && !t.is_external)
+            {
+                prefs.windows_dolby = false;
+            }
+            crate::player::prepare_route(&mut request, crate::player::sdr_output(w), &prefs);
             self.stop();
             self.controls = Default::default();
+            self.controls.choice = crate::jellyfin::MediaChoice {
+                source: Some(request.source.id.clone()),
+                audio: request.audio_index,
+                subtitle: Some(request.subtitle_index.unwrap_or(-1)),
+            };
             self.controls.lyrics = lyrics;
             self.controls.speed = 1.;
             self.controls.zoom = 1.;

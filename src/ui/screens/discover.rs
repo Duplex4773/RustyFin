@@ -2,6 +2,54 @@ use super::*;
 
 const GLASS_INSET: f32 = 14.;
 
+#[derive(IntoElement)]
+struct ShelfLight {
+    center: f32,
+    active: bool,
+    card_width: f32,
+    shelf_width: f32,
+    texture: Div,
+}
+
+impl RenderOnce for ShelfLight {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        use face_motion::Spring;
+        let animate = scrolling::animations_enabled();
+        let strength = if self.active { 1. } else { 0.20 };
+        let (center, strength) = w.with_global_id("continue-shelf-light".into(), |id, w| {
+            w.with_element_state(id, |last: Option<(Spring, Spring)>, w| {
+                let now = Instant::now();
+                let (mut position, mut intensity) = last.unwrap_or_else(|| {
+                    (
+                        Spring::settled(self.center, now),
+                        Spring::settled(strength, now),
+                    )
+                });
+                let (x, moving) = position.advance(self.center, now, (0.22, 0.22), animate);
+                let (alpha, fading) = intensity.advance(strength, now, (0.18, 0.20), animate);
+                if moving || fading {
+                    w.request_animation_frame();
+                }
+                ((x, alpha), (position, intensity))
+            })
+        });
+        let center = center * self.shelf_width;
+        // Let the feather reach transparency before the glass ends, including
+        // when the first or last card is only partly visible.
+        let radius = (self.card_width * 1.25)
+            .min(center)
+            .min(self.shelf_width - center);
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(center - radius))
+            .w(px(2. * radius))
+            .opacity(0.085 * strength)
+            .child(self.texture)
+    }
+}
+
 fn wash_start(shelves: &[Shelf], row: usize) -> f32 {
     let Some(visible) = shelves.get(..=row) else {
         return 1.;
@@ -19,10 +67,7 @@ fn wash_start(shelves: &[Shelf], row: usize) -> f32 {
     }
 }
 
-fn frosted_panel(texture: Div, tint: Rgba, center: f32, card_width: f32) -> Div {
-    let mut light = Hsla::from(tint);
-    light.l = 0.63;
-    light.a = 0.16;
+fn frosted_panel(texture: Div, light: ShelfLight) -> Div {
     div()
         .relative()
         .overflow_hidden()
@@ -32,22 +77,7 @@ fn frosted_panel(texture: Div, tint: Rgba, center: f32, card_width: f32) -> Div 
         .py(px(12.))
         .child(texture)
         .child(coat(112., 0xe3eaf50c, 0x11161916, 0., 1.).rounded(px(16.)))
-        .child(
-            div()
-                .absolute()
-                .left(px(center - card_width * 0.55))
-                .w(px(card_width * 1.1))
-                .top(px(12.))
-                .bottom(px(8.))
-                .rounded_full()
-                .shadow(vec![BoxShadow {
-                    inset: false,
-                    color: light,
-                    offset: Point::default(),
-                    blur_radius: px(52.),
-                    spread_radius: px(14.),
-                }]),
-        )
+        .child(light)
         .child(
             div()
                 .absolute()
@@ -563,13 +593,7 @@ impl Library {
         )
     }
 
-    pub(super) fn discover(
-        &mut self,
-        tint: Rgba,
-        animate: bool,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    pub(super) fn discover(&mut self, animate: bool, w: &Window, cx: &mut Context<Self>) -> Div {
         self.advance_shelf(animate, w);
         let progress = self
             .state
@@ -760,23 +784,24 @@ impl Library {
                 .gap(px(SHELF_GAP));
             let focused =
                 self.keyboard && self.focus.is_focused(w) && self.state.shelf == Some(row);
+            let mut active_slot = None;
             let visible = layout.range(handle.offset().x, shelf.items.len());
             strip = strip.children(layout.spacer(visible.start));
             for i in visible.clone() {
                 let item = &shelf.items[i];
                 let selected = focused && self.state.selection == i;
+                let key = SharedString::from(format!(
+                    "home-{:?}-{}-{}",
+                    shelf.kind,
+                    item.origin.as_deref().unwrap_or(""),
+                    item.id
+                ));
                 let card = self.card(
                     item,
                     width,
                     CardLayout::Shelf(shelf.kind),
                     selected,
-                    SharedString::from(format!(
-                        "home-{:?}-{}-{}",
-                        shelf.kind,
-                        item.origin.as_deref().unwrap_or(""),
-                        item.id
-                    ))
-                    .into(),
+                    key.clone().into(),
                     cx,
                 );
                 let card = accessibility::poster_button(
@@ -786,26 +811,38 @@ impl Library {
                     selected,
                     &self.formats,
                 );
-                let card = card.when(frosted, |d| {
-                    d.on_hover(cx.listener(move |s, inside, _, cx| {
-                        if *inside {
-                            s.shelf_light.hovered = Some(i);
-                        } else if s.shelf_light.hovered == Some(i) {
-                            s.shelf_light.hovered = None;
-                        } else {
-                            return;
-                        }
-                        cx.notify();
-                    }))
-                });
                 if frosted {
-                    let card = card.when_some(self.state.continue_reflow.as_ref(), |d, motion| {
-                        let (slot, opacity) = motion.position(item, i, progress);
-                        d.relative()
-                            .left(px((slot - i as f32) * (width + SHELF_GAP)))
-                            .top(px(5. * (1. - opacity)))
-                            .opacity(opacity)
-                    });
+                    let reflow = self
+                        .state
+                        .continue_reflow
+                        .as_ref()
+                        .map(|m| m.position(item, i, progress));
+                    let slot = reflow.map_or(i as f32, |(slot, _)| slot);
+                    let lit = if w.last_input_was_keyboard() {
+                        selected
+                    } else {
+                        self.continue_hover.as_ref() == Some(&key)
+                    };
+                    if lit {
+                        active_slot = Some(slot);
+                    }
+                    let card = card
+                        .on_hover(cx.listener(move |s, inside, _, cx| {
+                            if *inside {
+                                s.continue_hover = Some(key.clone());
+                            } else if s.continue_hover.as_ref() == Some(&key) {
+                                s.continue_hover = None;
+                            } else {
+                                return;
+                            }
+                            cx.notify();
+                        }))
+                        .when_some(reflow, |d, (slot, opacity)| {
+                            d.relative()
+                                .left(px((slot - i as f32) * (width + SHELF_GAP)))
+                                .top(px(5. * (1. - opacity)))
+                                .opacity(opacity)
+                        });
                     // ScrollHandle measures this fixed slot. Hit testing follows the moving card inside.
                     strip = strip.child(div().w(px(width)).flex_none().child(card));
                 } else {
@@ -862,29 +899,30 @@ impl Library {
                 section = section.child(self.artwork.glass.wash(start, end));
             }
             let panel = if frosted {
-                let index = self
-                    .shelf_light
-                    .hovered
-                    .or(focused.then_some(self.state.selection));
-                let target = index
-                    .filter(|&i| i < shelf.items.len())
-                    .map_or(available * 0.24, |i| {
-                        i as f32 * (width + SHELF_GAP) + width / 2. + f32::from(handle.offset().x)
-                    });
-                let center = GLASS_INSET
-                    + self
-                        .shelf_light
-                        .position(target.clamp(0., available), animate, w);
                 section = section.px(px(CONTENT_GUTTER - GLASS_INSET));
+                let center = |slot: f32| {
+                    slot * (width + SHELF_GAP) + width / 2. + f32::from(handle.offset().x)
+                };
+                let active = active_slot
+                    .map(center)
+                    .filter(|&x| x > -width / 2. && x < available + width / 2.);
+                let resting =
+                    (available * 0.24).min(center(shelf.items.len().saturating_sub(1) as f32));
+                let shelf_width = (available + 2. * GLASS_INSET).max(1.);
                 frosted_panel(
                     self.artwork
                         .glass
                         .diffuse_art(0.07)
                         .rounded(px(16.))
                         .overflow_hidden(),
-                    tint,
-                    center,
-                    width,
+                    ShelfLight {
+                        center: ((GLASS_INSET + active.unwrap_or(resting)) / shelf_width)
+                            .clamp(0., 1.),
+                        active: active.is_some(),
+                        card_width: width,
+                        shelf_width,
+                        texture: self.artwork.glass.shelf_light(),
+                    },
                 )
             } else {
                 section = section.px(px(CONTENT_GUTTER));
@@ -1068,6 +1106,12 @@ pub(super) fn continue_menu(
                 let _ = view.update(cx, |s, cx| s.open_item(details.clone(), w, cx));
             }),
         );
+        let target = item.clone();
+        let view = owner.clone();
+        menu = menu.item(accessibility::menu_item("Save to…").on_click(move |_,w,cx| {
+            cx.stop_propagation();
+            let _ = view.update(cx,|s,cx|s.open_organizer(target.clone(),w,cx));
+        }));
         if item.position() > 0 || item.copies.iter().any(|copy| copy.position() > 0) {
             let target = item.clone();
             let view = owner.clone();

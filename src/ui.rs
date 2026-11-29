@@ -164,6 +164,7 @@ struct ViewState {
     similar_start: usize,
     similar_focus: Vec<FocusHandle>,
     return_to_similar: Option<usize>,
+    organizer: Option<screens::Organizer>,
     editor: Option<editor::Editor>,
     subtitle_search: Option<editor::SubtitleSearch>,
     ratings: Option<std::result::Result<Vec<crate::services::Rating>, String>>,
@@ -221,6 +222,7 @@ impl ViewState {
             similar_start: 0,
             similar_focus: Vec::new(),
             return_to_similar: None,
+            organizer: None,
             editor: None,
             subtitle_search: None,
             ratings: None,
@@ -289,11 +291,16 @@ pub struct Library {
     navigation_focus: FocusHandle,
     search_link_focus: FocusHandle,
     search_keyboard: Option<screens::SearchKeyboard>,
-    shelf_light: glass::ShelfLight,
     menu_focus: playback::MenuFocus,
     filters_open: bool,
     popup_menu: Option<(ElementId, Entity<gpui_component::menu::PopupMenu>)>,
     controls: Controls,
+    genres: Vec<String>,
+    genre_job: Option<Task<()>>,
+    genre_input: Entity<InputState>,
+    view_name: Entity<InputState>,
+    placement_save: Option<Task<()>>,
+    audio_devices: Vec<(String, String)>,
     prefs: Preferences,
     accounts: Vec<crate::jellyfin::Account>,
     connected: Vec<Server>,
@@ -304,6 +311,7 @@ pub struct Library {
     keyboard: bool,
     rebind: Option<&'static str>,
     shelf_scroll: Vec<ScrollHandle>,
+    continue_hover: Option<SharedString>,
     scrub: Option<f32>,
     volume: f64,
     unmuted_volume: f64,
@@ -321,6 +329,16 @@ struct PasswordSignIn {
 
 impl Library {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_window_bounds(window, |s, w, cx| {
+            if let Some(placement) = crate::window_placement::Placement::capture(w, cx) {
+                let delay = cx.background_executor().timer(Duration::from_millis(250));
+                s.placement_save = Some(cx.background_executor().spawn(async move {
+                    delay.await;
+                    let _ = placement.save();
+                }));
+            }
+        })
+        .detach();
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://jellyfin.example.com"));
         let search =
@@ -428,11 +446,16 @@ impl Library {
             navigation_focus: cx.focus_handle(),
             search_link_focus: cx.focus_handle(),
             search_keyboard: None,
-            shelf_light: Default::default(),
             menu_focus: playback::MenuFocus::new(cx),
             filters_open: false,
             popup_menu: None,
             controls: Default::default(),
+            genres: vec![],
+            genre_job: None,
+            genre_input: cx.new(|cx| InputState::new(window, cx).placeholder("Genre name")),
+            view_name: cx.new(|cx| InputState::new(window, cx).placeholder("Name this view")),
+            placement_save: None,
+            audio_devices: crate::player::audio_devices().unwrap_or_default(),
             prefs: Default::default(),
             accounts: vec![],
             connected: vec![],
@@ -441,6 +464,7 @@ impl Library {
             anime: anime::Anime::new(window, cx),
             downloads: Default::default(),
             shelf_scroll: vec![],
+            continue_hover: None,
             keyboard: false,
             rebind: None,
             scrub: None,
@@ -743,6 +767,7 @@ impl Library {
         self.state.wheel_motion = None;
         self.state.shelf_motion = None;
         self.state.continue_reflow = None;
+        self.continue_hover = None;
         let has_search_results =
             matches!(self.state.screen, Screen::Search(_)) && !self.state.search.groups.is_empty();
         self.state.reload_on_return |= !has_search_results
@@ -790,6 +815,11 @@ impl Library {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.organizer.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
         if self.search_keyboard.take().is_some() {
             self.search.read(cx).focus_handle(cx).focus(window, cx);
             cx.notify();
@@ -1421,6 +1451,7 @@ impl Library {
         }
         self.focus.focus(window, cx);
         self.load_next_episode(window, cx);
+        let mut playback_display = window.display(cx).map(|d| d.id());
         self.playback_poll = Some(cx.spawn_in(window, async move |view, cx| {
             let mut request = request;
             loop {
@@ -1435,6 +1466,42 @@ impl Library {
                     let Some(player) = this.player.as_mut() else {
                         return false;
                     };
+                    let current_display = window.display(cx).map(|d| d.id());
+                    if !player.audio_only
+                        && player.status.ready
+                        && !player.status.ended
+                        && current_display != playback_display
+                        && current_display.is_some()
+                    {
+                        playback_display = current_display;
+                        let mut next = request.clone();
+                        if let Some(output) = crate::player::sdr_output(window) {
+                            next.tone_map_to_sdr(output.hdr_available);
+                        } else if let Some(route) = next.hdr_route.take() {
+                            next.route = route;
+                        }
+                        if next.route != request.route {
+                            next.resume = player.status.position;
+                            next.start_paused = player.status.paused;
+                            let panel = player.panel_open;
+                            if !player.mpv() {
+                                this.sync_native_subtitle_request(&mut next);
+                            }
+                            this.release_player();
+                            this.controls.native_subtitle_index = None;
+                            this.controls.captions = Default::default();
+                            if let Err(e) = this.start_player(next, window, cx) {
+                                this.message = e.to_string();
+                            }
+                            if let Some(p) = &mut this.player {
+                                p.panel_open = panel;
+                                let _ = p.speed(this.controls.speed);
+                                let _ = p.zoom(this.controls.zoom);
+                            }
+                            cx.notify();
+                            return false;
+                        }
+                    }
                     let previous = player.status.clone();
                     match player.poll(window) {
                         Err(error) => {
@@ -1990,6 +2057,24 @@ impl Library {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if self.state.organizer.is_some() {
+            if key == "escape" {
+                self.state.organizer = None;
+                self.focus.focus(window, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        if self
+            .genre_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self.view_name.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return;
+        }
         if let Some(player) = self.player.as_mut().filter(|_| !self.controls.mini) {
             player.use_keyboard_controls();
             cx.notify();
@@ -2149,7 +2234,11 @@ impl Library {
                 "quieter" => self.volume(Some(self.volume - 0.05), cx),
                 "back" => self.control(Some(-10.), cx),
                 "forward" => self.control(Some(10.), cx),
-                "fullscreen" => window.toggle_fullscreen(),
+                "fullscreen" => crate::window_placement::fullscreen(
+                    window,
+                    cx,
+                    self.prefs.fullscreen_display.as_deref(),
+                ),
                 "preview" => self.start_preview(window, cx),
                 "options" => self.toggle_player_menu(PlayerMenu::Settings, window, cx),
                 "episodes" if self.has_episode_drawer() => {
@@ -2249,7 +2338,6 @@ impl Library {
                 "f11" => window.toggle_fullscreen(),
                 "/" => self.navigate(Screen::Search(String::new()), window, cx),
                 _ if matches!(self.state.screen, Screen::Discover) => {
-                    self.shelf_light.hovered = None;
                     match (key, self.state.shelf) {
                         ("up", None) => {
                             self.navigation_focus.focus(window, cx);

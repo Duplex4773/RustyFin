@@ -1,5 +1,7 @@
 mod display;
+mod endpoints;
 pub use display::{HdrSettings, SdrOutput};
+pub use endpoints::devices as audio_devices;
 mod local;
 mod mel;
 pub use mel::LayerError;
@@ -12,7 +14,7 @@ mod refresh;
 pub mod transport;
 pub use native::OutputLost;
 
-use crate::jellyfin::{PlayRequest, Route, Server, Source};
+use crate::jellyfin::{PlayRequest, Route, Server};
 use crate::preferences::Shader;
 use anyhow::{Context, Result, ensure};
 use gpui::Window;
@@ -116,6 +118,16 @@ mod tests {
     }
 }
 
+pub fn display_label(id: gpui::DisplayId) -> Option<String> {
+    let device =
+        refresh::monitor_device(windows::Win32::Graphics::Gdi::HMONITOR(u64::from(id) as _))?;
+    let name = String::from_utf16_lossy(
+        &device[..device.iter().position(|v| *v == 0).unwrap_or(device.len())],
+    );
+    let number = name.rsplit("DISPLAY").next()?.parse::<u32>().ok()?;
+    Some(format!("Display {number}"))
+}
+
 pub fn sdr_output(window: &Window) -> Option<SdrOutput> {
     display::sdr_output(parent(window).ok()?)
 }
@@ -172,7 +184,7 @@ pub struct Player {
     engine: Engine,
     surface: Surface,
     pub label: String,
-    pub source: Source,
+    pub opening_request: PlayRequest,
     pub route_notice: Option<&'static str>,
     pub performance: performance::Performance,
     pub local_file: bool,
@@ -264,6 +276,16 @@ impl Player {
                 }
             }
         });
+        let endpoints = prefs
+            .audio_endpoint
+            .as_ref()
+            .map(|_| audio_devices().unwrap_or_default());
+        let endpoint = prefs.audio_endpoint.as_deref().filter(|id| {
+            endpoints
+                .iter()
+                .flatten()
+                .any(|(available, _)| available == id)
+        });
         let buffer_seconds = prefs.playback_buffer(!seekable);
         let (engine, label) = match &request.route {
             Route::Mpv
@@ -276,6 +298,7 @@ impl Player {
                     surface.0,
                     request,
                     &prefs.mpv,
+                    endpoint,
                     buffer_seconds,
                 )?),
                 match request.route {
@@ -294,7 +317,7 @@ impl Player {
                 anyhow::bail!("The Profile 7 source still needs enhancement-layer inspection.")
             }
             Route::Dolby(_) | Route::Mel81 => {
-                let native = native::Native::open(surface.0, request, buffer_seconds)?;
+                let native = native::Native::open(surface.0, request, buffer_seconds, endpoint)?;
                 let label = native.label();
                 (Engine::Native(native), label)
             }
@@ -314,7 +337,7 @@ impl Player {
             engine,
             surface,
             label,
-            source: request.source.clone(),
+            opening_request: request.clone(),
             route_notice: request.route.startup_notice(),
             local_file: !online,
             buffered_local_file: !online && buffer_seconds.is_none(),
@@ -516,6 +539,13 @@ impl Player {
 
     pub fn native_bitstream(&self) -> bool {
         matches!(&self.engine, Engine::Native(n) if n.bitstreaming())
+    }
+    pub fn switch_mpv_device(&self, id: Option<&str>) -> Result<bool> {
+        if let Engine::Mpv(engine) = &self.engine {
+            engine.audio_device(id)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
     pub fn mpv(&self) -> bool {
         matches!(self.engine, Engine::Mpv(_))

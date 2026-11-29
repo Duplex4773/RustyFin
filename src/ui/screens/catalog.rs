@@ -244,6 +244,15 @@ impl Library {
                         focused && self.state.selection == i,
                         &self.formats,
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |s, _, w, cx| {
+                            if let Some(item) = s.state.wall.item(i).cloned() {
+                                s.open_organizer(item, w, cx);
+                                cx.stop_propagation();
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                         if preview && e.click_count() == 1 && !e.is_keyboard() {
                             s.state.selection = i;

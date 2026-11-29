@@ -246,7 +246,7 @@ impl Library {
     }
 
     pub(super) fn file_info_rows(&self, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let source = &p.source;
+        let source = &p.opening_request.source;
         let streams = source.media_streams.as_deref().unwrap_or_default();
         let video = streams
             .iter()

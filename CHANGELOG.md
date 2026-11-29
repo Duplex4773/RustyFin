@@ -2,6 +2,33 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.2 - 2026-11-29
+
+- Browse can combine genre, release year, runtime, watched state, 4K and HDR. Named views save the query for the current profile and re-run it against the library.
+- Watch Later is available from a title and the More menu. Create private Jellyfin playlists, add titles, reorder or remove individual entries, and save the current queue as a new playlist.
+- Playback Settings can select a Windows audio output for mpv or native playback, including the option to follow the system default.
+- Native Dolby Vision playback offers a switch to mpv for embedded bitmap subtitles. It carries over playback position and pause state. Available text tracks can still use native Dolby Vision.
+- RustyFin remembers the window's monitor, position, size and maximized state. Playback settings can designate a separate fullscreen display.
+
+## 0.1.1 - 2026-11-29
+
+- Downloads request the selected original edition even when Jellyfin disables Direct Play. RustyFin checks download permission before queueing and checks playback compatibility when opening the local file.
+- Episode playback now offers **Apply to this series** in Audio Tracks and Subtitles. It remembers both choices for the current server and profile, matches tracks across episodes by language and role, and honours individual episode overrides. Subtitles Off can also be saved.
+
+## 0.1.0 - 2026-11-29
+
+- First numbered development build. Each successful numbered build advances the patch version. Earlier builds retain their original dated entries.
+- Settings, the Windows executable properties, the `--version` command and the Jellyfin client connection report the same build version.
+- The first Windows x64 installer packages both playback engines and the bundled shaders. It installs for the current user and supports in-place upgrades and removal through Windows Settings.
+
+## 2026-11-29 - Continue Watching shelf light
+
+- A softly feathered, artwork-tinted light follows the hovered or focused card. It dims when the shelf is idle and respects the Windows animation preference.
+
+## 2026-11-29 - Continue Watching hover
+
+- Removed the dark oval that followed the pointer across Continue Watching. Hovering or focusing a title now highlights the card against a steady frosted shelf.
+
 ## 2026-11-29 - Browse spotlight and shared motion
 
 - The selected Browse title has a compact glass preview with an artwork-coloured wash, feathered backdrop, synopsis, and separate Play or Resume and Details actions. Poster-only titles use their original cover proportions.

@@ -12,7 +12,6 @@ use std::{
 pub struct Download {
     pub item: Item,
     pub source: Source,
-    pub route: Route,
     pub subtitle: Option<i32>,
     pub audio: Option<i32>,
     pub format: String,
@@ -148,10 +147,15 @@ impl Download {
         let mut source = self.source.clone();
         source.path = Some(file.to_string_lossy().into_owned());
         let req = PlayRequest {
+            hdr_route: None,
             seekable: true,
             frame_rate: self.source.frame_rate(),
             url: local_url(&file)?,
-            route: self.route.clone(),
+            route: if item.kind == "Audio" {
+                Route::Mpv
+            } else {
+                route(source.media_streams.as_deref().unwrap_or_default())?
+            },
             source,
             session: uuid::Uuid::new_v4().to_string(),
             item: item.id.clone(),
@@ -209,13 +213,38 @@ fn progress_lock(dir: &Path) -> Result<File> {
     Ok(f)
 }
 
+fn downloadable_source<'a>(item: &'a Item, choice: &MediaChoice) -> Result<&'a Source> {
+    ensure!(
+        item.can_download != Some(false),
+        "Jellyfin disallows downloading this title."
+    );
+    let source = item
+        .detail_source(choice.source.as_deref())
+        .context("The selected download source is unavailable.")?;
+    ensure!(
+        !source.id.is_empty()
+            && !source.requires_opening
+            && !source.is_infinite_stream
+            && item.kind != "TvChannel",
+        "This source has no downloadable original."
+    );
+    if item.showcase_source.as_deref() == Some(&source.id) {
+        ensure!(
+            source.uhd_disc(),
+            "This edition no longer reports a qualifying UHD Blu-ray source."
+        );
+    }
+    Ok(source)
+}
+
 impl Server {
     pub fn add_download(&self, item: &Item, choice: &MediaChoice) -> Result<Download> {
         let profile = self.profile_path()?;
-        let req = self.playback(item, choice)?;
+        let mut item = self.item(&item.id)?;
+        let mut source = downloadable_source(&item, choice)?.clone();
         let folder = profile
             .join("downloads")
-            .join(preferences::item_key(&req.source.id));
+            .join(preferences::item_key(&source.id));
         let path = folder.join("metadata.json");
         if path.is_file() {
             let record: Download = serde_json::from_reader(File::open(path)?)?;
@@ -225,27 +254,34 @@ impl Server {
             }
             return Ok(record);
         }
-        let mut item = self.item(&item.id)?;
-        ensure!(
-            item.can_download != Some(false),
-            "Jellyfin disallows downloading this title."
-        );
-        let mut source = item
-            .media_sources
-            .iter()
-            .flatten()
-            .find(|s| s.id == req.source.id)
-            .cloned()
-            .context("The source is no longer available.")?;
         source.path = None;
+        self.apply_series_defaults(&item, &mut source)?;
+        let audio = source.selected_audio(choice.audio)?;
+        let format = format!(
+            "{} · {}",
+            source
+                .container
+                .as_deref()
+                .unwrap_or("unknown")
+                .to_ascii_uppercase(),
+            audio
+                .and_then(|track| track.codec.as_deref())
+                .unwrap_or("no audio")
+                .to_ascii_uppercase()
+        );
+        let audio = audio.and_then(|track| track.index);
+        let subtitle = choice
+            .subtitle
+            .or(source.default_subtitle_stream_index)
+            .and_then(|index| source.subtitle_track(index))
+            .and_then(|track| track.index);
         item.media_sources = Some(vec![source.clone()]);
         let download = Download {
             item,
             source,
-            route: req.route,
-            subtitle: req.subtitle_index,
-            audio: req.audio_index,
-            format: req.format,
+            subtitle,
+            audio,
+            format,
             queued: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_millis() as u64,
@@ -375,8 +411,9 @@ impl Server {
                 .find(|s| s.index == Some(index) && s.kind == "Subtitle")
             && track.is_text_subtitle_stream != Some(false)
             && (track.is_external
-                || d.route.native_profile().is_some()
-                || d.route == Route::Profile7)
+                || d.source.known_native_dolby()
+                || route(d.source.media_streams.as_deref().unwrap_or_default()).ok()
+                    == Some(Route::Profile7))
         {
             let captions = self.captions(&d.item.id, &d.source.id, index)?;
             fs::write(dir.join("subtitles.vtt"), captions)?;
@@ -427,5 +464,27 @@ impl Server {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn original_download_obeys_permission_and_selected_edition_independently_of_direct_play() {
+        let mut item: Item = serde_json::from_value(
+            json!({"Id":"film","Name":"Film","Type":"Movie","CanDownload":true,"MediaSources":[
+                {"Id":"first","SupportsDirectPlay":true},{"Id":"second","SupportsDirectPlay":false}
+            ]}),
+        )
+        .unwrap();
+        let choice = MediaChoice {
+            source: Some("second".into()),
+            ..Default::default()
+        };
+        assert_eq!(downloadable_source(&item, &choice).unwrap().id, "second");
+        item.can_download = Some(false);
+        assert!(downloadable_source(&item, &choice).is_err());
     }
 }

@@ -9,9 +9,12 @@ mod preferences;
 mod seerr;
 mod services;
 mod ui;
+mod window_placement;
 
 use gpui::{prelude::*, *};
 use gpui_component::{Root, Theme, ThemeMode};
+
+const VERSION: &str = env!("RUSTYFIN_VERSION");
 
 fn main() -> anyhow::Result<()> {
     if let Some(arg) = std::env::args_os().nth(1) {
@@ -22,6 +25,10 @@ fn main() -> anyhow::Result<()> {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
         match arg.to_str() {
+            Some("--version" | "-V") => {
+                println!("RustyFin {VERSION}");
+                return Ok(());
+            }
             Some("--diagnostics") => {
                 return player::diagnostics(std::env::args_os().nth(2), false, false);
             }
@@ -35,7 +42,7 @@ fn main() -> anyhow::Result<()> {
                 return player::diagnostics(std::env::args_os().nth(2), true, true);
             }
             _ => anyhow::bail!(
-                "Usage: rustyfin [--diagnostics [FILE] | --probe-output FILE | --probe-mel FILE | --probe-mel-output FILE]"
+                "Usage: rustyfin [--version | --diagnostics [FILE] | --probe-output FILE | --probe-mel FILE | --probe-mel-output FILE]"
             ),
         }
     }
@@ -53,13 +60,15 @@ fn main() -> anyhow::Result<()> {
             })
             .detach();
             let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
+            let placement = window_placement::Placement::restore(cx);
             cx.open_window(
                 WindowOptions {
                     show: false,
                     // The native video HWND supplies the picture under the GPUI overlay.
                     // Browsing pages and the playback startup cover paint their own backgrounds.
                     window_background: WindowBackgroundAppearance::Transparent,
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    display_id: placement.map(|p| p.0),
+                    window_bounds: Some(placement.map_or(WindowBounds::Windowed(bounds), |p| p.1)),
                     window_min_size: Some(size(px(650.), px(460.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("RustyFin".into()),

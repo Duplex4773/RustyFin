@@ -13,6 +13,7 @@ pub(super) struct CatalogWall {
     pub columns: usize,
     pub card_width: f32,
     pub letters: BTreeMap<char, usize>,
+    whole_result: bool,
     scanned: usize,
     page_job: Option<Task<()>>,
     index_job: Option<Task<()>>,
@@ -34,6 +35,7 @@ impl Default for CatalogWall {
             columns: 1,
             card_width: 0.,
             letters: BTreeMap::new(),
+            whole_result: false,
             scanned: 0,
             page_job: None,
             index_job: None,
@@ -70,9 +72,10 @@ impl CatalogWall {
         self.items.clear();
         self.letters.clear();
         self.scanned = 0;
+
         self.page_error = None;
         self.index_error = None;
-        if self.total == Some(0) {
+        if self.whole_result || self.total == Some(0) {
             self.total = None;
         }
     }
@@ -143,7 +146,7 @@ impl CatalogWall {
             );
         }
         self.items.extend((offset..total).zip(page.items));
-        if self.items.len() > LIBRARY_PAGE_SIZE * 6 {
+        if !self.whole_result && self.items.len() > LIBRARY_PAGE_SIZE * 6 {
             let near = self.near_range();
             let keep =
                 near.start.saturating_sub(2 * LIBRARY_PAGE_SIZE)..near.end + 2 * LIBRARY_PAGE_SIZE;
@@ -203,24 +206,41 @@ impl Library {
             Tab::Playlists => q.kind = "Playlist",
             Tab::Browse => {}
         }
+        let shortlist_servers =
+            (q.filters.watch_later && q.library.is_none()).then(|| self.browse_servers());
         let alphabetical = self.state.screen.alphabetical();
         let wall = &mut self.state.wall;
+        wall.whole_result = q.local_filters();
         if wall.page_job.is_none()
             && wall.page_error.is_none()
             && let Some(offset) = wall.needed_offset()
         {
             let query = q.clone();
             let source = server.clone();
-            let worker = cx
-                .background_executor()
-                .spawn(async move { source.catalog(&query, None, offset, LIBRARY_PAGE_SIZE) });
+            let worker = cx.background_executor().spawn(async move {
+                if let Some(servers) = shortlist_servers {
+                    return Server::combined_shortlist(&query, &servers);
+                }
+                let page = if query.local_filters() {
+                    source.filtered_catalog(&query)
+                } else {
+                    source.catalog(&query, None, offset, LIBRARY_PAGE_SIZE)
+                }?;
+                Ok((page, Vec::new()))
+            });
             wall.page_job = Some(cx.spawn_in(w, async move |view, cx| {
                 let result = worker.await;
                 let _ = view.update(cx, |s, cx| {
                     let wall = &mut s.state.wall;
                     wall.page_job = None;
                     match result {
-                        Ok(page) => {
+                        Ok((page, failures)) => {
+                            if !failures.is_empty() {
+                                s.message = format!(
+                                    "Some Watch Later titles could not be loaded. {}",
+                                    failures.join("; ")
+                                );
+                            }
                             wall.receive(offset, page, alphabetical, s.state.selection);
                             s.state.selection = s
                                 .state
@@ -234,6 +254,7 @@ impl Library {
             }));
         }
         if alphabetical
+            && !wall.whole_result
             && wall.index_job.is_none()
             && wall.index_error.is_none()
             && wall.scanned < wall.total.unwrap_or(0)

@@ -96,6 +96,7 @@ struct State
     std::mutex endpoint_mutex;
     std::wstring endpoint;
     bool have_endpoint{};
+    std::wstring selected_endpoint;
     bool changed()
     {
         std::lock_guard lock(endpoint_mutex);
@@ -103,9 +104,17 @@ struct State
             return false;
         com_ptr<IMMDeviceEnumerator> devices;
         com_ptr<IMMDevice> device;
-        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(devices.put()))) ||
-            FAILED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put())))
+        if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(devices.put()))))
             return false;
+        if (selected_endpoint.empty()) {
+            if (FAILED(devices->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put())))
+                return false;
+        } else {
+            DWORD status{};
+            if (FAILED(devices->GetDevice(selected_endpoint.c_str(), device.put())) ||
+                FAILED(device->GetState(&status)) || !(status & DEVICE_STATE_ACTIVE))
+                return true;
+        }
         LPWSTR id{};
         if (FAILED(device->GetId(&id)))
             return false;
@@ -568,7 +577,12 @@ class Source : public std::enable_shared_from_this<Source>
             com_ptr<IMMDevice> device;
             if (SUCCEEDED(
                     CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(devices.put()))))
-                devices->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put());
+            {
+                if (state->selected_endpoint.empty())
+                    devices->GetDefaultAudioEndpoint(eRender, eMultimedia, device.put());
+                else
+                    check_hresult(devices->GetDevice(state->selected_endpoint.c_str(), device.put()));
+            }
             LPWSTR id{};
             if (device && SUCCEEDED(device->GetId(&id)))
             {
@@ -801,13 +815,14 @@ extern "C" __declspec(dllexport) HRESULT rf_probe_layer(const wchar_t *url, rf::
         return winrt::to_hresult();
     }
 }
-extern "C" __declspec(dllexport) HRESULT rf_create_v4(const wchar_t *url, const wchar_t *profile, int audio, int raw,
-                                       rf::ConvertMel convert_mel, unsigned buffer_seconds, IMFMediaEngineExtension **ext) noexcept
+extern "C" __declspec(dllexport) HRESULT rf_create_v5(const wchar_t *url, const wchar_t *profile, int audio, int raw,
+                                       rf::ConvertMel convert_mel, unsigned buffer_seconds, const wchar_t *endpoint, IMFMediaEngineExtension **ext) noexcept
 {
     try
     {
         av_log_set_level(AV_LOG_QUIET);
         auto p = winrt::make_self<rf::Extension>(url, profile, audio, raw != 0);
+        if (endpoint) p->state->selected_endpoint = endpoint;
         p->state->convert_mel = convert_mel;
         p->state->buffer_seconds = buffer_seconds == UINT32_MAX ? buffer_seconds : (std::min)(buffer_seconds, 180u);
         *ext = p.as<IMFMediaEngineExtension>().detach();
@@ -817,6 +832,11 @@ extern "C" __declspec(dllexport) HRESULT rf_create_v4(const wchar_t *url, const 
     {
         return winrt::to_hresult();
     }
+}
+extern "C" __declspec(dllexport) HRESULT rf_create_v4(const wchar_t *url, const wchar_t *profile, int audio, int raw,
+                                       rf::ConvertMel convert_mel, unsigned seconds, IMFMediaEngineExtension **ext) noexcept
+{
+    return rf_create_v5(url, profile, audio, raw, convert_mel, seconds, nullptr, ext);
 }
 // Keep already-running players compatible when the media module is updated.
 extern "C" __declspec(dllexport) HRESULT rf_create_v3(const wchar_t *url, const wchar_t *profile, int audio, int raw,

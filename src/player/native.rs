@@ -138,6 +138,7 @@ impl Native {
         hwnd: HWND,
         request: &crate::jellyfin::PlayRequest,
         buffer_seconds: Option<u32>,
+        endpoint: Option<&str>,
     ) -> Result<Self> {
         let profile = request
             .route
@@ -165,7 +166,9 @@ impl Native {
                 request.allow_passthrough,
                 mel,
                 buffer_seconds.unwrap_or(u32::MAX),
+                endpoint,
             )?),
+            endpoint,
         )?;
         player.start_paused = request.start_paused;
         Ok(player)
@@ -178,6 +181,7 @@ impl Native {
         profile: &str,
         resume: f64,
         source: Option<LocalSource>,
+        endpoint: Option<&str>,
     ) -> Result<Self> {
         unsafe {
             let mut d3d = None;
@@ -227,6 +231,11 @@ impl Native {
             let factory: IMFMediaEngineClassFactory =
                 CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
             let engine: IMFMediaEngineEx = factory.CreateInstance(0, &attrs)?.cast()?;
+            if let Some(id) = endpoint {
+                engine
+                    .cast::<IMFMediaEngineAudioEndpointId>()?
+                    .SetAudioEndpointId(&windows::core::HSTRING::from(id))?;
+            }
             let player = Self {
                 engine,
                 composition,
@@ -568,6 +577,7 @@ pub fn inspect(
                 false,
                 mel,
                 crate::preferences::DEFAULT_BUFFER_SECONDS,
+                None,
             )
         })
         .transpose()?;
@@ -576,7 +586,7 @@ pub fn inspect(
     } else {
         url.as_str()
     };
-    let mut native = Native::load(Foundation::start()?, hwnd, source_url, "", 0., local)?;
+    let mut native = Native::load(Foundation::start()?, hwnd, source_url, "", 0., local, None)?;
     let start = Instant::now();
     loop {
         native.check_source()?;

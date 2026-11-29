@@ -47,12 +47,14 @@ impl Library {
                 .filter(|v| v.is_finite())
         };
         let video = p
+            .opening_request
             .source
             .media_streams
             .iter()
             .flatten()
             .find(|s| s.kind == "Video" && !s.is_attached_pic);
         let audio = p
+            .opening_request
             .source
             .selected_audio(self.controls.choice.audio)
             .ok()

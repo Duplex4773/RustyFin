@@ -661,7 +661,7 @@ impl Library {
         self.capture_continue_positions();
         self.prefs.home.dismissed.push(dismissal.clone());
         self.home_undo = Some(HomeNotice::Continue(dismissal));
-        self.shelf_light.hovered = None;
+        self.continue_hover = None;
         self.save_home(cx);
         if self.keyboard {
             let view = cx.weak_entity();

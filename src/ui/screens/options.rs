@@ -134,7 +134,12 @@ impl Library {
                     ),
                 );
             } else if track.kind == "Subtitle" {
-                if let Some(reason) = track.subtitle_limitation(native) {
+                let text = if native && track.bitmap_subtitle() && !track.is_external {
+                    format!("{text} · Use mpv HDR instead of native Dolby Vision")
+                } else {
+                    text
+                };
+                if let Some(reason) = track.subtitle_limitation(false) {
                     subtitles =
                         subtitles.child(label(format!("{text} · {reason}"), 13., MUTED).px_2());
                     continue;
@@ -540,6 +545,68 @@ impl Library {
                 }),
         );
         use super::settings::section_stack;
+        let mut outputs = choices();
+        for (i, (id, name)) in std::iter::once((None, "Windows default".to_owned()))
+            .chain(
+                self.audio_devices
+                    .iter()
+                    .map(|(id, n)| (Some(id.clone()), n.clone())),
+            )
+            .enumerate()
+        {
+            outputs = outputs.child(
+                self.settings_choice(
+                    cx,
+                    ("audio-endpoint", i),
+                    name,
+                    self.prefs.audio_endpoint == id,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.prefs.audio_endpoint = id.clone();
+                    s.save_preferences(cx);
+                })),
+            );
+        }
+        outputs = outputs.child(
+            self.settings_choice(cx, "refresh-audio", "Refresh devices", false)
+                .on_click(cx.listener(|s, _, _, cx| {
+                    match crate::player::audio_devices() {
+                        Ok(devices) => s.audio_devices = devices,
+                        Err(e) => s.message = e.to_string(),
+                    };
+                    cx.notify();
+                })),
+        );
+        let mut screens = choices().child(label("Fullscreen display", 15., TEXT));
+        let monitors = cx.displays().into_iter().enumerate().filter_map(|(i, d)| {
+            Some((
+                Some(d.uuid().ok()?.to_string()),
+                format!(
+                    "{} ({:.0} × {:.0})",
+                    crate::player::display_label(d.id())
+                        .unwrap_or_else(|| format!("Display {}", i + 1)),
+                    d.bounds().size.width.as_f32(),
+                    d.bounds().size.height.as_f32()
+                ),
+            ))
+        });
+        for (i, (id, name)) in std::iter::once((None, "Current display".to_owned()))
+            .chain(monitors)
+            .enumerate()
+        {
+            screens = screens.child(
+                self.settings_choice(
+                    cx,
+                    ("fullscreen-display", i),
+                    name,
+                    self.prefs.fullscreen_display == id,
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.prefs.fullscreen_display = id.clone();
+                    s.save_preferences(cx);
+                })),
+            );
+        }
         let scaling = self.scaling_settings(cx);
         let mut section_card = |name, body| self.settings_section(name, body, cx);
         section_stack()
@@ -548,7 +615,7 @@ impl Library {
                 "mpv scaling quality",
                 scaling,
             ))
-            .child(section_card("Video output", video_output))
+            .child(section_card("Video output", group().child(video_output).child(options(screens))))
             .child(section_card(
                 "Playback buffer",
                 group().p_4().gap_2().child(buffer).child(label(
@@ -564,6 +631,7 @@ impl Library {
             .child(section_card(
                 "Audio output",
                 group()
+                    .child(options(outputs)).child(label("Applies when playback starts.",13.,MUTED).px_3())
                     .child(passthrough)
                     .child(options(channels))
                     .child(audio),

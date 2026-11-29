@@ -183,6 +183,7 @@ impl Library {
         let heading = scope
             .map(|lib| lib.name.as_str())
             .unwrap_or_else(|| match tab {
+                Tab::Browse if q.filters.watch_later => "Watch Later",
                 Tab::Browse if q.favorites => "Favourites",
                 Tab::Browse => kind_name(q.kind),
                 Tab::Collections => "Collections",
@@ -212,6 +213,7 @@ impl Library {
             });
         let mut row = div()
             .flex()
+            .when(compact, |row| row.flex_wrap())
             .items_center()
             .gap_1()
             .child(title_block)
@@ -222,15 +224,36 @@ impl Library {
                 VIEWS,
                 |s, next, w, cx| {
                     if let Screen::Library(_, q) = &s.state.screen {
-                        s.navigate(Screen::Library(next, q.clone()), w, cx);
+                        let mut q = q.clone();
+                        if next != Tab::Browse {
+                            q.filters = Default::default();
+                        }
+                        s.navigate(Screen::Library(next, q), w, cx);
                     }
                 },
                 cx,
             ))
             .child(
                 tool("filters", "Filters", Some(FILTER), self.filters_open).on_click(cx.listener(
-                    |s, _, _, cx| {
+                    |s, _, w, cx| {
                         s.filters_open = !s.filters_open;
+                        if s.filters_open
+                            && s.genres.is_empty()
+                            && s.genre_job.is_none()
+                            && let Some(server) = s.server.clone()
+                        {
+                            let task = cx
+                                .background_executor()
+                                .spawn(async move { server.browse_genres() });
+                            s.genre_job = Some(cx.spawn_in(w, async move |view, cx| {
+                                let genres = task.await.unwrap_or_default();
+                                let _ = view.update_in(cx, |s, _, cx| {
+                                    s.genres = genres;
+                                    s.genre_job = None;
+                                    cx.notify();
+                                });
+                            }));
+                        }
                         cx.notify();
                     },
                 )),
@@ -262,6 +285,26 @@ impl Library {
             },
             cx,
         ));
+        if tab == Tab::Browse && !self.prefs.saved_views.is_empty() {
+            row = row.child(
+                self.browse_choice(
+                    "saved-browse",
+                    tool("open-saved-view", "Saved views", None, false),
+                    None,
+                    self.prefs
+                        .saved_views
+                        .keys()
+                        .map(|name| (Some(name.clone()), name.clone()))
+                        .collect::<Vec<_>>(),
+                    |s, name, w, cx| {
+                        if let Some(q) = name.and_then(|n| s.prefs.saved_views.get(&n).cloned()) {
+                            s.change_filter(|active| *active = q, w, cx);
+                        }
+                    },
+                    cx,
+                ),
+            );
+        }
         if tab == Tab::Browse {
             let query = q.clone();
             row = row.child(
@@ -334,6 +377,16 @@ impl Library {
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.change_filter(|q| q.kind = default_kind, w, cx)
                     })),
+                );
+            }
+            if tab == Tab::Browse && q.filters != Default::default() {
+                let desc = filter_summary(q);
+                chips.push(
+                    tool("clear-advanced", format!("{desc}  ×"), None, false).on_click(
+                        cx.listener(|s, _, w, cx| {
+                            s.change_filter(|q| q.filters = Default::default(), w, cx)
+                        }),
+                    ),
                 );
             }
             if !chips.is_empty() {
@@ -416,6 +469,9 @@ impl Library {
                 cx,
             ));
         }
+        if tab == Tab::Browse {
+            filters = filters.child(self.advanced_filters(q, cx));
+        }
         let letters: Vec<_> = std::iter::once((None, "Any initial".to_owned()))
             .chain(('A'..='Z').map(|c| (Some(c), c.to_string())))
             .collect();
@@ -442,5 +498,170 @@ impl Library {
             .child(tool("favorites", "Favourites", None, q.favorites).on_click(
                 cx.listener(|s, _, w, cx| s.change_filter(|q| q.favorites = !q.favorites, w, cx)),
             ))
+    }
+}
+
+fn filter_summary(q: &CatalogQuery) -> String {
+    let f = &q.filters;
+    let mut parts = Vec::new();
+    parts.extend(f.genre.clone());
+    parts.extend(f.year.map(|n| n.to_string()));
+    parts.extend(f.under_minutes.map(|n| format!("Under {n} min")));
+    if f.uhd {
+        parts.push("4K+".into());
+    }
+    if f.hdr {
+        parts.push("HDR".into());
+    }
+    if f.watch_later {
+        parts.push("Watch Later".into());
+    }
+    parts.join(" · ")
+}
+
+impl Library {
+    fn advanced_filters(&self, q: &CatalogQuery, cx: &Context<Self>) -> Div {
+        let f = &q.filters;
+        let years = std::iter::once((None, "Any year".to_owned()))
+            .chain(
+                (1888..=chrono::Datelike::year(&chrono::Utc::now()) as u32 + 1)
+                    .rev()
+                    .map(|y| (Some(y), y.to_string())),
+            )
+            .collect::<Vec<_>>();
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .when(self.genres.is_empty(), |row| {
+                row.child(div().w(px(140.)).child(Input::new(&self.genre_input)))
+                    .child(
+                        tool(
+                            "set-genre",
+                            f.genre.as_deref().unwrap_or("Apply genre").to_owned(),
+                            None,
+                            f.genre.is_some(),
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            let value = s.genre_input.read(cx).value().trim().to_owned();
+                            s.change_filter(
+                                |q| q.filters.genre = (!value.is_empty()).then_some(value),
+                                w,
+                                cx,
+                            );
+                        })),
+                    )
+            })
+            .when(!self.genres.is_empty(), |row| {
+                row.child(
+                    self.browse_choice(
+                        "genre-filter",
+                        tool(
+                            "choose-genre",
+                            f.genre.clone().unwrap_or_else(|| "Genre".into()),
+                            None,
+                            f.genre.is_some(),
+                        ),
+                        f.genre.clone(),
+                        std::iter::once((None, "Any genre".to_owned()))
+                            .chain(self.genres.iter().map(|g| (Some(g.clone()), g.clone())))
+                            .collect::<Vec<_>>(),
+                        |s, g, w, cx| s.change_filter(|q| q.filters.genre = g, w, cx),
+                        cx,
+                    ),
+                )
+            })
+            .child(self.browse_choice(
+                "year-filter",
+                tool(
+                    "choose-year",
+                    f.year.map_or("Year".into(), |n| n.to_string()),
+                    None,
+                    f.year.is_some(),
+                ),
+                f.year,
+                years,
+                |s, y, w, cx| s.change_filter(|q| q.filters.year = y, w, cx),
+                cx,
+            ))
+            .child(
+                self.browse_choice(
+                    "runtime-filter",
+                    tool(
+                        "choose-runtime",
+                        f.under_minutes
+                            .map_or("Runtime".into(), |n| format!("Under {n} min")),
+                        None,
+                        f.under_minutes.is_some(),
+                    ),
+                    f.under_minutes,
+                    [
+                        (None, "Any runtime"),
+                        (Some(30), "Under 30 min"),
+                        (Some(60), "Under 1 hour"),
+                        (Some(90), "Under 90 min"),
+                        (Some(120), "Under 2 hours"),
+                        (Some(180), "Under 3 hours"),
+                    ],
+                    |s, n, w, cx| s.change_filter(|q| q.filters.under_minutes = n, w, cx),
+                    cx,
+                ),
+            )
+            .child(
+                tool("uhd-filter", "4K+", None, f.uhd).on_click(cx.listener(|s, _, w, cx| {
+                    s.change_filter(|q| q.filters.uhd = !q.filters.uhd, w, cx)
+                })),
+            )
+            .child(
+                tool("hdr-filter", "HDR", None, f.hdr).on_click(cx.listener(|s, _, w, cx| {
+                    s.change_filter(|q| q.filters.hdr = !q.filters.hdr, w, cx)
+                })),
+            )
+            .child(
+                tool("later-filter", "Watch Later", None, f.watch_later).on_click(cx.listener(
+                    |s, _, w, cx| {
+                        s.change_filter(|q| q.filters.watch_later = !q.filters.watch_later, w, cx)
+                    },
+                )),
+            )
+            .child(div().w(px(148.)).child(Input::new(&self.view_name)))
+            .child(
+                tool("save-view", "Save view", None, false).on_click(cx.listener(|s, _, _, cx| {
+                    let name = s.view_name.read(cx).value().trim().to_string();
+                    if name.is_empty() {
+                        s.message = "Enter a name for this view.".into();
+                        cx.notify();
+                        return;
+                    }
+                    if let Screen::Library(_, q) = &s.state.screen {
+                        s.prefs.saved_views.insert(name.clone(), q.clone());
+                        s.message = format!("Saved view “{name}”.");
+                        s.save_preferences(cx);
+                    }
+                })),
+            );
+        if !self.prefs.saved_views.is_empty() {
+            row = row.child(
+                self.browse_choice(
+                    "forget-view",
+                    tool("remove-saved-view", "Delete saved view", None, false),
+                    None,
+                    self.prefs
+                        .saved_views
+                        .keys()
+                        .map(|n| (Some(n.clone()), n.clone()))
+                        .collect::<Vec<_>>(),
+                    |s, name, _, cx| {
+                        if let Some(n) = name {
+                            s.prefs.saved_views.remove(&n);
+                            s.save_preferences(cx);
+                        }
+                    },
+                    cx,
+                ),
+            );
+        }
+        row
     }
 }
