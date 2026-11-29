@@ -11,6 +11,7 @@ Entries are grouped by development build, newest first. Builds tested locally an
 - Confirm active shaders in the Linux OpenGL player and show the measured shader pass timings in the performance overlay.
 - Keep the top edge of posters and thumbnails visible when a card lifts on hover or focus.
 - Keep the bundled Details and playback icons on Linux when installed fonts use the same private-use characters.
+- Correct Linux Dolby Vision colour on SDR displays with a capable embedded mpv renderer or a Jellyfin SDR transcode. Keep compatible base layers playable through the legacy OpenGL renderer.
 
 ## 0.1.11 - 2026-11-29
 

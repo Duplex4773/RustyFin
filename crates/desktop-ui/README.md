@@ -20,6 +20,8 @@ For a separate Linux launcher, use a Git dependency with the full handoff SHA. C
 
 The Linux adapter uses the shared libmpv OpenGL bindings with EGL and presents a frame under the shared OSD. A software renderer is available when a GPU context cannot be created. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.
 
+For Dolby Vision, Linux requests the embedded `gpu-next` backend when libmpv exposes renderer selection (client API 2.7 or newer). Legacy OpenGL can use the HDR10 base of Profile 7 and the compatible HDR10, HLG or SDR base of Profile 8. Sources that need Dolby Vision reshaping, such as Profile 5, request an H.264 SDR stream from the owning Jellyfin account if the local renderer cannot handle them. This requires video transcoding and tone mapping on that server. Offline Dolby Vision that needs reshaping requires a compatible local renderer.
+
 Linux uses XDG data and cache directories, Secret Service through `secret-tool`, and the target-specific GPUI backends for X11 and Wayland. The Linux owner also owns AT-SPI, controller input, media keys, audio endpoint enumeration and selecting the fullscreen output. The initial adapter does not implement those integrations. Keep credential values in the platform vault and use dummy accounts for shared screenshots.
 
 ## Verify a handoff

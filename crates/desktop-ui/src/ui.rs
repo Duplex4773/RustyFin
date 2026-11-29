@@ -1640,7 +1640,8 @@ impl Library {
                             if this.controls.profile_notice.is_none()
                                 && let Some(message) = player.route_notice
                                 && player.status.ready
-                                && (matches!(request.route, crate::jellyfin::Route::Sdr { .. })
+                                && (request.server_tone_mapped()
+                                    || matches!(request.route, crate::jellyfin::Route::Sdr { .. })
                                     || (previous.ready
                                         && !player.status.paused
                                         && player.status.position > previous.position))
@@ -1763,6 +1764,27 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if error.is::<crate::player::NeedsSdrStream>()
+            && request.seekable
+            && request.reporter.is_some()
+            && !request.server_tone_mapped()
+        {
+            let mut retry = request.clone();
+            self.work(window, cx, move || {
+                let result = retry.use_server_sdr();
+                Ok((retry, result))
+            }, |this, (retry, result), window, cx| {
+                match result {
+                    Ok(()) => this.start_player(retry, window, cx),
+                    Err(error) => {
+                        this.playback_error(&retry, error.context("This Dolby Vision source needs Jellyfin SDR tone mapping or a gpu-next render backend"), window, cx);
+                        Ok(())
+                    }
+                }
+            });
+            return;
+        }
         if let Some(route) = request.route.profile7_fallback() {
             let mut retry = request.clone();
             retry.route = route;

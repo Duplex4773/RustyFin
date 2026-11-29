@@ -31,6 +31,68 @@ impl CredentialStore for Vault {
 }
 
 #[test]
+fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let config = ClientConfig {
+        device_name: "Linux".into(),
+        installation_id: "sdr-fixture".into(),
+        app_version: "2.1".into(),
+        storage: StorageRoots {
+            data: temp.path().join("profiles"),
+            cache: temp.path().join("cache"),
+        },
+    };
+    let login = |prefix| {
+        let server = Server::new(&fixture.url(prefix), config.clone())?;
+        Server::restore(
+            server.authenticate_by_name(prefix, "fixture-password")?,
+            config.clone(),
+        )
+    };
+    let east = login("east")?;
+    let west = login("west")?;
+    let item = west.item("episode-1")?;
+    let choice = MediaChoice {
+        source: Some("ep-cut-1".into()),
+        audio: Some(3),
+        subtitle: Some(0),
+    };
+    assert!(east.playback(&item, &choice).is_err());
+    let source = west.playback(&item, &choice)?;
+    let sdr = source.request_server_sdr()?;
+    assert_eq!(sdr.url.path(), "/west/Videos/episode-1/master.m3u8");
+    assert!(
+        sdr.url
+            .query_pairs()
+            .any(|(k, v)| k == "AllowVideoStreamCopy" && v == "false")
+    );
+    assert!(
+        sdr.url
+            .query_pairs()
+            .any(|(k, v)| k == "api_key" && v == "secret-west")
+    );
+    assert!(
+        sdr.external_subtitle
+            .unwrap()
+            .path()
+            .starts_with("/west/Videos/episode-1/ep-cut-1/Subtitles/0/")
+    );
+    assert_eq!(sdr.session, "west-sdr-session");
+    sdr.reporter.report(PlaybackEvent::Started, 42., false)?;
+    sdr.reporter.report(PlaybackEvent::Stopped, 47., false)?;
+    let reports = fixture.reports();
+    assert_eq!(reports.len(), 2);
+    for (prefix, _, payload) in &reports {
+        assert_eq!(prefix, "west");
+        assert_eq!(payload["PlaySessionId"], sdr.session);
+        assert_eq!(payload["MediaSourceId"], "ep-cut-1");
+        assert_eq!(payload["PlayMethod"], "Transcode");
+    }
+    Ok(())
+}
+
+#[test]
 fn original_file_and_reports_follow_the_selected_account() -> Result<()> {
     let fixture = Fixture::start()?;
     let temp = tempfile::tempdir()?;

@@ -9,6 +9,8 @@ use rustyfin_mpv::{Mpv as Client, OutputOptions};
 #[cfg(target_os = "linux")]
 #[path = "../platform/linux/video.rs"]
 mod video;
+#[cfg(target_os = "linux")]
+pub(crate) use video::NeedsSdrStream;
 
 pub struct Mpv {
     // libmpv requires the render context to be freed before the client.
@@ -63,6 +65,19 @@ impl Mpv {
             ]
         };
         #[cfg(target_os = "linux")]
+        if matches!(request.route, crate::jellyfin::Route::Sdr { .. }) {
+            renderer_options.extend([
+                ("target-trc".into(), "srgb".into()),
+                ("target-prim".into(), "bt.709".into()),
+            ]);
+        }
+        #[cfg(target_os = "linux")]
+        if request.server_tone_mapped() && request.resume <= 0. {
+            // In HLS a seek to zero can skip the first segment when packet timestamps
+            // begin later than the playlist. The demuxer already opens at the start.
+            renderer_options.push(("start".into(), "none".into()));
+        }
+        #[cfg(target_os = "linux")]
         let (settings, allow_passthrough) = {
             let mut settings = settings.clone();
             let stereo = settings.channels == Channels::Stereo;
@@ -96,11 +111,19 @@ impl Mpv {
             subtitle_size: request.subtitle_size,
             profile7_fel: request.route.mpv_profile7(),
         };
+        let transcoded = request.server_tone_mapped().then(|| {
+            // Jellyfin selects one audio stream and burns in bitmap subtitles. Original
+            // Jellyfin track indices do not address tracks in the HLS stream.
+            let mut media = request.original.clone();
+            media.audio_index = None;
+            media.subtitle_index = None;
+            media
+        });
         // The native host owns the window and loads its trusted libmpv distribution.
         let mut client = unsafe {
             Client::initialize(
                 libloading::Library::new(path).context("Opening libmpv")?,
-                &request.original,
+                transcoded.as_ref().unwrap_or(&request.original),
                 settings,
                 output,
             )?
@@ -110,7 +133,7 @@ impl Mpv {
             None
         } else {
             let (ctx, lib) = client.render_context_inputs();
-            Some(video::Video::new(ctx, lib, wake)?)
+            Some(video::Video::new(ctx, lib, wake, dolby_rendering(request))?)
         };
         #[cfg(windows)]
         client.load()?;
@@ -132,6 +155,18 @@ impl Mpv {
             .as_ref()
             .map_or_else(|| "mpv".into(), video::Video::label)
     }
+    #[cfg(target_os = "linux")]
+    pub fn route_notice(&self, request: &PlayRequest) -> Option<&'static str> {
+        if dolby_rendering(request) == video::DolbyRendering::CompatibleBase
+            && self
+                .video
+                .as_ref()
+                .is_some_and(|video| !video.reshapes_dolby())
+        {
+            return Some("Dolby Vision · Playing the compatible base layer in SDR");
+        }
+        request.route.startup_notice()
+    }
     pub fn supports_shaders(&self) -> bool {
         #[cfg(windows)]
         return true;
@@ -152,6 +187,25 @@ impl Mpv {
     pub(super) fn render_update(&mut self) -> bool {
         self.video.as_mut().is_some_and(video::Video::render_update)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn dolby_rendering(request: &PlayRequest) -> video::DolbyRendering {
+    use crate::jellyfin::hdr::VideoFacts;
+    use video::DolbyRendering;
+    if request.audio_only || request.server_tone_mapped() {
+        return DolbyRendering::None;
+    }
+    let mut result = DolbyRendering::None;
+    for stream in request.source.media_streams.iter().flatten() {
+        if let Some(dolby) = VideoFacts::from_streams(std::slice::from_ref(stream)).dolby {
+            if !dolby.has_standard_base_layer() {
+                return DolbyRendering::RequiresReshaping;
+            }
+            result = DolbyRendering::CompatibleBase;
+        }
+    }
+    result
 }
 
 #[cfg(windows)]

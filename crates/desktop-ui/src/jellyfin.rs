@@ -18,6 +18,8 @@ pub enum Route {
         source: HdrSource,
         hdr_available: bool,
     },
+    #[cfg(target_os = "linux")]
+    ServerSdr,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +37,8 @@ impl Route {
             Self::MelHdr10 => Some("Profile 7 MEL · Playing HDR10"),
             Self::MpvProfile7 { fel: true } => Some("Dolby Vision Profile 7 · FEL reconstruction"),
             Self::FelHdr10 => Some("Profile 7 · HDR10 base layer fallback"),
+            #[cfg(target_os = "linux")]
+            Self::ServerSdr => Some("Jellyfin is converting this video to SDR"),
             Self::Sdr {
                 source,
                 hdr_available,
@@ -162,6 +166,25 @@ impl PlayRequest {
         self.resume = state.position;
         self.start_paused = state.paused;
     }
+
+    pub fn server_tone_mapped(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.route == Route::ServerSdr;
+        #[cfg(windows)]
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn use_server_sdr(&mut self) -> Result<()> {
+        let sdr = self.original.request_server_sdr()?;
+        self.original.url = sdr.url;
+        self.original.session = sdr.session;
+        self.original.reporter = Some(sdr.reporter);
+        self.original.external_subtitle = sdr.external_subtitle;
+        self.route = Route::ServerSdr;
+        self.hdr_route = None;
+        Ok(())
+    }
 }
 
 impl std::ops::Deref for PlayRequest {
@@ -228,6 +251,8 @@ impl PlayRequest {
             Route::FelHdr10 | Route::MelHdr10 => HdrSource::Profile7Base,
             Route::Mpv if !self.audio_only && self.source.has_hdr_video() => HdrSource::Hdr,
             Route::Mpv | Route::Sdr { .. } => return,
+            #[cfg(target_os = "linux")]
+            Route::ServerSdr => return,
         };
         self.hdr_route = Some(self.route.clone());
         self.route = Route::Sdr {
