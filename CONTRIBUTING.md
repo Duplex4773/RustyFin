@@ -1,29 +1,42 @@
 # Developing RustyFin across three platforms
 
-Windows is the primary target. The Main / Windows chat owns product-wide decisions and can ship a feature on Windows first. Linux and Android own their clients end to end. Each chooses when to adopt a published core revision and when to release.
+Windows is the primary target. The Windows and Linux workstreams share one GPUI desktop application. Android uses Compose and shares `crates/core` with both desktop clients. Use one repository with `main` as the integration branch. Linux and Android develop in their own branches and worktrees. Platform owners decide when their change or package is ready for handoff.
 
-| Owner | Responsibilities |
+| Chat | Responsibilities |
 | --- | --- |
-| Main / Windows | Shared Jellyfin and playback behavior in `crates/core`, ranking in `crates/recommendations`, public Rust API and compatibility. Owns the Windows GPUI app, playback backends, numbered builds, changelog and installer. |
-| Linux | Desktop UI, windowing, rendering, audio and display integration, credential service, packaging, native tests and releases. |
-| Android | Kotlin and Compose UI, Rust bindings, Keystore integration, libmpv and Surface lifecycle, APKs, device tests and releases. |
+| Main / Windows | Leads new feature development. Owns shared Jellyfin behavior, recommendations, public Rust APIs, the shared GPUI screens and assets, playback and download policy, the shared libmpv client and test fixtures. Owns Windows-specific integrations, numbered builds, the Windows changelog, the installer and Windows validation. |
+| Linux | Adopts the shared desktop revision. Owns Linux windowing, compositor and libmpv surface integration, audio and display, accessibility and input, the credential service, packaging and native testing on Wayland and X11. |
+| Android | Owns Kotlin and Compose, the Rust bridge and its dependency pins, Keystore, libmpv and Surface lifecycle, audio focus and background scheduling, APK packaging and device testing. |
+| GitHub publishing | Receives handoffs, verifies which source commit and package go together, and handles GitHub source pushes, tags, release notes and asset uploads. |
 
 Assign a bug by where the behavior originates. If “Apply to this series” chooses the wrong subtitle language, the Main / Windows chat owns the shared track-selection rule. If core chooses the correct track and captions disappear when Android recreates its Surface, the Android chat owns the fix. Platform owners can fix local issues directly.
 
+## Sharing the desktop UI
+
+In the shared desktop checkout, implement new screens and interactions once in `crates/desktop-ui/src/ui`. A layout or glyph issue on both platforms belongs here. A Wayland surface that stays black while its player controls render belongs to Linux. The target-specific adapters live in `crates/desktop-ui/src/platform/{windows,linux}`. The shared player calls the appropriate backend. Keep Linux host changes in that boundary wherever possible. Bring a shared-screen change to Main / Windows with a screenshot, logical viewport, scale and reproduction.
+
+When a shared desktop revision is available for adoption, merge its full commit into the Linux worktree, including its core, GPUI patches and workspace lockfile. Build using the workspace path dependencies and check desktop parity under Wayland and X11.
+
+## Shared player and downloads
+
+Main / Windows owns the playback rules and offline policy in `rustyfin-core`, the shared libmpv command and event client in `rustyfin-mpv`, and the development-only `rustyfin-jellyfin-fixture`. Use the same source revision when adopting these crates. Windows also owns the Media Foundation adapter. The fixture runs as a standalone loopback server or inside Rust tests.
+
+Use the API contract, test commands and fixture accounts from the shared playback handoff. Run its two-account credits regression on each adoption that affects playback. For a renderer change, also run the real libmpv smoke and exercise the native surface on the target.
+
 ## Requesting a shared change
 
-Bring the request to the Main / Windows chat, or link it to an issue or proposed patch in this repository. Include:
+Bring the request to the Main / Windows chat, or link it to an issue or proposed patch in this repository. Include the following.
 
 - The consuming client, its full core commit SHA, and the user flow that needs the change.
 - The public API call or missing capability, the observed result and the expected result.
 - A minimal example or sanitized Jellyfin fixture that reproduces it. Include an account or edition collision if that is part of the failure. Replace credentials and authenticated media URLs with fixture values.
 - Any known effect on other clients, saved profiles, downloads or playback progress.
 
-The platform owner can supply a failing test or implementation. The core owner integrates the shared fix and its regression test, checks the Windows consumer, and publishes the handoff. This keeps portable behavior in one implementation.
+The platform owner can supply a failing test or implementation. Main / Windows integrates the shared fix and its regression test, checks the Windows consumer and prepares the shared source handoff.
 
-## Publishing a core revision
+## Preparing a shared source handoff
 
-From the repository root, the core owner runs the locked suites and builds the Windows consumer:
+From the repository root, Main / Windows runs the locked suites and builds the Windows consumer.
 
 ```sh
 cargo test --locked --manifest-path crates/core/Cargo.toml
@@ -34,24 +47,37 @@ cargo build --locked --release --bin rustyfin
 
 The core suite includes the [external playback fixture](crates/core/tests/client_handoff.rs). When dependencies, TLS or platform-specific code change, inspect the dependency tree and cross-build the core for both consumer targets. Record the target and toolchain used.
 
-Push the tested commit to GitHub. Give both platform chats its full SHA, the previous revision, the changed behavior or API, any migration steps, and verification results. Identify which tests ran on a host, which binaries were only cross-compiled, and which playback paths were exercised on a device. Windows build numbers such as `0.1.3` identify Windows releases. The Git SHA identifies a core handoff.
+Send the new full SHA, previous revision, changed behavior or APIs, migration steps and verification results to the GitHub publishing chat as a source handoff. Share the published SHA and the same adoption notes with Linux and Android.
 
-## Adopting a revision on Linux or Android
+## Adopting a shared revision
 
-1. In the consuming Rust package (the bridge crate on Android), set `rev` to the full SHA from the handoff. The first published handoff is a working example:
+### Linux
 
-   ```toml
-   [dependencies]
-   rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "dd60cd6255c67716acf38147ab15061883144588" }
-   ```
+From the Linux worktree, merge the chosen desktop commit as described in [Sharing the desktop UI](#sharing-the-desktop-ui). On native Linux, run the locked core suite and the Linux client's locked tests and build. Exercise the affected flow in the desktop session. For playback changes, verify track selection, fullscreen exit and resume after reopening. Record the adopted SHA, distro, architecture, compositor, GPU and which paths ran with a real renderer.
 
-2. From the consumer workspace, run `cargo metadata --format-version 1` to resolve the edited manifest. Inspect the `rustyfin-core` entry in the consumer's `Cargo.lock`: its Git source should end in `#` followed by that exact SHA. Review the lockfile diff and commit it with the manifest and any client adaptations. Use `--locked` for subsequent Cargo tests and builds.
-3. Check out the same SHA in a separate RustyFin worktree to run the core's own tests. Cargo does not run dependency test suites when testing a consuming application. Use the [core integration guide](crates/core/README.md) for the host inputs and playback contract.
-4. Test the consuming client on its platform. If adoption fails, keep its previous working pin and send the core owner the failing fixture or platform reproduction.
+### Android
 
-| Client | Verification for an adoption |
+1. In the Rust bridge manifest, use `https://github.com/Duplex4773/RustyFin.git` and set `rev` to the full published shared commit SHA. When the bridge also uses `rustyfin-mpv`, use the same Git URL and revision for both crates.
+2. From the bridge workspace, run `cargo metadata --format-version 1` to resolve the manifest. Check that the shared dependency entries in the bridge's `Cargo.lock` resolve to the exact SHA. Review and commit the lockfile with the manifest and any client adaptations. Use `--locked` for subsequent builds and tests.
+3. Run the core suite at that SHA in a separate RustyFin worktree. Cargo does not run dependency test suites when testing a consuming application. With the Android NDK configured, run `cargo test --locked --manifest-path crates/core/Cargo.toml --target aarch64-linux-android --no-run` there. See the [core integration guide](crates/core/README.md) for the host inputs and playback contract.
+4. Build the bridge and APK, run the Android tests and exercise the affected flow on an emulator or phone. For playback changes, verify Surface recreation, Back navigation and resume. Record the core SHA, device or emulator, Android API level, ABIs and which playback paths ran. Record successful cross-compilation separately from device results.
+
+If adoption fails on either platform, keep the last working revision for that platform and send Main / Windows the failing fixture or reproduction.
+
+## GitHub publishing
+
+Hand off from the implementation worktree to the **GitHub publishing chat** when the source or package is ready. Source pushes and package releases can happen independently. Each platform sets its own version and release schedule. Published packages appear on [GitHub Releases](https://github.com/Duplex4773/RustyFin/releases).
+
+Every handoff includes the following.
+
+- **Publishing request** — source only or source and a package, the platform, the branch or ref to push, the full tested commit SHA and any shared revision the client adopts or pins. Commit the intended changes and any manifest, lockfile or version updates before handing over the SHA.
+- **Build details** — for a package, give the version, exact artifact filename and path, target OS and architecture or ABI, and the commands needed to build and package it. Build from the source at the handed-off SHA. For a source-only handoff, give the relevant build or test commands.
+- **Verification** — give the checks actually run, their results, the OS or device used for native testing, known gaps and a short summary for the release notes. Report cross-compilation and real playback separately.
+
+| Platform | Include with a package handoff |
 | --- | --- |
-| Linux | On native Linux, run `cargo test --locked --manifest-path crates/core/Cargo.toml` in the pinned RustyFin checkout. Run the Linux client's locked tests and build, then exercise the affected flow in its desktop session. For playback changes, verify track selection, fullscreen exit and resume after reopening. |
-| Android | Run the pinned core suite on the development host. With the Android NDK toolchain configured, run `cargo test --locked --manifest-path crates/core/Cargo.toml --target aarch64-linux-android --no-run` in the pinned checkout. Build the consuming Rust bridge and APK, run the Android tests, and exercise the affected flow on an emulator or phone. For playback changes, verify Surface recreation, Back navigation and resume. |
+| Windows | The x64 installer, matching installer and executable versions, the committed `VERSION`, the changelog entry and the Windows install or upgrade checks performed. A direct locked Cargo build uses the committed version when rebuilding an existing release commit. |
+| Linux | The package format, architecture, supported distro or runtime dependencies, installation instructions and the Wayland and X11 checks performed. |
+| Android | The APK, `versionName` and `versionCode`, supported ABIs, minimum Android version, signing type and install or upgrade results. Identify a debug or prototype APK as a preview. |
 
-For either client, record the adopted SHA, OS or Android API/ABI, test and build results, and what ran with a real renderer. A successful cross-link establishes target compatibility at build time. Device or desktop playback needs its own result.
+The GitHub publishing chat checks the commit, version and artifact, then pushes the requested source refs. For a package release it tags the exact build commit using a platform-prefixed tag such as `windows-v0.1.5`, `linux-v0.1.0` or `android-v0.1.0`, then publishes the package, SHA-256 checksum and release notes to GitHub.

@@ -5,9 +5,19 @@
   </picture>
 </h1>
 
-RustyFin is a Windows x64 Jellyfin player built with Rust and GPUI. Sign in with Quick Connect or your Jellyfin username and password, browse video, music and live TV, and play the original media source. The client saves the session token in Windows Credential Manager and reports playback progress to Jellyfin.
+RustyFin is a Jellyfin player with Windows x64 as its primary target. Sign in with Quick Connect or your Jellyfin username and password, browse your libraries, and play the original media source. RustyFin reports playback progress to Jellyfin.
 
-[Changelog](CHANGELOG.md) · [Windows, Linux and Android development workflow](CONTRIBUTING.md)
+[Changelog](CHANGELOG.md) · [GitHub Releases](https://github.com/Duplex4773/RustyFin/releases) · [Contributing and publishing](CONTRIBUTING.md)
+
+## Platforms
+
+| Platform | Client | Development owner |
+| --- | --- | --- |
+| Windows x64 | Primary desktop client with a Windows installer, libmpv and native Media Foundation playback. | Main / Windows owns new shared features, the GPUI desktop UI and Windows integration. |
+| Linux | Desktop client in development that builds the same GPUI UI crate with Linux playback and system integration. | Linux owns the Linux host, packaging and native desktop testing. |
+| Android | Phone client in development that uses Jetpack Compose and shares the Rust Jellyfin core. | Android owns the phone UI, Rust bridge, APKs and device testing. |
+
+Each platform releases on its own schedule. The implementation chats hand the GitHub publishing chat the exact commit and verification results. A release handoff also includes the versioned package and build instructions. See the [publishing handoff](CONTRIBUTING.md#github-publishing) for the required details.
 
 ## Windows installer
 
@@ -32,7 +42,7 @@ To package that release, install Inno Setup 6.3 or newer and run `.\scripts\Buil
 
 ## Build versions
 
-Development builds start at `0.1.0`. Run `.\scripts\Build.ps1` for each new build. Debug and Release share one patch sequence in the checkout. The script records the version in `VERSION` after Cargo succeeds and the executable reports the expected version. A failed build leaves that number available for the retry. Include `VERSION` with the project changes when committing a build.
+Windows development builds start at `0.1.0`. Run `.\scripts\Build.ps1` for each new build. Debug and Release share one patch sequence in the checkout. The script records the version in `VERSION` after Cargo succeeds and the executable reports the expected version. A failed build leaves that number available for the retry. Include `VERSION` with the project changes when committing a build.
 
 Tests, checks and direct Cargo builds use the recorded version. To identify a build, open Settings, check the executable’s Windows file properties, or run `rustyfin.exe --version`. Use the script’s `-Version` option for an intentional milestone such as the first stable `1.0.0`.
 
