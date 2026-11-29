@@ -23,6 +23,7 @@ mod playlists;
 mod preparation;
 pub use preparation::{PlaybackSelection, PlaybackWarning, PreparedMedia, next_title};
 pub mod recommendations;
+pub mod search;
 mod series_tracks;
 pub mod trickplay;
 pub use catalog::catalog_initial;

@@ -94,7 +94,9 @@ impl ShelfLayout {
 }
 
 use crate::jellyfin::federation::{HomeFeed, HomePayload, home_shelves, ranked_shelves};
-use crate::preferences::{DismissedTitle, FeaturedMode, HomePreferences};
+use crate::preferences::{
+    DismissedTitle, FeaturedFeedback, FeaturedMode, HomeEdit, HomePreferences,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -102,25 +104,11 @@ use std::sync::{
 
 pub(super) use crate::preferences::RemovalScope;
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum HomeNotice {
-    Continue(DismissedTitle),
-    Hidden(DismissedTitle),
-    MoreLike(DismissedTitle),
-}
-
-impl HomeNotice {
-    pub(super) fn title(&self) -> &DismissedTitle {
-        match self {
-            Self::Continue(t) | Self::Hidden(t) | Self::MoreLike(t) => t,
-        }
-    }
-    pub(super) fn caption(&self) -> &'static str {
-        match self {
-            Self::Continue(_) => "Removed from Continue Watching",
-            Self::Hidden(_) => "Hidden from Featured",
-            Self::MoreLike(_) => "Saved for more suggestions in For You",
-        }
+pub(super) fn home_edit_caption(edit: &HomeEdit) -> &'static str {
+    match edit {
+        HomeEdit::Continue(_) => "Removed from Continue Watching",
+        HomeEdit::Hidden(_) => "Hidden from Featured",
+        HomeEdit::MoreLike(_) => "Saved for more suggestions in For You",
     }
 }
 
@@ -609,13 +597,11 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dismissal = DismissedTitle::from_item(item, scope);
-        if dismissal.copies.is_empty() || self.prefs.home.dismissed.contains(&dismissal) {
+        let Some(edit) = self.prefs.home.dismiss_continue(item, scope) else {
             return;
-        }
+        };
         self.capture_continue_positions();
-        self.prefs.home.dismissed.push(dismissal.clone());
-        self.home_undo = Some(HomeNotice::Continue(dismissal));
+        self.home_undo = Some(edit);
         self.continue_hover = None;
         self.save_home(cx);
         if self.keyboard {
@@ -632,11 +618,8 @@ impl Library {
 
     pub(super) fn restore_continue(&mut self, title: &DismissedTitle, cx: &mut Context<Self>) {
         self.capture_continue_positions();
-        self.prefs
-            .home
-            .dismissed
-            .retain(|dismissed| dismissed != title);
-        if matches!(&self.home_undo, Some(HomeNotice::Continue(t)) if t == title) {
+        self.prefs.home.restore_continue(title);
+        if matches!(&self.home_undo, Some(HomeEdit::Continue(t)) if t == title) {
             self.home_undo = None;
         }
         self.save_home(cx);
@@ -649,29 +632,23 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = DismissedTitle::for_feature(
+        let f = &mut self.prefs.home.featured;
+        let Some(edit) = f.record_feedback(
             item,
             self.home
                 .sources
                 .iter()
                 .flat_map(|s| &s.feeds)
                 .flat_map(|feed| &feed.items),
-        );
-        let f = &mut self.prefs.home.featured;
-        let list = if hide {
-            &mut f.hidden
-        } else {
-            &mut f.more_like
-        };
-        if title.copies.is_empty() || list.iter().any(|t| t.matches_feature(item)) {
+            if hide {
+                FeaturedFeedback::Hide
+            } else {
+                FeaturedFeedback::MoreLike
+            },
+        ) else {
             return;
-        }
-        list.push(title.clone());
-        self.home_undo = Some(if hide {
-            HomeNotice::Hidden(title)
-        } else {
-            HomeNotice::MoreLike(title)
-        });
+        };
+        self.home_undo = Some(edit);
         if !hide && f.modes.contains(&FeaturedMode::ForYou) {
             for server in self.browse_servers() {
                 self.load_home_feed(&server, HomeFeed::Featured, w, cx);
@@ -692,17 +669,15 @@ impl Library {
             return;
         };
         self.focus.focus(w, cx);
-        match action {
-            HomeNotice::Continue(title) => self.restore_continue(&title, cx),
-            HomeNotice::Hidden(title) => {
-                self.prefs.home.featured.hidden.retain(|t| t != &title);
-                self.save_home(cx);
-            }
-            HomeNotice::MoreLike(title) => {
-                self.prefs.home.featured.more_like.retain(|t| t != &title);
-                self.change_featured(true, w, cx);
-                self.refresh_recommendations(w, cx);
-            }
+        if matches!(action, HomeEdit::Continue(_)) {
+            self.capture_continue_positions();
+        }
+        action.undo(&mut self.prefs.home);
+        if matches!(action, HomeEdit::MoreLike(_)) {
+            self.change_featured(true, w, cx);
+            self.refresh_recommendations(w, cx);
+        } else {
+            self.save_home(cx);
         }
     }
 

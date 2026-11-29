@@ -266,7 +266,7 @@ pub struct Library {
     flag_retry: Option<FlagRetry>,
     home: home::Home,
     home_dirty: bool,
-    home_undo: Option<home::HomeNotice>,
+    home_undo: Option<preferences::HomeEdit>,
     home_undo_focus: FocusHandle,
     search_target_job: Option<Task<()>>,
     series_target_job: Option<Task<()>>,

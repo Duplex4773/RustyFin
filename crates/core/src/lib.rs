@@ -3,4 +3,5 @@ pub mod artwork_cache;
 pub mod downloads;
 pub mod jellyfin;
 pub mod preferences;
+pub mod services;
 pub mod session;
