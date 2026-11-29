@@ -32,7 +32,10 @@ mod media;
 pub mod offline;
 pub mod playlists;
 mod preparation;
-pub use preparation::{PlaybackSelection, PlaybackWarning, PreparedMedia, next_title};
+pub use preparation::{
+    PlaybackPolicy, PlaybackRequest, PlaybackSelection, PlaybackWarning, PreparedMedia,
+    PreparedPlayback, next_title,
+};
 pub mod recommendations;
 pub mod search;
 mod series_tracks;
@@ -300,8 +303,9 @@ impl Item {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct PlaybackInfo {
+    #[serde(default)]
     media_sources: Vec<Source>,
-    play_session_id: String,
+    play_session_id: Option<String>,
 }
 
 fn direct_play_profile() -> serde_json::Value {
@@ -621,8 +625,9 @@ impl Server {
     }
 
     pub fn playback(&self, item: &Item, choice: &MediaChoice) -> Result<OriginalPlayback> {
-        self.playback_with_selection(item, choice, false)
-            .map(|(request, _)| request)
+        self.playback_with_selection(item, choice, false, None, PlaybackPolicy::DirectPlayOnly)?
+            .0
+            .into_original()
     }
 
     fn playback_with_selection(
@@ -630,7 +635,9 @@ impl Server {
         item: &Item,
         choice: &MediaChoice,
         recover_saved_subtitle: bool,
-    ) -> Result<(OriginalPlayback, Option<PlaybackWarning>)> {
+        position: Option<f64>,
+        policy: PlaybackPolicy,
+    ) -> Result<(PlaybackRequest, Option<PlaybackWarning>)> {
         let account = self.account.as_ref().context("Sign in before playback.")?;
         self.ensure_origin(item)?;
         let mut request = self.post(&["Items", &item.id, "PlaybackInfo"]);
@@ -654,8 +661,18 @@ impl Server {
                     .or_else(|| info.media_sources.first())
                     .context("Jellyfin supplied no media sources.")?,
             };
-        let (mut source, lease) = if source.requires_opening {
-            self.open_tuner(item, source, &info.play_session_id)?
+        let use_sdr = policy == PlaybackPolicy::RequireServerSdr
+            || (policy == PlaybackPolicy::PreferOriginal
+                && !source.supports_direct_play
+                && !source.requires_opening);
+        let (mut source, lease) = if source.requires_opening && !use_sdr {
+            self.open_tuner(
+                item,
+                source,
+                info.play_session_id
+                    .as_deref()
+                    .context("Jellyfin did not open a playback session.")?,
+            )?
         } else {
             (source.clone(), None)
         };
@@ -666,7 +683,7 @@ impl Server {
             );
         }
         ensure!(
-            source.supports_direct_play,
+            use_sdr || source.supports_direct_play,
             "Jellyfin does not allow Direct Play for this source."
         );
         self.apply_series_defaults(item, &mut source)?;
@@ -674,6 +691,42 @@ impl Server {
         let music = matches!(item.kind.as_str(), "Audio" | "TvChannel")
             && streams.iter().any(|s| s.kind == "Audio")
             && !streams.iter().any(|s| s.kind == "Video");
+        let audio = source.selected_audio(choice.audio)?;
+        let sub_index = choice
+            .subtitle
+            .or(source.default_subtitle_stream_index)
+            .unwrap_or(-1);
+        let mut subtitle = source.subtitle_track(sub_index);
+        let warning = if choice.subtitle.is_some_and(|i| i >= 0) && subtitle.is_none() {
+            ensure!(
+                recover_saved_subtitle,
+                "The selected subtitle track is unavailable."
+            );
+            subtitle = source
+                .default_subtitle_stream_index
+                .and_then(|i| source.subtitle_track(i));
+            Some(PlaybackWarning::SavedSubtitleUnavailable)
+        } else {
+            None
+        };
+        let resume =
+            position.unwrap_or_else(|| crate::timeline::seconds_from_ticks(item.position()));
+        let seekable = !source.is_infinite_stream && item.kind != "TvChannel";
+        if use_sdr {
+            ensure!(
+                seekable && !source.requires_opening && item.kind != "Audio" && !music,
+                "This source cannot use Jellyfin SDR playback."
+            );
+            let audio_index = audio.and_then(|s| s.index);
+            let subtitle = subtitle.cloned();
+            let request =
+                self.negotiate_server_sdr(&item.id, source, audio_index, subtitle, resume)?;
+            return Ok((PlaybackRequest::ServerSdr(request), warning));
+        }
+        let session = info
+            .play_session_id
+            .filter(|id| !id.is_empty())
+            .context("Jellyfin did not open a playback session.")?;
         let container = source
             .container
             .as_deref()
@@ -694,31 +747,13 @@ impl Server {
         url.query_pairs_mut().extend_pairs([
             ("static", "true"),
             ("mediaSourceId", &source.id),
-            ("playSessionId", &info.play_session_id),
+            ("playSessionId", &session),
             ("deviceId", &self.config.installation_id),
             ("api_key", &account.token),
         ]);
         if let Some(id) = &source.live_stream_id {
             url.query_pairs_mut().append_pair("liveStreamId", id);
         }
-        let audio = source.selected_audio(choice.audio)?;
-        let sub_index = choice
-            .subtitle
-            .or(source.default_subtitle_stream_index)
-            .unwrap_or(-1);
-        let mut subtitle = source.subtitle_track(sub_index);
-        let warning = if choice.subtitle.is_some_and(|i| i >= 0) && subtitle.is_none() {
-            ensure!(
-                recover_saved_subtitle,
-                "The selected subtitle track is unavailable."
-            );
-            subtitle = source
-                .default_subtitle_stream_index
-                .and_then(|i| source.subtitle_track(i));
-            Some(PlaybackWarning::SavedSubtitleUnavailable)
-        } else {
-            None
-        };
         let external_subtitle = match subtitle {
             Some(s) if s.is_external && !s.bitmap_subtitle() => {
                 Some(self.subtitle_url(&item.id, &source.id, s)?)
@@ -736,18 +771,14 @@ impl Server {
         let request = OriginalPlayback {
             url,
             frame_rate: source.frame_rate(),
-            seekable: !source.is_infinite_stream && item.kind != "TvChannel",
-            session: info.play_session_id.clone(),
+            seekable,
+            session: session.clone(),
             item: item.id.clone(),
             audio_only: music,
             reporter: Some(PlaybackReporter {
                 server: self.clone(),
-                ids: (
-                    item.id.clone(),
-                    source.id.clone(),
-                    info.play_session_id.clone(),
-                ),
-                seekable: !source.is_infinite_stream && item.kind != "TvChannel",
+                ids: (item.id.clone(), source.id.clone(), session),
+                seekable,
                 transcoded: false,
             }),
             _live: lease,
@@ -757,9 +788,9 @@ impl Server {
             subtitle_track: subtitle.cloned(),
             source,
             external_subtitle,
-            resume: crate::timeline::seconds_from_ticks(item.position()),
+            resume,
         };
-        Ok((request, warning))
+        Ok((PlaybackRequest::Original(request), warning))
     }
 
     fn report(

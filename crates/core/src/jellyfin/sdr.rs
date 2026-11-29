@@ -6,6 +6,14 @@ pub struct SdrPlayback {
     pub url: Url,
     pub session: String,
     pub reporter: PlaybackReporter,
+    pub item: String,
+    pub source: Source,
+    /// Start position in seconds on the original timeline.
+    pub resume: f64,
+    /// Jellyfin source indices for track menus and future negotiations.
+    /// The HLS rendition already contains the selected audio or burned-in subtitle.
+    pub audio_index: Option<i32>,
+    pub subtitle_index: Option<i32>,
     pub external_subtitle: Option<Url>,
 }
 
@@ -16,25 +24,41 @@ impl OriginalPlayback {
             self.seekable && !self.audio_only,
             "This source cannot use Jellyfin SDR playback."
         );
-        let mut reporter = self
+        let reporter = self
             .reporter
-            .clone()
+            .as_ref()
             .context("This offline file needs a local renderer with Dolby Vision reshaping.")?;
-        let server = &reporter.server;
-        let account = server
-            .account
-            .as_ref()
-            .context("Sign in before playback.")?;
-        let (item, edition, _) = &reporter.ids;
-        let burn_subtitle = self
-            .subtitle_track
-            .as_ref()
-            .is_some_and(Stream::bitmap_subtitle);
-        let external_subtitle = self
-            .subtitle_track
+        ensure!(
+            self.item == reporter.ids.0 && self.source.id == reporter.ids.1,
+            "The playback item or edition no longer matches its reporting session."
+        );
+        reporter.server.negotiate_server_sdr(
+            &self.item,
+            self.source.clone(),
+            self.audio_index,
+            self.subtitle_track.clone(),
+            self.resume,
+        )
+    }
+}
+
+impl Server {
+    pub(super) fn negotiate_server_sdr(
+        &self,
+        item: &str,
+        source: Source,
+        audio_index: Option<i32>,
+        subtitle: Option<Stream>,
+        resume: f64,
+    ) -> Result<SdrPlayback> {
+        let account = self.account.as_ref().context("Sign in before playback.")?;
+        let edition = &source.id;
+        let burn_subtitle = subtitle.as_ref().is_some_and(Stream::bitmap_subtitle);
+        let subtitle_index = subtitle.as_ref().and_then(|track| track.index);
+        let external_subtitle = subtitle
             .as_ref()
             .filter(|_| !burn_subtitle)
-            .map(|track| server.subtitle_url(item, edition, track))
+            .map(|track| self.subtitle_url(item, edition, track))
             .transpose()?;
 
         #[derive(Deserialize)]
@@ -52,10 +76,10 @@ impl OriginalPlayback {
         }
 
         // Let mpv seek in the complete HLS timeline, including to the saved position.
-        let info: Negotiation = read(server.post(&["Items", item, "PlaybackInfo"]).json(&json!({
+        let info: Negotiation = read(self.post(&["Items", item, "PlaybackInfo"]).json(&json!({
             "UserId": account.user, "MediaSourceId": edition, "StartTimeTicks": 0,
-            "AudioStreamIndex": self.audio_index,
-            "SubtitleStreamIndex": self.subtitle_index.filter(|_| burn_subtitle).unwrap_or(-1),
+            "AudioStreamIndex": audio_index,
+            "SubtitleStreamIndex": subtitle_index.filter(|_| burn_subtitle).unwrap_or(-1),
             "AlwaysBurnInSubtitleWhenTranscoding": burn_subtitle,
             "EnableDirectPlay": false, "EnableDirectStream": false, "EnableTranscoding": true,
             "AllowVideoStreamCopy": false, "AllowAudioStreamCopy": false,
@@ -70,29 +94,51 @@ impl OriginalPlayback {
                 ]}]
             }
         }))).context("Jellyfin could not negotiate an SDR stream.")?;
-        let session = info
-            .play_session_id
-            .filter(|id| !id.is_empty())
-            .context("Jellyfin did not open an SDR playback session.")?;
         let path = info
             .media_sources
             .into_iter()
             .find(|s| &s.id == edition && s.supports_transcoding)
             .and_then(|s| s.transcoding_url)
             .context("Jellyfin did not offer SDR transcoding for this edition.")?;
-        let url = sdr_url(&server.base, item, &path, &account.token)?;
-        reporter.ids.2 = session.clone();
-        reporter.transcoded = true;
+        let session = info
+            .play_session_id
+            .filter(|id| !id.is_empty())
+            .context("Jellyfin did not open an SDR playback session.")?;
+        let url = sdr_url(&self.base, item, edition, &session, &path, &account.token)?;
+        let reporter = PlaybackReporter {
+            server: self.clone(),
+            ids: (item.to_owned(), edition.clone(), session.clone()),
+            seekable: true,
+            transcoded: true,
+        };
         Ok(SdrPlayback {
             url,
             session,
             reporter,
+            item: item.to_owned(),
+            source,
+            resume,
+            audio_index,
+            subtitle_index,
             external_subtitle,
         })
     }
 }
 
-fn sdr_url(base: &Url, item: &str, path: &str, token: &str) -> Result<Url> {
+fn sdr_url(
+    base: &Url,
+    item: &str,
+    edition: &str,
+    session: &str,
+    path: &str,
+    token: &str,
+) -> Result<Url> {
+    let same_id = |left: &str, right: &str| {
+        left.eq_ignore_ascii_case(right)
+            || uuid::Uuid::try_parse(left)
+                .ok()
+                .is_some_and(|id| uuid::Uuid::try_parse(right).ok() == Some(id))
+    };
     let matches_item = |url: &Url| {
         let Some(path) = url.path().strip_prefix(base.path()) else {
             return false;
@@ -103,10 +149,7 @@ fn sdr_url(base: &Url, item: &str, path: &str, token: &str) -> Result<Url> {
         };
         collection.eq_ignore_ascii_case("Videos")
             && file.eq_ignore_ascii_case("master.m3u8")
-            && (id.eq_ignore_ascii_case(item)
-                || uuid::Uuid::try_parse(item)
-                    .ok()
-                    .is_some_and(|item| uuid::Uuid::try_parse(id).ok() == Some(item)))
+            && same_id(id, item)
     };
     // Jellyfin ordinarily supplies a root-relative path without the reverse proxy prefix.
     // Accept the proxy-prefixed form too, within the authenticated account's own base URL.
@@ -128,6 +171,13 @@ fn sdr_url(base: &Url, item: &str, path: &str, token: &str) -> Result<Url> {
             .any(|(k, v)| k.eq_ignore_ascii_case("VideoCodec") && v.eq_ignore_ascii_case("h264")),
         "Jellyfin did not offer an H.264 SDR stream."
     );
+    ensure!(
+        url.query_pairs().all(|(key, value)| {
+            (!key.eq_ignore_ascii_case("MediaSourceId") || same_id(&value, edition))
+                && (!key.eq_ignore_ascii_case("PlaySessionId") || same_id(&value, session))
+        }),
+        "Jellyfin returned a stream for a different edition or playback session."
+    );
     let options: Vec<_> = url
         .query_pairs()
         .into_owned()
@@ -138,6 +188,8 @@ fn sdr_url(base: &Url, item: &str, path: &str, token: &str) -> Result<Url> {
                 "AllowVideoStreamCopy",
                 "AllowAudioStreamCopy",
                 "VideoCodec",
+                "MediaSourceId",
+                "PlaySessionId",
             ]
             .iter()
             .any(|name| key.eq_ignore_ascii_case(name))
@@ -150,6 +202,8 @@ fn sdr_url(base: &Url, item: &str, path: &str, token: &str) -> Result<Url> {
             ("VideoCodec", "h264"),
             ("AllowVideoStreamCopy", "false"),
             ("AllowAudioStreamCopy", "false"),
+            ("MediaSourceId", edition),
+            ("PlaySessionId", session),
             ("api_key", token),
         ]);
     Ok(url)
@@ -163,9 +217,11 @@ mod tests {
     fn sdr_endpoint_matches_the_jellyfin_item_across_guid_formats() -> Result<()> {
         let base = Url::parse("https://media.example/jellyfin/")?;
         let item = "75b839f6c6972c625fa330c1638e975d";
+        let resolve =
+            |item: &str, path: &str| sdr_url(&base, item, "cut", "session", path, "fixture-secret");
         let path = "/videos/75b839f6-c697-2c62-5fa3-30c1638e975d/master.m3u8?VideoCodec=h264&ApiKey=returned&allowVideoStreamCopy=true";
         for candidate in [path.to_owned(), format!("/jellyfin{path}")] {
-            let resolved = sdr_url(&base, item, &candidate, "fixture-secret")?;
+            let resolved = resolve(item, &candidate)?;
             assert!(resolved.path().starts_with("/jellyfin/videos/"));
             let query: HashMap<_, _> = resolved.query_pairs().into_owned().collect();
             assert_eq!(
@@ -178,16 +234,9 @@ mod tests {
             );
             assert!(!query.contains_key("ApiKey"));
         }
-        assert!(
-            sdr_url(
-                &base,
-                item,
-                &format!("https://other.example/jellyfin{path}"),
-                "fixture-secret"
-            )
-            .is_err()
-        );
-        assert!(sdr_url(&base, "a-different-title", path, "fixture-secret").is_err());
+        assert!(resolve(item, &format!("https://other.example/jellyfin{path}")).is_err());
+        assert!(resolve("a-different-title", path).is_err());
+        assert!(resolve(item, &format!("{path}&PlaySessionId=other")).is_err());
         Ok(())
     }
 }
