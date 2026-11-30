@@ -198,6 +198,7 @@ const EXTERNAL_SUBTITLE_REPLY: u64 = 5;
 const HARDWARE_FRAME_REPLY: u64 = 6;
 const EVENT_PLAYBACK_RESTART: c_int = 21;
 const EVENT_PROPERTY_CHANGE: c_int = 22;
+const MAX_EVENTS_PER_POLL: usize = 256;
 
 #[derive(Default)]
 struct FelProbe {
@@ -908,7 +909,9 @@ impl Mpv {
         // Some libmpv versions deliver the end event before queued decoder diagnostics.
         let mut file_error = None;
         unsafe {
-            loop {
+            // FFmpeg can fill the log queue faster than we drain it when hardware
+            // initialization fails. Always get back to the startup checks.
+            for _ in 0..MAX_EVENTS_PER_POLL {
                 let e = &*(self.event)(self.handle.as_ptr(), 0.0);
                 match e.id {
                     0 => break,
