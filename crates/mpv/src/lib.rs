@@ -1197,7 +1197,12 @@ impl Mpv {
         let output = self.string_property(c"audio-out-params/format");
         let silent = self.silent_audio_output();
         self.pcm_output = !silent && output.as_deref().is_some_and(|f| !f.starts_with("spdif"));
-        if self.passthrough_enabled && (output.is_none() || silent) {
+        let track_reconfiguring = self
+            .observed
+            .as_ref()
+            .and_then(|state| state.audio_track_changed_at)
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        if self.passthrough_enabled && (output.is_none() || silent || track_reconfiguring) {
             let input = self.string_property(c"audio-params/format");
             let decoder = self.string_property(c"current-tracks/audio/decoder");
             // A rejected bitstream may leave mpv waiting on an audio clock
@@ -1212,7 +1217,8 @@ impl Mpv {
             {
                 self.run(&["set", "audio-spdif", ""])?;
                 self.passthrough_enabled = false;
-            } else if output.is_none()
+            } else if track_reconfiguring
+                || output.is_none()
                 || input.is_none()
                 || input.as_deref().is_some_and(is_bitstream)
             {

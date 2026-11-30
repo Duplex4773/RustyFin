@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.29 - 2026-11-30
+
+- Refresh audio output after an in-player track switch so an earlier PCM track cannot mask a new passthrough refusal.
+
 ## 0.1.28 - 2026-11-30
 
 - Recover to PCM when the embedded player’s audio output rejects a Dolby or DTS bitstream. Keep passthrough available on compatible receivers.

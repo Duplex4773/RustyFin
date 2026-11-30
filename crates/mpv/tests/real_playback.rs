@@ -494,9 +494,10 @@ fn embedded_audio_respects_sink_support() -> Result<()> {
     request.subtitle_index = None;
 
     let bitstream_sink = std::env::var("RUSTYFIN_TEST_BITSTREAM_SINK").ok();
+    request.source.media_streams = Some(serde_json::from_str(
+        r#"[{"Type":"Audio","Index":1},{"Type":"Audio","Index":2},{"Type":"Audio","Index":3}]"#,
+    )?);
     for (aid, name) in [("1", "E-AC-3"), ("2", "DTS"), ("3", "AAC")] {
-        let bitstream_codec = aid != "3";
-        let use_bitstream = bitstream_sink.is_some() && bitstream_codec;
         let mut player = unsafe {
             Mpv::initialize(
                 libloading::Library::new(&library)?,
@@ -537,6 +538,7 @@ fn embedded_audio_respects_sink_support() -> Result<()> {
         const STRIDE: usize = 320 * 4;
         let mut image = vec![PixelBlock([0; 64]); STRIDE * 180 / 64];
         let started = Instant::now();
+        let mut switched = false;
         loop {
             let status = player.poll(false)?;
             if render.frame_changed() {
@@ -550,24 +552,36 @@ fn embedded_audio_respects_sink_support() -> Result<()> {
                     )?;
                 }
             }
+            let bitstream_codec = aid != "3" || switched;
+            let use_bitstream = bitstream_sink.is_some() && bitstream_codec;
             let actual = player.audio_output();
             let output_ready = if use_bitstream {
                 actual.as_deref() == Some("Digital bitstream")
             } else {
                 player.has_pcm_output()
             };
-            if output_ready && status.position >= 3.5 {
+            let target = if switched { 4. } else { 3.5 };
+            if output_ready && status.position >= target {
                 let expected = if bitstream_codec && bitstream_sink.is_none() {
                     b"".as_slice()
                 } else {
                     b"ac3,eac3,dts,dts-hd,truehd"
                 };
                 expect_property(&player, c"options/audio-spdif", expected)?;
+                let label = if switched { "AAC → E-AC-3" } else { name };
                 println!(
-                    "{name}: {} at {:.3}s",
+                    "{label}: {} at {:.3}s",
                     actual.unwrap_or_default(),
                     status.position
                 );
+                if aid == "3" && !switched {
+                    player.select_audio(1)?;
+                    switched = true;
+                    continue;
+                }
+                if switched {
+                    expect_property(&player, c"aid", b"1")?;
+                }
                 break;
             }
             ensure!(

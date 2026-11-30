@@ -14,6 +14,7 @@ const PROPERTIES: &[(&CStr, c_int)] = &[
     (c"audio-params/format", FORMAT_STRING),
     (c"audio-params/channel-count", FORMAT_DOUBLE),
     (c"current-tracks/audio/decoder", FORMAT_STRING),
+    (c"aid", FORMAT_STRING),
     (c"osd-width", FORMAT_DOUBLE),
     (c"osd-height", FORMAT_DOUBLE),
     (c"osd-dimensions/ml", FORMAT_DOUBLE),
@@ -77,6 +78,7 @@ pub(super) struct ObservedPlayback {
     pub(super) paused: bool,
     pub(super) ranges: Arc<[BufferedRange]>,
     pub(super) tracks: Option<Tracks>,
+    pub(super) audio_track_changed_at: Option<Instant>,
 }
 
 impl ObservedPlayback {
@@ -138,8 +140,11 @@ impl ObservedPlayback {
 
     pub(super) fn read_string(&mut self, name: &'static CStr, event: &Event) {
         if let Some(value) = event.property_string() {
-            self.strings
-                .insert(name, value.to_string_lossy().into_owned());
+            let value = value.to_string_lossy();
+            if name == c"aid" && self.string(name).is_some_and(|previous| previous != value) {
+                self.audio_track_changed_at = Some(Instant::now());
+            }
+            self.strings.insert(name, value.into_owned());
         } else {
             self.strings.remove(name);
         }
