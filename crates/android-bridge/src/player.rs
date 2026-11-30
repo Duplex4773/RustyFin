@@ -131,6 +131,16 @@ impl VideoOutput {
         }
     }
 
+    fn hwdec(self) -> &'static str {
+        match self {
+            // Prefer the SurfaceTexture path. mpv can try copy-back or software
+            // if the codec or the device cannot use it.
+            Self::Gpu => "mediacodec,mediacodec-copy",
+            Self::DolbyVisionSdr => "no",
+            Self::Native => "mediacodec",
+        }
+    }
+
     fn is_native(self) -> bool {
         matches!(self, Self::Native)
     }
@@ -156,14 +166,8 @@ impl Renderer {
             ("ytdl", "no"),
             ("gpu-context", "android"),
             ("gpu-api", "opengl"),
-            (
-                "hwdec",
-                if output.is_native() {
-                    "mediacodec"
-                } else {
-                    "no"
-                },
-            ),
+            ("hwdec", output.hwdec()),
+            ("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1"),
             ("vo", output.mpv_name()),
             ("idle", "yes"),
         ]

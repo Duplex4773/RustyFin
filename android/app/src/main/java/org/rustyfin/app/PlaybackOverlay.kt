@@ -482,6 +482,14 @@ private fun PlaybackSheet(
                             if (info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
                                 Readout("Video output", "Dolby Vision → SDR")
                             }
+                            status?.hardwareDecoder?.takeIf { status.playing && status.videoOutput != null }?.let { decoder ->
+                                Readout("Video decoder", when (decoder) {
+                                    "mediacodec" -> "MediaCodec"
+                                    "mediacodec-copy" -> "MediaCodec (copy-back)"
+                                    "no" -> "Software"
+                                    else -> decoder
+                                })
+                            }
                             info?.format?.takeIf { it.isNotBlank() }?.let { Readout("Container", it.uppercase(Locale.ROOT)) }
                             info?.bitrate?.takeIf { it > 0uL }?.let { Readout("Bitrate", bitrate(it)) }
                         }
