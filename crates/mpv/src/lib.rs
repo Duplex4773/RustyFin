@@ -1026,13 +1026,17 @@ impl Mpv {
         }
         if self.hardware_video_required
             && !self.hardware_video_seen
-            && matches!(
-                file_error,
-                None | Some(("play", GENERIC_ERROR | NOTHING_TO_PLAY_ERROR))
-            )
-            && self
-                .hardware_startup
-                .failed(Instant::now(), ended || file_error.is_some())
+            && match file_error {
+                // For video-only media mpv can give up immediately after switching decoders.
+                // Keep the earlier decode error as evidence, even if the new attempt logged nothing.
+                Some(("play", NOTHING_TO_PLAY_ERROR)) => {
+                    self.hardware_startup.decode_failed_before_frame()
+                }
+                None | Some(("play", GENERIC_ERROR)) => self
+                    .hardware_startup
+                    .failed(Instant::now(), ended || file_error.is_some()),
+                _ => false,
+            }
         {
             bail!(HardwareVideoDecoderUnavailable);
         }

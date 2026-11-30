@@ -8,6 +8,7 @@ const REPEATED_FAILURES: u8 = 3;
 pub(super) struct HardwareStartup {
     first_failure: Option<Instant>,
     failures: u8,
+    decode_error_seen: bool,
     pub(super) frame_probe_pending: bool,
     pub(super) frame_confirmed: bool,
     pub(super) quiet_after_ready: bool,
@@ -23,9 +24,14 @@ impl HardwareStartup {
             "Error while decoding frame (hardware decoding)!"
                 | "Could not copy back hardware decoded frame."
         ) {
+            self.decode_error_seen = true;
             self.first_failure.get_or_insert(now);
             self.failures = self.failures.saturating_add(1);
         }
+    }
+
+    pub(super) fn decode_failed_before_frame(&self) -> bool {
+        self.decode_error_seen && !self.frame_confirmed
     }
 
     pub(super) fn failed(&self, now: Instant, ended: bool) -> bool {
@@ -64,5 +70,20 @@ mod tests {
         }
         startup.frame_confirmed = true;
         assert!(!startup.failed(deadline + DECODER_RECOVERY, true));
+    }
+
+    #[test]
+    fn switching_decoders_retains_failure_evidence_for_a_terminal_error() {
+        let mut startup = HardwareStartup::default();
+        let start = Instant::now();
+        assert!(!startup.decode_failed_before_frame());
+
+        startup.decoder_log("Error while decoding frame (hardware decoding)!\n", start);
+        startup.decoder_log("Trying hardware decoding via av1-d3d11va-copy.\n", start);
+        assert!(!startup.failed(start + DECODER_RECOVERY, false));
+        assert!(startup.decode_failed_before_frame());
+
+        startup.frame_confirmed = true;
+        assert!(!startup.decode_failed_before_frame());
     }
 }

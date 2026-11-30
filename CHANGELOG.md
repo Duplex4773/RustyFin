@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.22 - 2026-11-30
+
+- Resume video-only AV1 through one Jellyfin transcode when Windows mpv stops after a hardware decoder failure and before producing a video frame.
+
 ## 0.1.21 - 2026-11-30
 
 - Wait for a decoded video frame before reporting hardware playback started. If the decoder keeps failing before the first frame, try one Jellyfin transcode at the saved position.
