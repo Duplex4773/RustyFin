@@ -1,5 +1,7 @@
 use crate::jellyfin::PlayRequest;
 use crate::preferences::MpvSettings;
+#[cfg(target_os = "linux")]
+use crate::preferences::Channels;
 use anyhow::{Context, Result};
 pub use rustyfin_mpv::{Metric, ShaderStatus};
 use rustyfin_mpv::{Mpv as Client, OutputOptions};
@@ -54,9 +56,11 @@ impl Mpv {
         } else {
             vec![
                 ("vo".into(), "libmpv".into()),
+                // The embedded surface accepts CPU frames without native decoder interop.
+                ("hwdec".into(), "auto-copy".into()),
                 ("dither-depth".into(), "8".into()),
                 ("audio-fallback-to-null".into(), "yes".into()),
-                // Advanced render control is used for diagnostics. Keep the existing decoder path.
+                // Keep codec buffers independent of the advanced render thread.
                 ("vd-lavc-dr".into(), "no".into()),
             ]
         };
@@ -67,12 +71,36 @@ impl Mpv {
                 ("target-prim".into(), "bt.709".into()),
             ]);
         }
+        #[cfg(target_os = "linux")]
+        let (settings, allow_passthrough) = {
+            let mut settings = settings.clone();
+            let stereo = settings.channels == Channels::Stereo;
+            if stereo {
+                // Keep the native channel layout until mpv's output mixer can downmix it.
+                renderer_options.extend([
+                    ("ad-lavc-downmix".into(), "no".into()),
+                    ("audio-normalize-downmix".into(), "yes".into()),
+                ]);
+                if settings.center {
+                    renderer_options.push((
+                        "audio-swresample-o".into(),
+                        "center_mix_level=1".into(),
+                    ));
+                    settings.center = false;
+                }
+            }
+            (settings, request.allow_passthrough && !stereo)
+        };
+        #[cfg(target_os = "linux")]
+        let settings = &settings;
+        #[cfg(windows)]
+        let allow_passthrough = request.allow_passthrough;
         let output = OutputOptions {
             renderer_options,
             shader_directory: exe.with_file_name("shaders"),
             audio_device: super::endpoints::mpv_name(endpoint),
             buffer_seconds,
-            allow_passthrough: request.allow_passthrough,
+            allow_passthrough,
             start_paused: request.start_paused,
             subtitle_size: request.subtitle_size,
             profile7_fel: request.route.mpv_profile7(),

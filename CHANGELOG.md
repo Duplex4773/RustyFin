@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.18 - 2026-11-30
+
+- Enable copy-back hardware decoding in the embedded Linux player.
+- Normalize Linux Stereo PCM downmix and disable passthrough in Stereo mode.
+
 ## 0.1.17 - 2026-11-30
 
 - Open negotiated Jellyfin SDR streams in shared libmpv even when the selected edition has no Direct Play session. Keep the selected edition, resume position, sidecar and owning account's report session.
