@@ -1,8 +1,40 @@
 use super::*;
 
+/// Video codec requested for a Jellyfin SDR transcode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TranscodeCodec {
+    #[default]
+    H264,
+    H265,
+}
+
+impl TranscodeCodec {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::H264 => "H.264",
+            Self::H265 => "H.265",
+        }
+    }
+
+    fn jellyfin_name(self) -> &'static str {
+        match self {
+            Self::H264 => "h264",
+            Self::H265 => "hevc",
+        }
+    }
+
+    fn container(self) -> &'static str {
+        match self {
+            Self::H264 => "ts",
+            Self::H265 => "mp4",
+        }
+    }
+}
+
 /// The server's SDR stream and reporting session for the same item and edition.
 /// Renderer URLs carry credentials and must stay out of logs and views.
 pub struct SdrPlayback {
+    pub codec: TranscodeCodec,
     pub url: Url,
     pub session: String,
     pub reporter: PlaybackReporter,
@@ -32,7 +64,7 @@ impl SdrPlayback {
             session: self.session,
             item: self.item,
             resume: self.resume,
-            format: "H.264 SDR".into(),
+            format: format!("{} SDR", self.codec.label()),
             audio_index: self.audio_index,
             subtitle_index: self.subtitle_index,
             subtitle_track,
@@ -66,6 +98,11 @@ impl OriginalPlayback {
 
     /// Explicitly negotiate a server SDR fallback using this file's authenticated account.
     pub fn request_server_sdr(&self) -> Result<SdrPlayback> {
+        self.request_server_sdr_with_codec(TranscodeCodec::default())
+    }
+
+    /// Negotiate a Jellyfin SDR stream with the requested output codec.
+    pub fn request_server_sdr_with_codec(&self, codec: TranscodeCodec) -> Result<SdrPlayback> {
         ensure!(
             self.seekable
                 && !self.audio_only
@@ -91,6 +128,7 @@ impl OriginalPlayback {
             self.audio_index,
             self.subtitle_track.clone(),
             self.resume,
+            codec,
         )
     }
 }
@@ -103,6 +141,7 @@ impl Server {
         audio_index: Option<i32>,
         subtitle: Option<Stream>,
         resume: f64,
+        codec: TranscodeCodec,
     ) -> Result<SdrPlayback> {
         let account = self.account.as_ref().context("Sign in before playback.")?;
         let edition = &source.id;
@@ -141,8 +180,8 @@ impl Server {
                 "Name": "RustyFin SDR", "MaxStreamingBitrate": i32::MAX,
                 "DirectPlayProfiles": [],
                 "TranscodingProfiles": [{"Type": "Video", "Context": "Streaming", "Protocol": "hls",
-                    "Container": "ts", "VideoCodec": "h264", "AudioCodec": "aac"}],
-                "CodecProfiles": [{"Type": "Video", "Codec": "h264", "Conditions": [
+                    "Container": codec.container(), "VideoCodec": codec.jellyfin_name(), "AudioCodec": "aac"}],
+                "CodecProfiles": [{"Type": "Video", "Codec": codec.jellyfin_name(), "Conditions": [
                     {"Property": "VideoRangeType", "Condition": "Equals", "Value": "SDR", "IsRequired": true}
                 ]}]
             }
@@ -152,12 +191,25 @@ impl Server {
             .into_iter()
             .find(|s| &s.id == edition && s.supports_transcoding)
             .and_then(|s| s.transcoding_url)
-            .context("Jellyfin did not offer SDR transcoding for this edition.")?;
+            .with_context(|| {
+                format!(
+                    "Jellyfin did not offer SDR transcoding for this edition ({}).",
+                    codec.label()
+                )
+            })?;
         let session = info
             .play_session_id
             .filter(|id| !id.is_empty())
             .context("Jellyfin did not open an SDR playback session.")?;
-        let url = sdr_url(&self.base, item, edition, &session, &path, &account.token)?;
+        let url = sdr_url(
+            &self.base,
+            item,
+            edition,
+            &session,
+            &path,
+            &account.token,
+            codec,
+        )?;
         let reporter = PlaybackReporter {
             server: self.clone(),
             ids: (item.to_owned(), edition.clone(), session.clone()),
@@ -165,6 +217,7 @@ impl Server {
             transcoded: true,
         };
         Ok(SdrPlayback {
+            codec,
             url,
             session,
             reporter,
@@ -185,6 +238,7 @@ fn sdr_url(
     session: &str,
     path: &str,
     token: &str,
+    codec: TranscodeCodec,
 ) -> Result<Url> {
     let same_id = |left: &str, right: &str| {
         left.eq_ignore_ascii_case(right)
@@ -219,10 +273,16 @@ fn sdr_url(
                 && url.fragment().is_none()
         })
         .context("Jellyfin returned an unexpected SDR stream endpoint.")?;
+    let mut offered = url
+        .query_pairs()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("VideoCodec"));
     ensure!(
-        url.query_pairs()
-            .any(|(k, v)| k.eq_ignore_ascii_case("VideoCodec") && v.eq_ignore_ascii_case("h264")),
-        "Jellyfin did not offer an H.264 SDR stream."
+        offered.next().is_some_and(|(_, value)| {
+            value.eq_ignore_ascii_case(codec.jellyfin_name())
+                || (codec == TranscodeCodec::H265 && value.eq_ignore_ascii_case("h265"))
+        }) && offered.next().is_none(),
+        "Jellyfin did not offer a {} SDR stream.",
+        codec.label()
     );
     ensure!(
         url.query_pairs().all(|(key, value)| {
@@ -252,7 +312,7 @@ fn sdr_url(
         .clear()
         .extend_pairs(options)
         .extend_pairs([
-            ("VideoCodec", "h264"),
+            ("VideoCodec", codec.jellyfin_name()),
             ("AllowVideoStreamCopy", "false"),
             ("AllowAudioStreamCopy", "false"),
             ("MediaSourceId", edition),
@@ -270,8 +330,17 @@ mod tests {
     fn sdr_endpoint_matches_the_jellyfin_item_across_guid_formats() -> Result<()> {
         let base = Url::parse("https://media.example/jellyfin/")?;
         let item = "75b839f6c6972c625fa330c1638e975d";
-        let resolve =
-            |item: &str, path: &str| sdr_url(&base, item, "cut", "session", path, "fixture-secret");
+        let resolve = |item: &str, path: &str| {
+            sdr_url(
+                &base,
+                item,
+                "cut",
+                "session",
+                path,
+                "fixture-secret",
+                TranscodeCodec::H264,
+            )
+        };
         let path = "/videos/75b839f6-c697-2c62-5fa3-30c1638e975d/master.m3u8?VideoCodec=h264&ApiKey=returned&allowVideoStreamCopy=true";
         for candidate in [path.to_owned(), format!("/jellyfin{path}")] {
             let resolved = resolve(item, &candidate)?;

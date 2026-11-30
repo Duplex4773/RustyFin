@@ -222,14 +222,21 @@ fn prepare(
         segments,
         lyrics,
         warning: preference_warning,
-    } = server.prepare_playback(item, position, selected, policy)?;
+    } = server.prepare_playback_with_preflight(
+        item,
+        position,
+        selected,
+        crate::jellyfin::PlaybackOptions {
+            policy,
+            transcode_codec: prefs.transcode_codec,
+        },
+        |source| {
+            prefers_transcoding(source, &prefs)
+                || crate::hardware_codecs::preflight(source)
+                    == crate::hardware_codecs::Support::Unsupported
+        },
+    )?;
     let mut request = match request {
-        PlaybackRequest::Original(original)
-            if original.can_request_server_sdr()
-                && prefers_transcoding(&original.source, &prefs) =>
-        {
-            PlayRequest::from_server_sdr(original.request_server_sdr()?)
-        }
         PlaybackRequest::Original(original) => PlayRequest::try_from(original)?,
         PlaybackRequest::ServerSdr(sdr) => PlayRequest::from_server_sdr(sdr),
     };

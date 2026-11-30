@@ -118,7 +118,9 @@ impl Library {
         {
             streams = streams.child(label(path.clone(), 13., MUTED));
         }
-        let native = crate::player::PLAYBACK_CAPS.native_dolby && self.prefs.windows_dolby && crate::jellyfin::native_dolby(source);
+        let native = crate::player::PLAYBACK_CAPS.native_dolby
+            && self.prefs.windows_dolby
+            && crate::jellyfin::native_dolby(source);
         for (i, track) in source.media_streams.iter().flatten().enumerate() {
             let text = track.label();
             streams = streams.child(label(format!("{}   {}", track.kind, text), 13., MUTED));
@@ -392,6 +394,7 @@ impl Library {
 
     pub(super) fn playback_settings(&self, cx: &mut Context<Self>) -> Div {
         use super::settings::{group, rows, toggle};
+        use crate::jellyfin::TranscodeCodec;
         use crate::preferences::Preferences;
         let setting = |glyph, name, description, on, flag: fn(&mut Preferences) -> &mut bool| {
             self.settings_row(cx, name, glyph, name, description, toggle(on))
@@ -421,18 +424,30 @@ impl Library {
             setting(
                 VIDEO,
                 "Transcode AV1",
-                "Ask Jellyfin for H.264 SDR before trying to play the original AV1 video.",
+                "Ask Jellyfin to convert AV1 even when hardware playback is available.",
                 self.prefs.transcode_av1,
                 |p| &mut p.transcode_av1,
             ),
             setting(
                 VIDEO,
                 "Transcode HEVC",
-                "Ask Jellyfin for H.264 SDR before trying to play the original HEVC video.",
+                "Ask Jellyfin to convert HEVC even when hardware playback is available.",
                 self.prefs.transcode_hevc,
                 |p| &mut p.transcode_hevc,
             ),
-        ]);
+        ])
+        .child(
+            div().flex().flex_col().gap_2().px(px(13.)).py_3()
+                .child(section_heading("Jellyfin transcode codec", 15.))
+                .child(label("Choose the SDR video format RustyFin requests when Jellyfin needs to transcode.", 13., MUTED))
+                .child(choices().children([TranscodeCodec::H264, TranscodeCodec::H265].into_iter().enumerate().map(|(index, codec)| {
+                    self.settings_choice(cx, ("jellyfin-transcode-codec", index), codec.label(), self.prefs.transcode_codec == codec)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.prefs.transcode_codec = codec;
+                            s.save_preferences(cx);
+                        }))
+                }))),
+        );
         #[cfg(windows)]
         let video_output = rows([
             setting(

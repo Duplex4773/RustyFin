@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.25 - 2026-11-30
+
+- Check the selected video against hardware decoder capabilities before opening it on Windows and Linux. Request a Jellyfin transcode when the known capabilities rule out the original.
+- Add an H.264 or H.265 choice for Jellyfin SDR transcoding under Video playback.
+
 ## 0.1.24 - 2026-11-30
 
 - Keep the player responsive when failing hardware decoders flood mpv’s log queue, so the startup check can request the Jellyfin fallback.

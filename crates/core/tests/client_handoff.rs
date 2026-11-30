@@ -2,7 +2,7 @@
 use anyhow::Result;
 use rustyfin_core::jellyfin::{
     Account, CatalogQuery, ClientConfig, CredentialStore, MediaChoice, PlaybackEvent,
-    PlaybackPolicy, PlaybackRequest, PlaybackSelection, Server,
+    PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection, Server, TranscodeCodec,
 };
 use rustyfin_core::preferences::{self, Preferences, StorageRoots};
 use rustyfin_core::session::SessionReports;
@@ -103,6 +103,79 @@ fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Res
         server.authenticate_by_name(prefix, "fixture-password")?,
         config,
     )
+}
+
+#[test]
+fn preflight_can_route_a_direct_play_edition_to_the_requested_codec() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
+    let item = west.item("fallback-film")?;
+    let choice = || {
+        PlaybackSelection::Explicit(MediaChoice {
+            source: Some("cut".into()),
+            audio: Some(1),
+            subtitle: Some(-1),
+        })
+    };
+    let options = PlaybackOptions {
+        policy: PlaybackPolicy::PreferOriginal,
+        transcode_codec: TranscodeCodec::H265,
+    };
+    let direct =
+        west.prepare_playback_with_preflight(item.clone(), Some(12.), choice(), options, |_| {
+            false
+        })?;
+    assert!(matches!(direct.request, PlaybackRequest::Original(_)));
+    assert!(
+        !fixture
+            .calls()
+            .iter()
+            .any(|call| call.enable_transcoding == Some(true))
+    );
+    let result =
+        west.prepare_playback_with_preflight(item, Some(12.), choice(), options, |source| {
+            assert_eq!(source.id, "cut");
+            true
+        })?;
+    let PlaybackRequest::ServerSdr(sdr) = result.request else {
+        panic!("preflight did not request an SDR transcode");
+    };
+    let rendition = sdr.into_renderer_input();
+    assert_eq!(rendition.resume, 12.);
+    assert_eq!(rendition.format, "H.265 SDR");
+    assert_eq!(rendition.audio_index, Some(1));
+    assert!(
+        rendition
+            .url
+            .query_pairs()
+            .any(|(key, value)| key == "VideoCodec" && value == "hevc")
+    );
+    assert!(
+        rendition
+            .request_server_sdr_with_codec(TranscodeCodec::H264)
+            .is_err()
+    );
+    let mut reports = SessionReports::new(rendition.reporter);
+    reports
+        .observe(true, 12., false, Instant::now())
+        .unwrap()
+        .deliver()?;
+    reports.finish(14., false).unwrap().deliver()?;
+    assert_eq!(fixture.reports().len(), 2);
+    assert!(fixture.reports().iter().all(|(account, _, payload)| {
+        account == "west"
+            && payload["PlayMethod"] == "Transcode"
+            && payload["MediaSourceId"] == "cut"
+    }));
+    let calls = fixture.calls();
+    let transcodes: Vec<_> = calls
+        .iter()
+        .filter(|call| call.enable_transcoding == Some(true))
+        .collect();
+    assert_eq!(transcodes.len(), 1);
+    assert!(calls.iter().all(|call| !call.route.contains("/stream.")));
+    Ok(())
 }
 
 #[test]

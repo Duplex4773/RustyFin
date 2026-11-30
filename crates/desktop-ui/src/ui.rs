@@ -1796,11 +1796,12 @@ impl Library {
             && request.can_request_server_sdr()
         {
             let mut retry = request.clone();
+            let codec = self.prefs.transcode_codec;
             self.work(
                 window,
                 cx,
                 move || {
-                    let result = retry.use_server_sdr();
+                    let result = retry.use_server_sdr(codec);
                     Ok((retry, result))
                 },
                 move |this, (retry, result), window, cx| match result {
@@ -1819,7 +1820,8 @@ impl Library {
                     Err(server_error) => {
                         this.playback_error(
                             &retry,
-                            server_error.context(format!("{error} Could not start a Jellyfin transcode")),
+                            server_error
+                                .context(format!("{error} Could not start a Jellyfin transcode")),
                             window,
                             cx,
                         );

@@ -1,10 +1,14 @@
-use super::{Adapter, Codec};
+use super::{
+    Adapter, Codec, nvdec,
+    preflight::{Chroma, Profile, Support, Video},
+};
 use windows::{
     Win32::{
         Foundation::HMODULE,
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
+            Dxgi::Common::*,
             Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1},
         },
     },
@@ -105,6 +109,18 @@ pub(crate) fn scan() -> Vec<Adapter> {
 }
 
 fn profiles(adapter: &IDXGIAdapter1) -> anyhow::Result<Vec<(Codec, &'static str)>> {
+    let video = video_device(adapter)?;
+    let available = decoder_profiles(&video)?;
+    let mut result = Vec::new();
+    for &(guid, codec, name) in PROFILES {
+        if available.contains(&guid) && !result.contains(&(codec, name)) {
+            result.push((codec, name));
+        }
+    }
+    Ok(result)
+}
+
+fn video_device(adapter: &IDXGIAdapter1) -> anyhow::Result<ID3D11VideoDevice> {
     let mut device = None;
     // Specify the actual adapter so the scan never falls back to Microsoft WARP.
     unsafe {
@@ -120,18 +136,92 @@ fn profiles(adapter: &IDXGIAdapter1) -> anyhow::Result<Vec<(Codec, &'static str)
             None,
         )?;
     }
-    let video: ID3D11VideoDevice = device
+    Ok(device
         .ok_or_else(|| anyhow::anyhow!("Direct3D did not return a device"))?
-        .cast()?;
-    let count = unsafe { video.GetVideoDecoderProfileCount() };
-    let available = (0..count)
-        .map(|index| unsafe { video.GetVideoDecoderProfile(index) })
-        .collect::<windows::core::Result<Vec<_>>>()?;
+        .cast()?)
+}
 
-    let mut result = Vec::new();
-    for &(guid, codec, name) in PROFILES {
-        if available.contains(&guid) && !result.contains(&(codec, name)) {
-            result.push((codec, name));
+fn decoder_profiles(video: &ID3D11VideoDevice) -> anyhow::Result<Vec<GUID>> {
+    let count = unsafe { video.GetVideoDecoderProfileCount() };
+    Ok((0..count)
+        .map(|index| unsafe { video.GetVideoDecoderProfile(index) })
+        .collect::<windows::core::Result<_>>()?)
+}
+
+pub(super) fn probe(video: Video) -> Support {
+    let d3d = d3d11_probe(video).unwrap_or(Support::Unknown);
+    if d3d == Support::Supported {
+        return d3d;
+    }
+    // Windows mpv uses auto-safe. NVIDIA can also decode via NVDEC on a
+    // different adapter. Ordinary 4:2:0 AVC/HEVC can have a legacy DXVA2 path.
+    let support = d3d.max(nvdec::probe(video));
+    if support == Support::Unsupported && video.codec != Av1 {
+        return Support::Unknown;
+    }
+    support
+}
+
+fn d3d11_probe(video: Video) -> anyhow::Result<Support> {
+    let guids: &[GUID] = match (video.codec, video.profile) {
+        (Av1, Profile::Main) => &[D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0],
+        (Av1, Profile::High) => &[D3D11_DECODER_PROFILE_AV1_VLD_PROFILE1],
+        (Av1, Profile::Professional) => &[
+            D3D11_DECODER_PROFILE_AV1_VLD_PROFILE2,
+            D3D11_DECODER_PROFILE_AV1_VLD_12BIT_PROFILE2,
+            D3D11_DECODER_PROFILE_AV1_VLD_12BIT_PROFILE2_420,
+        ],
+        (H264, _) => &[
+            D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
+            D3D11_DECODER_PROFILE_H264_VLD_FGT,
+        ],
+        (Hevc, Profile::Main) => &[D3D11_DECODER_PROFILE_HEVC_VLD_MAIN],
+        (Hevc, Profile::Main10) => &[D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10],
+        _ => return Ok(Support::Unknown),
+    };
+    let format = match (video.chroma, video.depth) {
+        (Chroma::Yuv420, 8) => DXGI_FORMAT_NV12,
+        (Chroma::Yuv420, 10) => DXGI_FORMAT_P010,
+        (Chroma::Yuv420, 12) => DXGI_FORMAT_P016,
+        (Chroma::Yuv444, 8) => DXGI_FORMAT_AYUV,
+        (Chroma::Yuv444, 10) => DXGI_FORMAT_Y410,
+        (Chroma::Yuv444, 12) => DXGI_FORMAT_Y416,
+        _ => return Ok(Support::Unknown),
+    };
+    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }?;
+    let mut result = Support::Unsupported;
+    for index in 0.. {
+        let adapter = match unsafe { factory.EnumAdapters1(index) } {
+            Ok(adapter) => adapter,
+            Err(error) if error.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_NOT_FOUND => {
+                break;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if unsafe { adapter.GetDesc1() }?.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+            continue;
+        }
+        let probe_adapter = || -> anyhow::Result<Support> {
+            let device = video_device(&adapter)?;
+            let profiles = decoder_profiles(&device)?;
+            for &guid in guids.iter().filter(|guid| profiles.contains(guid)) {
+                let config = D3D11_VIDEO_DECODER_DESC {
+                    Guid: guid,
+                    SampleWidth: video.width,
+                    SampleHeight: video.height,
+                    OutputFormat: format,
+                };
+                if unsafe { device.CheckVideoDecoderFormat(&guid, format) }?.as_bool()
+                    && unsafe { device.GetVideoDecoderConfigCount(&config) }? != 0
+                {
+                    return Ok(Support::Supported);
+                }
+            }
+            Ok(Support::Unsupported)
+        };
+        result = result.max(probe_adapter().unwrap_or(Support::Unknown));
+        if result == Support::Supported {
+            break;
         }
     }
     Ok(result)

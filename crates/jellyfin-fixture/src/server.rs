@@ -298,9 +298,15 @@ fn serve(
                     (Some("cut"), Some(1)) => "cut",
                     _ => return json_response(req, 400, json!("Unexpected edition or track")),
                 };
+                let target = &body["DeviceProfile"]["TranscodingProfiles"][0];
+                let codec = match (target["VideoCodec"].as_str(), target["Container"].as_str()) {
+                    (Some("h264"), Some("ts")) => "h264",
+                    (Some("hevc"), Some("mp4")) => "hevc",
+                    _ => return json_response(req, 400, json!("Unexpected transcode format")),
+                };
                 json!({"PlaySessionId": "chosen-sdr-session", "MediaSources": [{
                     "Id": edition, "SupportsTranscoding": true,
-                    "TranscodingUrl": format!("/Videos/fallback-film/master.m3u8?MediaSourceId={edition}&PlaySessionId=chosen-sdr-session&VideoCodec=h264")
+                    "TranscodingUrl": format!("/Videos/fallback-film/master.m3u8?MediaSourceId={edition}&PlaySessionId=chosen-sdr-session&VideoCodec={codec}")
                 }]})
             }
             Some(true) if prefix == "east" => {

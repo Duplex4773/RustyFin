@@ -184,8 +184,11 @@ impl PlayRequest {
         self.route == Route::ServerSdr
     }
 
-    pub fn use_server_sdr(&mut self) -> Result<()> {
-        self.original = self.original.request_server_sdr()?.into_renderer_input();
+    pub fn use_server_sdr(&mut self, codec: TranscodeCodec) -> Result<()> {
+        self.original = self
+            .original
+            .request_server_sdr_with_codec(codec)?
+            .into_renderer_input();
         self.route = Route::ServerSdr;
         self.hdr_route = None;
         Ok(())

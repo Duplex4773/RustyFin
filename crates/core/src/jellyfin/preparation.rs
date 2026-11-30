@@ -21,6 +21,12 @@ pub enum PlaybackPolicy {
     RequireServerSdr,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct PlaybackOptions {
+    pub policy: PlaybackPolicy,
+    pub transcode_codec: TranscodeCodec,
+}
+
 /// One negotiated playback session. Only report the session that actually plays.
 pub enum PlaybackRequest {
     Original(OriginalPlayback),
@@ -113,6 +119,28 @@ impl Server {
         selected: PlaybackSelection,
         policy: PlaybackPolicy,
     ) -> Result<PreparedPlayback> {
+        self.prepare_playback_with_preflight(
+            item,
+            position,
+            selected,
+            PlaybackOptions {
+                policy,
+                ..Default::default()
+            },
+            |_| false,
+        )
+    }
+
+    /// Apply a host compatibility decision to the resolved edition before opening the original.
+    /// Return true from `requires_transcode` only for a known incompatibility or an explicit override.
+    pub fn prepare_playback_with_preflight(
+        &self,
+        item: Item,
+        position: Option<f64>,
+        selected: PlaybackSelection,
+        options: PlaybackOptions,
+        requires_transcode: impl FnOnce(&Source) -> bool,
+    ) -> Result<PreparedPlayback> {
         if let Some(seconds) = position {
             ensure!(
                 seconds.is_finite() && seconds >= 0.,
@@ -131,8 +159,14 @@ impl Server {
                 saved
             }
         };
-        let (request, warning) =
-            self.playback_with_selection(&item, &choice, recover_saved_subtitle, position, policy)?;
+        let (request, warning) = self.playback_with_selection(
+            &item,
+            &choice,
+            recover_saved_subtitle,
+            position,
+            options,
+            requires_transcode,
+        )?;
         let (subtitle, needs_trickplay) = match &request {
             PlaybackRequest::Original(request) => (
                 request.subtitle_index,

@@ -17,7 +17,7 @@ RustyFin targets Jellyfin on Windows. This comparison uses the [Plezy feature li
 | Windows controls | Per-display Windows HDR status and controls, fullscreen, keyboard navigation, remappable playback shortcuts, XInput controller navigation, Windows media keys, desktop media session, settings import and export. | Plezy Remote compatibility, deep links, additional TV layouts and translations. |
 | Library editing | Find and download subtitles through Jellyfin’s configured providers. Administrators can edit a title and overview and replace its poster, backdrop or logo. | More metadata fields and a remote artwork picker. |
 
-Windows and Linux prefer hardware-decoded Direct Play. For online movies and episodes, RustyFin can request a Jellyfin H.264/AAC SDR transcode when Direct Play is unavailable or the source has no working hardware decoder. The optional AV1 and HEVC settings request the transcode up front. Lower-bitrate music presets remain outside the playback policy. Plex- and Emby-specific account behavior and mobile-only features fall outside the Windows Jellyfin target. [Desktop playback fallback](crates/desktop-ui/README.md#playback-fallback)
+Windows and Linux prefer hardware-decoded Direct Play. For online movies and episodes, a hardware compatibility check can request a Jellyfin SDR transcode before opening an unsupported source. Video playback settings offer H.264 or H.265 with AAC and per-codec AV1 and HEVC transcode overrides. [Desktop playback fallback](crates/desktop-ui/README.md#playback-fallback)
 
 ## Verification
 

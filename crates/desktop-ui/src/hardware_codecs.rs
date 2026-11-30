@@ -1,10 +1,13 @@
+mod nvdec;
 #[cfg_attr(target_os = "linux", path = "platform/linux/hardware_codecs.rs")]
 #[cfg_attr(windows, path = "platform/windows/hardware_codecs.rs")]
 mod platform;
 
 pub(crate) use platform::scan;
+mod preflight;
+pub(crate) use preflight::{Support, preflight};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Codec {
     H264,
     Hevc,

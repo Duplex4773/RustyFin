@@ -18,11 +18,13 @@ For a separate Linux launcher, use a Git dependency with the full handoff SHA. C
 
 ## Playback fallback
 
-Both desktop hosts try hardware-decoded Direct Play for online video and negotiate at most one H.264/AAC SDR stream for the selected edition if hardware decoding is unavailable or Jellyfin declines Direct Play. libmpv tries its enabled hardware backends. The UI waits for a decoded video frame before reporting that playback started. Repeated hardware decode failures before the first frame can trigger the same one-time server fallback. HTTP errors follow normal playback recovery. Windows checks the D3D11 device's decoder support before opening native Dolby Vision and can try mpv if Media Foundation cannot play that route. The optional **Video codecs** settings request an SDR transcode up front for AV1 or HEVC. Quality and Performance identify the active stream.
+For finite online video, RustyFin checks the selected edition’s codec, profile, chroma, bit depth and dimensions against the client’s hardware decoders. A definitive rejection requests one Jellyfin SDR stream before opening the original file. A supported or uncertain result tries hardware Direct Play. libmpv’s hardware decoder failure can still trigger the server fallback. HTTP errors follow normal playback recovery. Windows checks the D3D11 device’s decoder support before opening native Dolby Vision and can try mpv if Media Foundation cannot play that route. The UI reports playback once video is ready.
+
+**Settings → Video playback → Video codecs** offers H.264 (default) and H.265 for Jellyfin transcodes. Both request AAC and SDR. H.265 uses fragmented MP4 HLS. The server must offer the selected codec and the client must decode the result in hardware. The AV1 and HEVC overrides can also request a transcode up front.
 
 ## Hardware codec support
 
-**Settings → Video playback → Supported codecs** queries the installed drivers in the background and displays the results by adapter and API. Windows uses Direct3D 11. Linux uses VA-API on accessible DRM render nodes and NVIDIA NVDEC when the CUDA and NVDEC driver libraries are available. A GPU can appear under both Linux APIs. The list shows reported profiles or formats and leaves the existing Direct Play and transcode policy in place. Use Refresh codec support after changing drivers or adapters.
+**Settings → Video playback → Supported codecs** displays driver-reported profiles by adapter and API. The per-video playback check uses Direct3D 11 and NVDEC on Windows and VA-API, NVDEC and Vulkan Video on Linux. It checks established AVC, HEVC and AV1 formats and treats incomplete metadata, unqueried paths and slow driver responses as uncertain. Definitive results are cached briefly.
 
 ## Linux host boundary
 

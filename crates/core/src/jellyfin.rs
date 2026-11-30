@@ -23,7 +23,7 @@ pub mod file_info;
 pub mod formats;
 pub mod hdr;
 mod sdr;
-pub use sdr::SdrPlayback;
+pub use sdr::{SdrPlayback, TranscodeCodec};
 pub mod home_state;
 pub mod identity;
 pub mod lineup;
@@ -33,8 +33,8 @@ pub mod offline;
 pub mod playlists;
 mod preparation;
 pub use preparation::{
-    PlaybackPolicy, PlaybackRequest, PlaybackSelection, PlaybackWarning, PreparedMedia,
-    PreparedPlayback, next_title,
+    PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection, PlaybackWarning,
+    PreparedMedia, PreparedPlayback, next_title,
 };
 pub mod recommendations;
 pub mod search;
@@ -626,9 +626,16 @@ impl Server {
     }
 
     pub fn playback(&self, item: &Item, choice: &MediaChoice) -> Result<OriginalPlayback> {
-        self.playback_with_selection(item, choice, false, None, PlaybackPolicy::DirectPlayOnly)?
-            .0
-            .into_original()
+        self.playback_with_selection(
+            item,
+            choice,
+            false,
+            None,
+            PlaybackOptions::default(),
+            |_| false,
+        )?
+        .0
+        .into_original()
     }
 
     fn playback_with_selection(
@@ -637,8 +644,10 @@ impl Server {
         choice: &MediaChoice,
         recover_saved_subtitle: bool,
         position: Option<f64>,
-        policy: PlaybackPolicy,
+        options: PlaybackOptions,
+        requires_transcode: impl FnOnce(&Source) -> bool,
     ) -> Result<(PlaybackRequest, Option<PlaybackWarning>)> {
+        let policy = options.policy;
         let account = self.account.as_ref().context("Sign in before playback.")?;
         self.ensure_origin(item)?;
         let mut request = self.post(&["Items", &item.id, "PlaybackInfo"]);
@@ -677,21 +686,25 @@ impl Server {
         } else {
             &info.media_sources
         };
-        let source =
-            match &choice.source {
-                Some(id) => sources.iter().find(|s| &s.id == id).context(
-                    "The selected version is no longer available. Choose another version.",
-                )?,
-                None => sources
-                    .iter()
-                    .find(|s| s.supports_direct_play)
-                    .or_else(|| sources.first())
-                    .context("Jellyfin supplied no media sources.")?,
-            };
-        let use_sdr = no_compatible_stream || policy == PlaybackPolicy::RequireServerSdr
+        let source = match &choice.source {
+            Some(id) => sources
+                .iter()
+                .find(|s| &s.id == id)
+                .context("The selected version is no longer available. Choose another version.")?,
+            None => sources
+                .iter()
+                .find(|s| s.supports_direct_play)
+                .or_else(|| sources.first())
+                .context("Jellyfin supplied no media sources.")?,
+        };
+        let use_sdr = no_compatible_stream
+            || policy == PlaybackPolicy::RequireServerSdr
             || (policy == PlaybackPolicy::PreferOriginal
-                && !source.supports_direct_play
-                && !source.requires_opening);
+                && !source.requires_opening
+                && (!source.supports_direct_play
+                    || (!source.is_infinite_stream
+                        && !matches!(item.kind.as_str(), "TvChannel" | "Audio")
+                        && requires_transcode(source))));
         let (mut source, lease) = if source.requires_opening && !use_sdr {
             self.open_tuner(
                 item,
@@ -746,8 +759,14 @@ impl Server {
             );
             let audio_index = audio.and_then(|s| s.index);
             let subtitle = subtitle.cloned();
-            let request =
-                self.negotiate_server_sdr(&item.id, source, audio_index, subtitle, resume)?;
+            let request = self.negotiate_server_sdr(
+                &item.id,
+                source,
+                audio_index,
+                subtitle,
+                resume,
+                options.transcode_codec,
+            )?;
             return Ok((PlaybackRequest::ServerSdr(request), warning));
         }
         let session = info

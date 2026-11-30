@@ -5560,6 +5560,7 @@ dependencies = [
  "accesskit",
  "accesskit_windows 0.34.0",
  "anyhow",
+ "ash",
  "async-channel",
  "chrono",
  "discord-rich-presence",

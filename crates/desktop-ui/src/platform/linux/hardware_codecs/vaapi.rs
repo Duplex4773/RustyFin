@@ -1,4 +1,5 @@
 use super::Codec;
+use crate::hardware_codecs::preflight::{Chroma, Profile, Support, Video};
 use libloading::Library;
 use std::{
     ffi::{c_int, c_void},
@@ -68,6 +69,14 @@ impl Api {
     }
 
     pub(super) fn profiles(&self, device: &Path) -> anyhow::Result<Vec<(Codec, &'static str)>> {
+        self.with_display(device, |display| self.query_profiles(display, PROFILES))
+    }
+
+    fn with_display<T>(
+        &self,
+        device: &Path,
+        query: impl FnOnce(Display) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
         let fd = File::options().read(true).write(true).open(device)?;
         unsafe {
             let get = self
@@ -88,13 +97,17 @@ impl Api {
                 init(display, &mut major, &mut minor) == 0,
                 "VA-API initialization failed"
             );
-            let result = self.query_profiles(display);
+            let result = query(display);
             terminate(display);
             result
         }
     }
 
-    fn query_profiles(&self, display: Display) -> anyhow::Result<Vec<(Codec, &'static str)>> {
+    fn query_profiles(
+        &self,
+        display: Display,
+        candidates: &[(c_int, Codec, &'static str)],
+    ) -> anyhow::Result<Vec<(Codec, &'static str)>> {
         unsafe {
             let max_profiles = self
                 .va
@@ -126,7 +139,7 @@ impl Api {
                 "Could not query VA-API profiles"
             );
             let mut result = Vec::new();
-            for &(id, codec, name) in PROFILES {
+            for &(id, codec, name) in candidates {
                 if profiles[..count as usize].contains(&id) {
                     let mut count = 0;
                     anyhow::ensure!(
@@ -142,5 +155,101 @@ impl Api {
             }
             Ok(result)
         }
+    }
+
+    pub(super) fn probe(&self, device: &Path, video: Video) -> Support {
+        use Profile::*;
+        let profile = match (video.codec, video.profile) {
+            (Av1, Main) => 32,
+            (Av1, High) => 33,
+            (Av1, Professional) => 39,
+            (Hevc, Main) => 17,
+            (Hevc, Main10) => 18,
+            (H264, Baseline) => 13,
+            (H264, Main) => 6,
+            (H264, High) => 7,
+            _ => return Support::Unknown,
+        };
+        let mut candidates = vec![(profile, video.codec, "selection")];
+        if (video.codec, video.profile) == (H264, Baseline) {
+            candidates.push((5, H264, "baseline"));
+        }
+        self.with_display(device, |display| {
+            let profiles = self.query_profiles(display, &candidates)?;
+            if profiles.is_empty() {
+                return Ok(Support::Unsupported);
+            }
+            candidates
+                .iter()
+                .filter(|(_, codec, name)| profiles.contains(&(*codec, *name)))
+                .try_fold(Support::Unsupported, |result, (profile, _, _)| {
+                    Ok(result.max(self.probe_attributes(display, *profile, video)?))
+                })
+        })
+        .unwrap_or(Support::Unknown)
+    }
+
+    fn probe_attributes(
+        &self,
+        display: Display,
+        profile: c_int,
+        video: Video,
+    ) -> anyhow::Result<Support> {
+        #[repr(C)]
+        struct Attribute {
+            kind: c_int,
+            value: u32,
+        }
+        // Driver attributes for surface format and maximum coded dimensions in va.h.
+        let mut attributes = [0, 18, 19].map(|kind| Attribute {
+            kind,
+            value: 0x8000_0000,
+        });
+        unsafe {
+            let get = self.va.get::<unsafe extern "C" fn(
+                Display,
+                c_int,
+                c_int,
+                *mut Attribute,
+                c_int,
+            ) -> c_int>(b"vaGetConfigAttributes")?;
+            anyhow::ensure!(
+                get(
+                    display,
+                    profile,
+                    VLD,
+                    attributes.as_mut_ptr(),
+                    attributes.len() as c_int
+                ) == 0,
+                "VA-API format query failed"
+            );
+        }
+        let [format, width, height] = attributes.map(|attr| attr.value);
+        if [format, width, height]
+            .iter()
+            .any(|v| *v == 0 || *v == 0x8000_0000)
+        {
+            return Ok(Support::Unknown);
+        }
+        let chroma = match video.chroma {
+            Chroma::Yuv420 => 0,
+            Chroma::Yuv422 => 1,
+            Chroma::Yuv444 => 2,
+        };
+        let depth = match video.depth {
+            8 => 0,
+            10 => 8,
+            12 => 12,
+            _ => return Ok(Support::Unknown),
+        };
+        if video.width > width || video.height > height {
+            return Ok(Support::Unsupported);
+        }
+        Ok(if format & (1 << (chroma + depth)) != 0 {
+            Support::Supported
+        } else {
+            // Drivers may expose a higher-depth output surface for a lower-depth stream.
+            Support::Unknown
+        })
     }
 }
