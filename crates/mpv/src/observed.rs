@@ -111,14 +111,7 @@ impl ObservedPlayback {
                     self.numbers.remove(name);
                 }
             }
-            FORMAT_STRING => {
-                if let Some(value) = event.property_string() {
-                    self.strings
-                        .insert(name, value.to_string_lossy().into_owned());
-                } else {
-                    self.strings.remove(name);
-                }
-            }
+            FORMAT_STRING => self.read_string(name, event),
             FORMAT_NODE => {
                 let node = property.map(|p| unsafe { &*p.data.cast::<Node>() });
                 match name.to_bytes() {
@@ -141,5 +134,14 @@ impl ObservedPlayback {
 
     pub(super) fn string(&self, name: &CStr) -> Option<&str> {
         self.strings.get(name).map(String::as_str)
+    }
+
+    pub(super) fn read_string(&mut self, name: &'static CStr, event: &Event) {
+        if let Some(value) = event.property_string() {
+            self.strings
+                .insert(name, value.to_string_lossy().into_owned());
+        } else {
+            self.strings.remove(name);
+        }
     }
 }

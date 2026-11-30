@@ -196,6 +196,13 @@ const LOAD_REPLY: u64 = 3;
 const CONTROL_REPLY: u64 = 4;
 const EXTERNAL_SUBTITLE_REPLY: u64 = 5;
 const HARDWARE_FRAME_REPLY: u64 = 6;
+const AUDIO_OUTPUT_REPLY: u64 = 7;
+const AUDIO_OUTPUT_PROPERTIES: [&CStr; 4] = [
+    c"audio-params/format",
+    c"current-tracks/audio/decoder",
+    c"current-ao",
+    c"audio-out-params/format",
+];
 const EVENT_PLAYBACK_RESTART: c_int = 21;
 const EVENT_PROPERTY_CHANGE: c_int = 22;
 const MAX_EVENTS_PER_POLL: usize = 256;
@@ -260,6 +267,8 @@ pub struct Mpv {
     hardware_video_seen: bool,
     hardware_startup: HardwareStartup,
     passthrough_enabled: bool,
+    audio_probe_at: Option<Instant>,
+    audio_probe_pending: usize,
     pcm_output: bool,
     pcm_filters: Option<(bool, bool)>,
     pub shader: Shader,
@@ -403,6 +412,8 @@ impl Mpv {
                 hardware_video_seen: false,
                 hardware_startup: HardwareStartup::default(),
                 passthrough_enabled: output.allow_passthrough,
+                audio_probe_at: None,
+                audio_probe_pending: 0,
                 pcm_output: false,
                 pcm_filters: Some((
                     settings.normalize,
@@ -980,7 +991,20 @@ impl Mpv {
                         // The boolean value describes interlacing. Its availability proves a frame exists.
                         self.hardware_startup.frame_confirmed = e.property(FORMAT_FLAG).is_some();
                     }
-                    3 => self.performance_reply(e),
+                    3 => {
+                        if let Some(&name) = e
+                            .reply
+                            .checked_sub(AUDIO_OUTPUT_REPLY)
+                            .and_then(|index| AUDIO_OUTPUT_PROPERTIES.get(index as usize))
+                        {
+                            self.audio_probe_pending = self.audio_probe_pending.saturating_sub(1);
+                            if let Some(observed) = &mut self.observed {
+                                observed.read_string(name, e);
+                            }
+                        } else {
+                            self.performance_reply(e);
+                        }
+                    }
                     4 if self.observed.is_some()
                         && e.reply == self.shader_write_id
                         && e.error < 0 =>
@@ -1171,21 +1195,29 @@ impl Mpv {
 
     fn update_audio_output(&mut self) -> Result<()> {
         let output = self.string_property(c"audio-out-params/format");
-        self.pcm_output = !self.silent_audio_output()
-            && output.as_deref().is_some_and(|f| !f.starts_with("spdif"));
-        // After WASAPI rejects a bitstream, mpv can switch to a PCM decoder
-        // but keep the encoded input and wait indefinitely for an audio clock.
-        // Clearing audio-spdif reopens the output at the current playhead.
-        if self.passthrough_enabled
-            && output.is_none()
-            && stale_bitstream_input(
-                self.string_property(c"audio-params/format").as_deref(),
-                self.string_property(c"current-tracks/audio/decoder")
-                    .as_deref(),
-            )
-        {
-            self.run(&["set", "audio-spdif", ""])?;
-            self.passthrough_enabled = false;
+        let silent = self.silent_audio_output();
+        self.pcm_output = !silent && output.as_deref().is_some_and(|f| !f.starts_with("spdif"));
+        if self.passthrough_enabled && (output.is_none() || silent) {
+            let input = self.string_property(c"audio-params/format");
+            let decoder = self.string_property(c"current-tracks/audio/decoder");
+            // A rejected bitstream may leave mpv waiting on an audio clock
+            // with the old encoded input. Reopen that output as PCM in place.
+            if self.audio_probe_pending == 0
+                && bitstream_refused(
+                    output.as_deref(),
+                    input.as_deref(),
+                    decoder.as_deref(),
+                    silent,
+                )
+            {
+                self.run(&["set", "audio-spdif", ""])?;
+                self.passthrough_enabled = false;
+            } else if output.is_none()
+                || input.is_none()
+                || input.as_deref().is_some_and(is_bitstream)
+            {
+                self.probe_missing_audio_output();
+            }
         }
         if self.pcm_output
             && let Some((normalize, center)) = self.pcm_filters
@@ -1207,6 +1239,35 @@ impl Mpv {
             }
         }
         Ok(())
+    }
+
+    fn probe_missing_audio_output(&mut self) {
+        if !self
+            .observed
+            .as_ref()
+            .and_then(|state| state.tracks.as_ref())
+            .is_some_and(|tracks| !tracks.audio.is_empty())
+            || self.audio_probe_pending > 0
+            || self
+                .audio_probe_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+        {
+            return;
+        }
+        // The audio properties may not notify observers when output setup
+        // fails. Refresh them without blocking the embedded render thread.
+        self.audio_probe_at = Some(Instant::now());
+        for (index, name) in AUDIO_OUTPUT_PROPERTIES.into_iter().enumerate() {
+            let result = unsafe {
+                (self.property_async)(
+                    self.handle.as_ptr(),
+                    AUDIO_OUTPUT_REPLY + index as u64,
+                    name.as_ptr(),
+                    FORMAT_STRING,
+                )
+            };
+            self.audio_probe_pending += usize::from(result >= 0);
+        }
     }
 
     fn paused(&self) -> bool {
@@ -1409,8 +1470,22 @@ fn node_buffered_ranges(node: &Node) -> Vec<BufferedRange> {
 }
 
 fn stale_bitstream_input(format: Option<&str>, decoder: Option<&str>) -> bool {
-    format.is_some_and(|f| f.starts_with("spdif-"))
+    format.is_some_and(is_bitstream)
         && decoder.is_some_and(|d| !d.is_empty() && !d.starts_with("spdif_"))
+}
+
+fn is_bitstream(format: &str) -> bool {
+    format.starts_with("spdif-")
+}
+
+fn bitstream_refused(
+    output: Option<&str>,
+    input: Option<&str>,
+    decoder: Option<&str>,
+    silent: bool,
+) -> bool {
+    (output.is_none() && stale_bitstream_input(input, decoder))
+        || (silent && (output.is_some_and(is_bitstream) || input.is_some_and(is_bitstream)))
 }
 
 fn check(code: c_int) -> Result<()> {
@@ -1426,7 +1501,7 @@ impl Drop for Mpv {
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderPasses, Shader, ShaderStatus, stale_bitstream_input};
+    use super::{RenderPasses, Shader, ShaderStatus, bitstream_refused, stale_bitstream_input};
 
     #[test]
     fn dolby_reshaping_alone_does_not_confirm_fel() {
@@ -1510,5 +1585,27 @@ mod tests {
         assert!(!stale_bitstream_input(Some("spdif-eac3"), None));
         assert!(!stale_bitstream_input(None, Some("eac3")));
         assert!(!stale_bitstream_input(Some("floatp"), Some("eac3")));
+    }
+
+    #[test]
+    fn preserves_negotiated_bitstream_and_retries_null_audio_as_pcm() {
+        assert!(!bitstream_refused(
+            Some("spdif-eac3"),
+            Some("spdif-eac3"),
+            Some("eac3"),
+            false,
+        ));
+        assert!(bitstream_refused(
+            Some("spdif-eac3"),
+            Some("spdif-eac3"),
+            Some("spdif_eac3"),
+            true,
+        ));
+        assert!(!bitstream_refused(
+            Some("float"),
+            Some("floatp"),
+            Some("eac3"),
+            true,
+        ));
     }
 }

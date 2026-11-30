@@ -454,3 +454,130 @@ fn embedded_renderer_stays_responsive_and_finishes_without_an_audio_device() -> 
     drop(render);
     Ok(())
 }
+
+/// Supply a synthetic seekable Matroska clip with video and E-AC-3, DTS and
+/// AAC audio tracks in that order. The default test uses a PCM-only Pulse
+/// sink. Set RUSTYFIN_TEST_BITSTREAM_SINK to the mpv device name for an
+/// output that accepts E-AC-3 and DTS passthrough.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a PulseAudio sink and RUSTYFIN_TEST_PASSTHROUGH_MKV"]
+fn embedded_audio_respects_sink_support() -> Result<()> {
+    use rustyfin_mpv::render::RenderContext;
+
+    let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
+    let clip = std::env::var_os("RUSTYFIN_TEST_PASSTHROUGH_MKV")
+        .context("Set RUSTYFIN_TEST_PASSTHROUGH_MKV to a synthetic video path")?;
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::start()?;
+    let config = ClientConfig {
+        device_name: "Audio recovery test".into(),
+        installation_id: "fixture-audio".into(),
+        app_version: "1".into(),
+        storage: StorageRoots {
+            data: root.path().join("data"),
+            cache: root.path().join("cache"),
+        },
+    };
+    let server = Server::new(&fixture.url("west"), config.clone())?;
+    let server = Server::restore(
+        server.authenticate_by_name("west", "fixture-password")?,
+        config,
+    )?;
+    let mut request = server
+        .prepare_original(server.item("episode-1")?, Some(3.), None)?
+        .request;
+    request.url = url::Url::from_file_path(clip)
+        .ok()
+        .context("Use an absolute fixture path")?;
+    request.audio_index = None;
+    request.subtitle_index = None;
+
+    let bitstream_sink = std::env::var("RUSTYFIN_TEST_BITSTREAM_SINK").ok();
+    for (aid, name) in [("1", "E-AC-3"), ("2", "DTS"), ("3", "AAC")] {
+        let bitstream_codec = aid != "3";
+        let use_bitstream = bitstream_sink.is_some() && bitstream_codec;
+        let mut player = unsafe {
+            Mpv::initialize(
+                libloading::Library::new(&library)?,
+                &request,
+                &MpvSettings::default(),
+                OutputOptions {
+                    renderer_options: vec![
+                        ("vo".into(), "libmpv".into()),
+                        (
+                            "ao".into(),
+                            bitstream_sink
+                                .as_deref()
+                                .and_then(|sink| sink.split_once('/'))
+                                .map_or("pulse", |(ao, _)| ao)
+                                .into(),
+                        ),
+                        ("aid".into(), aid.into()),
+                        ("audio-fallback-to-null".into(), "yes".into()),
+                    ],
+                    shader_directory: root.path().into(),
+                    audio_device: bitstream_sink.clone().unwrap_or_else(|| "auto".into()),
+                    buffer_seconds: Some(10),
+                    allow_passthrough: true,
+                    start_paused: false,
+                    subtitle_size: 40,
+                    profile7_fel: None,
+                },
+            )?
+        };
+        let mut render = {
+            let (handle, lib) = player.render_context_inputs();
+            unsafe { RenderContext::software(handle, lib)? }
+        };
+        player.load_with_shader_support(false)?;
+        #[repr(align(64))]
+        #[derive(Clone, Copy)]
+        struct PixelBlock([u8; 64]);
+        const STRIDE: usize = 320 * 4;
+        let mut image = vec![PixelBlock([0; 64]); STRIDE * 180 / 64];
+        let started = Instant::now();
+        loop {
+            let status = player.poll(false)?;
+            if render.frame_changed() {
+                unsafe {
+                    render.render_software(
+                        [320, 180],
+                        STRIDE,
+                        c"bgr0",
+                        image[0].0.as_mut_ptr().cast(),
+                        false,
+                    )?;
+                }
+            }
+            let actual = player.audio_output();
+            let output_ready = if use_bitstream {
+                actual.as_deref() == Some("Digital bitstream")
+            } else {
+                player.has_pcm_output()
+            };
+            if output_ready && status.position >= 3.5 {
+                let expected = if bitstream_codec && bitstream_sink.is_none() {
+                    b"".as_slice()
+                } else {
+                    b"ac3,eac3,dts,dts-hd,truehd"
+                };
+                expect_property(&player, c"options/audio-spdif", expected)?;
+                println!(
+                    "{name}: {} at {:.3}s",
+                    actual.unwrap_or_default(),
+                    status.position
+                );
+                break;
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(4),
+                "{name}: expected {} output (got {actual:?}, position {:.3}s)",
+                if use_bitstream { "encoded" } else { "PCM" },
+                status.position
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    Ok(())
+}

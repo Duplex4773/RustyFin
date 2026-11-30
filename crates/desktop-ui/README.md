@@ -36,6 +36,8 @@ For Dolby Vision, Linux requests the embedded `gpu-next` backend when libmpv exp
 
 Linux uses XDG data and cache directories, Secret Service through `secret-tool`, and the target-specific GPUI backends for X11 and Wayland. The Linux owner also owns AT-SPI, controller input, media keys, audio endpoint enumeration and selecting the fullscreen output. The initial adapter does not implement those integrations. Keep credential values in the platform vault and use dummy accounts for shared screenshots.
 
+When Audio passthrough is enabled, embedded mpv keeps encoded audio on outputs that accept it. If output setup rejects that bitstream, mpv retries the same selected track as PCM in the current playback session. The volume control returns when a PCM output opens. The Stereo preset still starts in PCM.
+
 ## Verify a handoff
 
 ```sh
