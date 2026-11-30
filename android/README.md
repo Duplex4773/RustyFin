@@ -18,6 +18,8 @@ The transport groups play, pause and skips on the left, with audio, captions, ep
 
 Open **Settings** during playback for speed, framing, audio and subtitle sync, volume, the sleep timer, original-file details and playback metrics. The GPU renderer supports the bundled Sharpen and Soften shaders. The native MediaCodec route keeps its surface-based framing. Opening or dismissing the sheet preserves the current pause state. Tap the picture to hide or reveal the controls. When touch lock is on, tap the picture to reveal **Unlock controls**.
 
+The standard GPU player asks libmpv for Android MediaCodec decoding. libmpv tries direct output first, then MediaCodec copy-back or software when needed. **Quality** shows the active decoder once video is ready. [libmpv hardware decoding options](https://mpv.io/manual/stable/#options-hwdec)
+
 Dolby Vision Profile 5 uses software decoding with libmpv's libplacebo renderer. The player uses the Dolby Vision metadata to reshape the image and sends tone-mapped SDR to the Surface. **Quality** reports **Dolby Vision → SDR** when that output is active, including when the native MediaCodec prototype was requested.
 
 **Episodes** opens the current season and playback queue. Play an episode immediately, or add it to **Up next**. An explicitly queued episode can advance with autoplay off. **End of title** takes precedence over both. When playing a download, the list uses ready downloads from the owning profile. Android media buttons control the same playback session.
@@ -74,6 +76,13 @@ The destinations probe uses the two-account fixture plus local search, collectio
 
 ```powershell
 python -B android/verification/destinations.py --adb adb --serial emulator-5554 --images android/app/build/verification/destinations
+```
+
+The hardware decoding probe serves a color-bar MKV in a local Jellyfin fixture. It checks the decoder shown in **Quality**, the rendered paused frame after Surface recreation, and one Direct Play start and stop. Use a physical Android device to confirm hardware decoding. Pass `--software` with a software-only codec such as FFV1 to verify fallback.
+
+```powershell
+ffmpeg -f lavfi -i smptebars=size=640x360:rate=24 -t 65 -c:v libx264 -pix_fmt yuv420p h264.mkv
+python -B android/verification/hardware_decode.py --serial <phone-serial> --media h264.mkv --codec h264 --seconds 65 --output android/app/build/verification/hardware-decode
 ```
 
 ## Compare the Stitch screens

@@ -35,7 +35,7 @@ class Fixture(flow.Jellyfin):
         }
 
 
-def open_title(phone, port):
+def open_title(phone, port, name=TITLE):
     phone.shell("am", "force-stop", flow.PACKAGE)
     phone.open()
 
@@ -64,7 +64,7 @@ def open_title(phone, port):
     phone.wait("28 titles")
     w, h = phone.screen().size
     for _ in range(5):
-        title = next((node for node in phone.ui() if node.get("text") == TITLE), None)
+        title = next((node for node in phone.ui() if node.get("text") == name), None)
         if title is not None:
             phone.tap(title)
             return
