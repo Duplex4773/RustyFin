@@ -447,7 +447,7 @@ impl Native {
                     return Err(OutputLost::BitstreamFailed.into());
                 }
             }
-            let ranges = self.buffered_ranges(position, seeking);
+            let ranges = self.buffered_ranges(position);
             let buffered_end = ranges
                 .iter()
                 .find(|&&(start, end)| start <= position && position <= end)
@@ -489,10 +489,7 @@ impl Native {
         }
     }
 
-    fn buffered_ranges(&self, position: f64, seeking: bool) -> std::sync::Arc<[BufferedRange]> {
-        if seeking {
-            return Default::default();
-        }
+    fn buffered_ranges(&self, position: f64) -> std::sync::Arc<[BufferedRange]> {
         unsafe {
             if let Some(source) = &self.source {
                 if let Some(end) = source.buffered_end(position) {
@@ -529,10 +526,7 @@ impl Native {
             return (None, None, None);
         }
         let position = unsafe { self.engine.GetCurrentTime() };
-        let buffered = ahead_of(
-            position,
-            &self.buffered_ranges(position, unsafe { self.engine.IsSeeking().as_bool() }),
-        );
+        let buffered = ahead_of(position, &self.buffered_ranges(position));
         (
             self.frame_count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED),
             self.frame_count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED),

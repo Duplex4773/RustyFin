@@ -5,7 +5,7 @@ namespace rf
 {
 // Packet metadata and side data stay with libavformat. Large read-ahead queues
 // move only the compressed payload to disk. A chunk disappears as soon as its
-// last queued packet is consumed or discarded by a seek.
+// last retained packet is discarded.
 class PacketChunk
 {
     HANDLE file = INVALID_HANDLE_VALUE;
@@ -69,6 +69,7 @@ struct QueuedPacket
     Packet packet;
     std::shared_ptr<PacketChunk> chunk{};
     DWORD offset{};
+    int64_t time{AV_NOPTS_VALUE};
     size_t resident() const { return chunk ? 0 : packet->size; }
     bool spill(std::shared_ptr<PacketChunk> &writer)
     {
@@ -91,6 +92,82 @@ struct QueuedPacket
         if (chunk)
             chunk->restore(*packet, offset);
         return std::move(packet);
+    }
+    QueuedPacket copy() const
+    {
+        auto out = rf::packet();
+        if (chunk)
+        {
+            // Disk-backed packets retain their properties without a RAM payload.
+            avcheck(av_packet_copy_props(out.get(), packet.get()));
+            out->size = packet->size;
+        }
+        else
+        {
+            avcheck(av_packet_ref(out.get(), packet.get()));
+        }
+        return {std::move(out), chunk, offset, time};
+    }
+};
+
+struct PacketQueue
+{
+    std::deque<QueuedPacket> packets;
+    size_t cursor{};
+
+    bool empty() const { return cursor == packets.size(); }
+    QueuedPacket read(bool retain, size_t &resident)
+    {
+        if (retain)
+        {
+            auto result = packets[cursor].copy();
+            ++cursor;
+            return result;
+        }
+        trim(cursor, resident);
+        auto result = std::move(packets.front());
+        resident -= result.resident();
+        packets.pop_front();
+        return result;
+    }
+
+    // Keep the preceding keyframe and its decode dependencies. Video PTS
+    // need not be in presentation order, so inspect keyframes only.
+    std::optional<size_t> keyframe_at(int64_t time, size_t limit) const
+    {
+        std::optional<size_t> result;
+        for (size_t i = 0; i < limit; ++i)
+        {
+            const auto &entry = packets[i];
+            if ((entry.packet->flags & AV_PKT_FLAG_KEY) && entry.time != AV_NOPTS_VALUE &&
+                entry.time <= time && (!result || entry.time >= packets[*result].time))
+                result = i;
+        }
+        return result;
+    }
+
+    // Audio packets are in timestamp order. Keep the packet that overlaps
+    // the video keyframe, plus one packet of preroll where available.
+    size_t audio_at(int64_t time, size_t limit) const
+    {
+        size_t i{};
+        for (; i < limit; ++i)
+        {
+            const auto at = packets[i].time;
+            if (at != AV_NOPTS_VALUE && at > time)
+                break;
+        }
+        return i > 1 ? i - 2 : 0;
+    }
+
+    void trim(size_t count, size_t &resident)
+    {
+        for (size_t i = 0; i < count; ++i)
+        {
+            resident -= packets.front().resident();
+            packets.pop_front();
+        }
+        cursor -= count;
     }
 };
 }

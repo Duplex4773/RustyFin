@@ -55,6 +55,11 @@ struct BufferedRange
         std::lock_guard lock(mutex);
         eof = true;
     }
+    void retire_before(int64_t position)
+    {
+        std::lock_guard lock(mutex);
+        start = (std::max)(start, position);
+    }
     double end_at(double position)
     {
         std::lock_guard lock(mutex);
@@ -142,15 +147,17 @@ class Source : public std::enable_shared_from_this<Source>
     uint16_t mel_mappings{};
     int video{-1}, audio{-1}, rate{};
     int64_t origin{}, next_audio{};
-    std::deque<QueuedPacket> video_q, audio_q;
+    PacketQueue video_q, audio_q;
     size_t queued{};
     static constexpr size_t ram_budget = 32u * 1024 * 1024;
+    static constexpr int64_t rewind_ticks = 45 * 10'000'000LL;
     std::mutex demux_mutex;
     std::mutex &queue_mutex;
     std::shared_ptr<PacketChunk> writer;
     bool spill_failed{}, threaded{};
     std::exception_ptr read_error;
     double delivered_video{};
+    int64_t trimmed_at{};
     int demand{-1};
     std::thread reader;
     bool eof{}, audio_drained{}, first_picture{true}, first_audio{true};
@@ -201,10 +208,12 @@ class Source : public std::enable_shared_from_this<Source>
             winrt::throw_hresult(MF_E_BUFFERTOOSMALL);
         const auto &pkt = *entry.packet;
         const auto pts = pkt.pts != AV_NOPTS_VALUE ? pkt.pts : pkt.dts;
-        if (!subtitle && pts != AV_NOPTS_VALUE)
-            state->buffered.record(stream == video, audio >= 0, stamp(pts, stream) +
+        if (pts != AV_NOPTS_VALUE)
+            entry.time = stamp(pts, stream);
+        if (!subtitle && entry.time != AV_NOPTS_VALUE)
+            state->buffered.record(stream == video, audio >= 0, entry.time +
                 av_rescale_q((std::max)(pkt.duration, int64_t{0}), input.p->streams[stream]->time_base, ticks));
-        (stream == audio ? audio_q : video_q).push_back(std::move(entry));
+        (stream == audio ? audio_q : video_q).packets.push_back(std::move(entry));
     }
     void read_ahead()
     {
@@ -267,11 +276,14 @@ class Source : public std::enable_shared_from_this<Source>
                     std::rethrow_exception(read_error);
                 return {};
             }
-            auto entry = std::move(q.front());
-            q.pop_front();
-            queued -= entry.resident();
-            if (entry.packet->stream_index == video && entry.packet->pts != AV_NOPTS_VALUE)
-                delivered_video = (std::max)(delivered_video, stamp(entry.packet->pts, video) / 1e7);
+            const bool retain = threaded && !spill_failed;
+            auto entry = q.read(retain, queued);
+            if (entry.packet->stream_index == video && entry.time != AV_NOPTS_VALUE)
+            {
+                delivered_video = (std::max)(delivered_video, entry.time / 1e7);
+                if (retain)
+                    trim_history();
+            }
             lock.unlock();
             state->packets_changed.notify_all();
             auto p = entry.take();
@@ -282,6 +294,41 @@ class Source : public std::enable_shared_from_this<Source>
             const auto tb = input.p->streams[p->stream_index]->time_base;
             state->captions.add(*p, stamp(p->pts, p->stream_index) / 1e7, p->duration * av_q2d(tb));
         }
+    }
+    // Called with the packet lock. Preserve one complete GOP before the
+    // rewind window and retire the matching audio history with it.
+    void trim_history()
+    {
+        const auto at = static_cast<int64_t>(delivered_video * 1e7);
+        if (at - trimmed_at < ticks.den)
+            return;
+        trimmed_at = at;
+        if (const auto key = video_q.keyframe_at(at - rewind_ticks, video_q.cursor); key && *key > 0)
+        {
+            const auto begin = video_q.packets[*key].time;
+            audio_q.trim(audio_q.audio_at(begin, audio_q.cursor), queued);
+            video_q.trim(*key, queued);
+            state->buffered.retire_before(begin);
+        }
+    }
+
+    bool seek_cached(int64_t position)
+    {
+        std::lock_guard lock(queue_mutex);
+        if (state->buffered.end_at(position / 1e7) < 0.)
+            return false;
+        const auto key = video_q.keyframe_at(position, video_q.packets.size());
+        if (!key)
+            return false;
+        const auto begin = video_q.packets[*key].time;
+        if (audio >= 0 && audio_q.packets.empty())
+            return false;
+        audio_q.cursor = audio_q.audio_at(begin, audio_q.packets.size());
+        video_q.cursor = *key;
+        delivered_video = position / 1e7;
+        trim_history();
+        state->packets_changed.notify_all();
+        return true;
     }
     [[noreturn]] void reject_mel(int reason)
     {
@@ -388,19 +435,23 @@ class Source : public std::enable_shared_from_this<Source>
     }
     void seek(int64_t position)
     {
-        std::lock_guard io(demux_mutex);
-        state->buffered.reset(position);
-        int64_t timestamp = av_rescale_q(position + origin, ticks, input.p->streams[video]->time_base);
-        avcheck(av_seek_frame(input.p, video, timestamp, AVSEEK_FLAG_BACKWARD));
-        std::lock_guard lock(queue_mutex);
-        video_q.clear();
-        audio_q.clear();
-        writer.reset();
-        delivered_video = position / 1e7;
+        if (!seek_cached(position))
+        {
+            std::lock_guard io(demux_mutex);
+            const auto timestamp = av_rescale_q(position + origin, ticks, input.p->streams[video]->time_base);
+            avcheck(av_seek_frame(input.p, video, timestamp, AVSEEK_FLAG_BACKWARD));
+            std::lock_guard lock(queue_mutex);
+            state->buffered.reset(position);
+            video_q = {};
+            audio_q = {};
+            writer.reset();
+            delivered_video = position / 1e7;
+            trimmed_at = position;
+            queued = 0;
+            eof = false;
+            state->packets_changed.notify_all();
+        }
         state->captions.seek(position);
-        queued = 0;
-        eof = false;
-        state->packets_changed.notify_all();
         audio_drained = false;
         pending_picture.reset();
         mel_mappings = 0;
@@ -563,7 +614,11 @@ class Source : public std::enable_shared_from_this<Source>
                 winrt::throw_hresult(MF_E_INVALID_STREAM_DATA);
             picture = VideoStreamDescriptor(video_properties(vs, p, first.get(), profile, dv->dv_profile));
             queued += first->size;
-            video_q.push_front(QueuedPacket{std::move(first)});
+            const auto pts = first->pts != AV_NOPTS_VALUE ? first->pts : first->dts;
+            QueuedPacket entry{std::move(first)};
+            if (pts != AV_NOPTS_VALUE)
+                entry.time = stamp(pts, video);
+            video_q.packets.push_front(std::move(entry));
         }
     }
     com_ptr<IMFMediaSource> open(const std::wstring &url, const std::wstring &expected, int track, bool allow_raw)

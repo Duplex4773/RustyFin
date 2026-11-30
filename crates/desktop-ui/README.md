@@ -24,6 +24,8 @@ For finite online video, RustyFin checks the selected edition’s codec, profile
 
 For online movies and episodes, **Player settings → Quality** offers **Original** and bitrate limits from 0.5 to 20 Mbps below the source bitrate when known. A limit requests an SDR transcode using the configured codec and keeps the current edition, tracks and playhead. The limit stays with the current title through track or edition changes and retries. Selecting **Original** clears it and applies the usual compatibility rules. If Jellyfin declines the requested limit, the current stream keeps playing.
 
+The seekbar follows the renderer’s buffered ranges. mpv reserves a rewind allowance for seekable streams and uses temporary disk cache when the estimated forward and rewind data exceed the memory allowance. The native Windows media source retains roughly 45 seconds of recently queued packets and seeks to a cached keyframe when the requested position is covered. A seek outside the retained range fills from the new position.
+
 ## Hardware codec support
 
 **Settings → Video playback → Supported codecs** displays driver-reported profiles by adapter and API. The per-video playback check uses Direct3D 11 and NVDEC on Windows and VA-API, NVDEC and Vulkan Video on Linux. It checks established AVC, HEVC and AV1 formats and treats incomplete metadata, unqueried paths and slow driver responses as uncertain. Definitive results are cached briefly.

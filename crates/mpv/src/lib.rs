@@ -469,7 +469,12 @@ impl Mpv {
             for (key, value) in [
                 (
                     "cache",
-                    if budget.disk_cache { "yes" } else { "auto" }.into(),
+                    if budget.back_bytes.is_some() {
+                        "yes"
+                    } else {
+                        "auto"
+                    }
+                    .into(),
                 ),
                 ("cache-secs", ahead.clone()),
                 ("demuxer-readahead-secs", ahead),
@@ -524,6 +529,15 @@ impl Mpv {
                     CString::new(value)?.as_ptr(),
                 ))
                 .with_context(|| format!("Setting mpv option {key}"))?;
+            }
+            if let Some(back_bytes) = budget.back_bytes {
+                let value = CString::new(back_bytes.to_string())?;
+                check(set(
+                    handle.as_ptr(),
+                    c"demuxer-max-back-bytes".as_ptr(),
+                    value.as_ptr(),
+                ))
+                .context("Setting mpv rewind buffer")?;
             }
             // Embedded native windows can publish their caption through accessibility APIs.
             // Never let the fallback filename (an authenticated URL) become that caption.
@@ -1453,7 +1467,7 @@ impl Mpv {
         self.run(&["cycle", "pause"])
     }
     pub fn seek(&self, seconds: f64) -> Result<()> {
-        self.run(&["seek", &seconds.to_string(), "relative"])
+        self.run(&["seek", &seconds.to_string(), "relative+exact"])
     }
 
     pub fn seek_to(&self, seconds: f64) -> Result<()> {

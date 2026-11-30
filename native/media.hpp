@@ -17,6 +17,7 @@
 #include <mmdeviceapi.h>
 #include <mmreg.h>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 #include <winrt/Windows.Foundation.Collections.h>

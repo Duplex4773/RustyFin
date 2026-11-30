@@ -218,12 +218,14 @@ impl Library {
     pub(in crate::ui) fn start_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = &self.player
             && !p.panel_open
-            && p.seekable
             && !p.audio_only
-            && p.status.duration > 0.
+            && let Some(duration) = p.seek_duration()
         {
             self.controls.remote_scrub = true;
-            self.scrub = Some((p.status.position / p.status.duration).clamp(0., 1.) as f32);
+            self.scrub = Some(rustyfin_core::buffering::fraction(
+                p.status.position,
+                duration,
+            ));
             self.focus.focus(w, cx);
             cx.notify();
         }
@@ -237,25 +239,25 @@ impl Library {
     }
 
     fn finish_scrub(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.controls.remote_scrub
-            && self.scrub.take().is_some()
-            && let Some(p) = &self.player
-        {
-            let Some(fraction) = self.controls.seek_rail.fraction_at(event.position.x) else {
-                return;
-            };
-            let at = f64::from(fraction) * p.status.duration;
-            self.seek_to(at, cx);
+        if !self.controls.remote_scrub && self.scrub.take().is_some() {
+            if let Some(duration) = self.player.as_ref().and_then(Player::seek_duration)
+                && let Some(fraction) = self.controls.seek_rail.fraction_at(event.position.x)
+            {
+                self.seek_to(f64::from(fraction) * duration, cx);
+            } else {
+                cx.notify();
+            }
         }
     }
 
     pub(in crate::ui) fn seek_preview_fraction(&self, p: &Player, w: &Window) -> Option<f32> {
-        if !p.seekable || p.status.duration <= 0. || p.panel_open {
+        let duration = p.seek_duration()?;
+        if p.panel_open {
             return None;
         }
         self.scrub.or(self.controls.hover).or_else(|| {
             (p.keyboard_controls() && self.menu_focus.timeline.is_focused(w))
-                .then(|| (p.status.position / p.status.duration).clamp(0., 1.) as f32)
+                .then(|| rustyfin_core::buffering::fraction(p.status.position, duration))
         })
     }
 
@@ -399,10 +401,7 @@ impl Library {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, _, cx| {
-                    if s.player
-                        .as_ref()
-                        .is_some_and(|p| p.seekable && p.status.duration > 0.)
-                    {
+                    if s.player.as_ref().and_then(Player::seek_duration).is_some() {
                         s.controls.remote_scrub = false;
                         s.scrub = s.controls.seek_rail.fraction_at(e.position.x);
                         cx.notify();
@@ -450,7 +449,7 @@ impl Library {
             )
             .child(accessibility::timeline(
                 track,
-                duration,
+                p.seek_duration().unwrap_or_default(),
                 time,
                 &self.menu_focus.timeline,
             ))

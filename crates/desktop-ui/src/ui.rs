@@ -2173,21 +2173,26 @@ impl Library {
                 Some(n) => p.seek(n),
                 None => p.toggle(),
             };
-            self.control_result(result, cx);
+            self.control_result(result, seek.is_some(), cx);
         }
     }
 
     fn seek_to(&mut self, seconds: f64, cx: &mut Context<Self>) {
         if let Some(p) = &mut self.player {
             let result = p.seek_to(seconds);
-            self.control_result(result, cx);
+            self.control_result(result, true, cx);
         }
     }
 
-    fn control_result(&mut self, result: Result<()>, cx: &mut Context<Self>) {
+    fn control_result(&mut self, result: Result<()>, seeking: bool, cx: &mut Context<Self>) {
         if let Err(e) = result {
-            self.stop();
-            self.message = format!("{e:#}");
+            if seeking {
+                self.controls.warning = format!("{e:#}");
+                self.controls.profile_notice = Some(("Seek failed", Instant::now()));
+            } else {
+                self.stop();
+                self.message = format!("{e:#}");
+            }
         }
         cx.notify();
     }
@@ -2263,18 +2268,18 @@ impl Library {
         if self.controls.remote_scrub {
             match key {
                 "left" | "right" => {
-                    if let Some(p) = &self.player
+                    if let Some(duration) = self.player.as_ref().and_then(Player::seek_duration)
                         && let Some(f) = &mut self.scrub
                     {
                         let direction = if key == "left" { -1. } else { 1. };
-                        *f = (*f + direction * (10. / p.status.duration) as f32).clamp(0., 1.);
+                        *f = (*f + direction * (10. / duration) as f32).clamp(0., 1.);
                     }
                 }
                 "enter" | "space" => {
                     if let Some(f) = self.scrub
-                        && let Some(p) = &self.player
+                        && let Some(duration) = self.player.as_ref().and_then(Player::seek_duration)
                     {
-                        self.seek_to(f64::from(f) * p.status.duration, cx);
+                        self.seek_to(f64::from(f) * duration, cx);
                     }
                     self.end_preview();
                 }

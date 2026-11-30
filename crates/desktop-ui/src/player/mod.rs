@@ -59,9 +59,9 @@ mod refresh;
 #[path = "../platform/windows/transport.rs"]
 pub mod transport;
 #[cfg(target_os = "windows")]
-pub use native::OutputLost;
-#[cfg(target_os = "windows")]
 pub(crate) use native::NativeDolbyUnavailable;
+#[cfg(target_os = "windows")]
+pub use native::OutputLost;
 
 use crate::jellyfin::{PlayRequest, Route};
 use crate::preferences::Shader;
@@ -816,13 +816,11 @@ impl Player {
             Engine::Native(p) => p.toggle(),
         }
     }
-    pub fn seek(&mut self, seconds: f64) -> Result<()> {
+    pub fn seek(&self, seconds: f64) -> Result<()> {
         if !self.seekable {
             return Ok(());
         }
         let seconds = rustyfin_core::session::seek_offset(seconds)?;
-        self.status.buffered_ranges = Default::default();
-        self.status.buffered_end = 0.;
         match &self.engine {
             Engine::Mpv(p) => p.seek(seconds),
             #[cfg(target_os = "windows")]
@@ -830,13 +828,17 @@ impl Player {
         }
     }
 
-    pub fn seek_to(&mut self, seconds: f64) -> Result<()> {
+    pub fn seek_duration(&self) -> Option<f64> {
+        let duration = self.status.duration;
+        (self.seekable && duration.is_finite() && duration > 0.).then_some(duration)
+    }
+
+    pub fn seek_to(&self, seconds: f64) -> Result<()> {
         if !self.seekable {
             return Ok(());
         }
         let seconds = rustyfin_core::session::seek_position(seconds)?;
-        self.status.buffered_ranges = Default::default();
-        self.status.buffered_end = 0.;
+        let seconds = self.seek_duration().map_or(seconds, |end| seconds.min(end));
         match &self.engine {
             Engine::Mpv(p) => p.seek_to(seconds),
             #[cfg(target_os = "windows")]

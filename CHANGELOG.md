@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.30 - 2026-11-30
+
+- Keep the seekbar’s buffered ranges visible during cached seeks. Reuse queued Media Foundation packets around the playhead and reserve rewind cache for streamed mpv playback.
+- Make the ten-second controls use precise seeks in mpv. Keep playback open if a seek fails and only offer timeline scrubbing when the duration is known.
+
 ## 0.1.29 - 2026-11-30
 
 - Refresh audio output after an in-player track switch so an earlier PCM track cannot mask a new passthrough refusal.

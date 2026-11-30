@@ -33,6 +33,94 @@ fn safe_titles(player: &Mpv) -> Result<()> {
 
 #[test]
 #[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
+fn cached_seeks_keep_read_ahead_and_move_by_ten_seconds() -> Result<()> {
+    let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::start()?;
+    let config = ClientConfig {
+        device_name: "Buffered seek test".into(),
+        installation_id: "fixture-seek".into(),
+        app_version: "1".into(),
+        storage: StorageRoots {
+            data: root.path().join("data"),
+            cache: root.path().join("cache"),
+        },
+    };
+    let server = Server::new(&fixture.url("west"), config.clone())?;
+    let server = Server::restore(
+        server.authenticate_by_name("west", "fixture-password")?,
+        config,
+    )?;
+    let media = server.prepare_original(server.item("episode-1")?, Some(42.), None)?;
+    let mut player = unsafe {
+        Mpv::initialize(
+            libloading::Library::new(&library)?,
+            &media.request,
+            &MpvSettings::default(),
+            OutputOptions {
+                renderer_options: vec![("vo".into(), "null".into()), ("ao".into(), "null".into())],
+                shader_directory: root.path().into(),
+                audio_device: "auto".into(),
+                buffer_seconds: Some(75),
+                allow_passthrough: false,
+                start_paused: true,
+                subtitle_size: 40,
+                profile7_fel: None,
+            },
+        )?
+    };
+    player.load_with_shader_support(false)?;
+    let wait = |player: &mut Mpv, at: f64, min_end: f64| -> Result<f64> {
+        let started = Instant::now();
+        loop {
+            let status = player.poll(false)?;
+            if status.ready
+                && status.video_presented
+                && status.paused
+                && (status.position - at).abs() <= 0.08
+                && expect_property(player, c"seeking", b"no").is_ok()
+                && let Some(&(_, end)) = status
+                    .buffered_ranges
+                    .iter()
+                    .find(|&&(start, end)| start <= status.position + 0.25 && end >= min_end)
+            {
+                return Ok(end);
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(6),
+                "Seek to {at:.3} did not retain a range ending at {min_end:.3} (position {:.3}, ranges {:?})",
+                status.position,
+                status.buffered_ranges
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let end = wait(&mut player, 42., 108.)?;
+    let original_reads = || {
+        fixture
+            .calls()
+            .iter()
+            .filter(|call| call.account == "west" && call.route == "Videos/episode-1/stream.mkv")
+            .count()
+    };
+    let reads = original_reads();
+    assert!(reads > 0);
+    player.seek_to(55.17)?;
+    wait(&mut player, 55.17, end - 0.1)?;
+    player.seek(-10.)?;
+    wait(&mut player, 45.17, end - 0.1)?;
+    player.seek(10.)?;
+    wait(&mut player, 55.17, end - 0.1)?;
+    assert_eq!(
+        original_reads(),
+        reads,
+        "Cached seeks should not reopen the original file"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
 fn decoder_exhaustion_is_distinct_from_an_http_failure() -> Result<()> {
     use rustyfin_core::jellyfin::MediaChoice;
     use rustyfin_mpv::{HardwareVideoDecoderUnavailable, VideoDecoderUnavailable};

@@ -32,18 +32,20 @@ pub fn ahead_of(position: f64, ranges: &[BufferedRange]) -> Option<f64> {
 pub struct MpvBufferBudget {
     pub seconds: u32,
     pub max_bytes: u64,
+    pub back_bytes: Option<u64>,
     pub disk_cache: bool,
 }
 
 impl MpvBufferBudget {
     pub fn new(seconds: Option<u32>, local: bool, seekable: bool, bitrate: Option<u64>) -> Self {
         let ahead = seconds.unwrap_or(if local { 1 } else { i32::MAX as u32 });
-        let estimated_bytes = bitrate
-            .unwrap_or(64_000_000)
-            .saturating_mul(u64::from(ahead))
-            / 8;
-        let disk_cache =
-            !local && seekable && (seconds.is_none() || estimated_bytes > 256 * 1024 * 1024);
+        let bytes_per_second = bitrate.filter(|rate| *rate > 0).unwrap_or(64_000_000) / 8;
+        let estimated_bytes = bytes_per_second.saturating_mul(u64::from(ahead));
+        let history =
+            (!local && seekable).then(|| bytes_per_second.saturating_mul(45).max(64 * 1024 * 1024));
+        let disk_cache = history.is_some_and(|back| {
+            seconds.is_none() || estimated_bytes.saturating_add(back) > 256 * 1024 * 1024
+        });
         let max_bytes = if disk_cache {
             // mpv counts only packet metadata against this limit with disk caching.
             1024 * 1024 * 1024
@@ -55,6 +57,14 @@ impl MpvBufferBudget {
         Self {
             seconds: ahead,
             max_bytes,
+            back_bytes: history.map(|back| {
+                if disk_cache {
+                    // Disk-backed packets spend only metadata against this limit.
+                    64 * 1024 * 1024
+                } else {
+                    back
+                }
+            }),
             disk_cache,
         }
     }
@@ -71,12 +81,21 @@ mod tests {
             MpvBufferBudget {
                 seconds: 1,
                 max_bytes: 128 * 1024 * 1024,
+                back_bytes: None,
                 disk_cache: false,
             }
         );
         assert!(MpvBufferBudget::new(Some(120), false, true, Some(64_000_000)).disk_cache);
         assert!(!MpvBufferBudget::new(Some(120), false, false, Some(64_000_000)).disk_cache);
         assert!(MpvBufferBudget::new(None, false, true, None).disk_cache);
+        assert_eq!(
+            MpvBufferBudget::new(Some(30), false, true, Some(10_000_000)).back_bytes,
+            Some(64 * 1024 * 1024)
+        );
+        assert_eq!(
+            MpvBufferBudget::new(Some(30), false, false, None).back_bytes,
+            None
+        );
     }
 
     #[test]
