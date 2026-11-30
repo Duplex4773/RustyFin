@@ -39,13 +39,22 @@ class Fixture(flow.Jellyfin):
 def open_title(phone, port):
     phone.shell("am", "force-stop", flow.PACKAGE)
     phone.open()
-    if not any(node.get("text") == "Connect to Jellyfin" for node in phone.ui()):
+
+    def login_or_library():
+        return any(label == "Connect to Jellyfin" or label.startswith("Library ·")
+                   for label in (node.get("text", "") for node in phone.ui()))
+
+    flow.wait_for(login_or_library, "RustyFin did not open to sign-in or its library")
+    needs_login = not any(node.get("text", "").startswith("Library ·") for node in phone.ui())
+    if not needs_login:
         phone.click("Library ·", contains=True)
         if any(node.get("text") == "Browse Password Fixture" for node in phone.ui()):
             phone.click("Browse Password Fixture")
         else:
             phone.click("Add account")
-    if any(node.get("text") == "Connect to Jellyfin" for node in phone.ui()):
+            needs_login = True
+    if needs_login:
+        phone.wait("Connect to Jellyfin")
         phone.type("Server address", f"http://127.0.0.1:{port}/jellyfin")
         phone.type("Username", "fixture")
         phone.type("Password", "fixturepass")
@@ -84,6 +93,8 @@ def exercise(phone, fixture, args):
         switch = next(node for node in phone.ui() if node.get("checkable") == "true")
         if switch.get("checked") == "false":
             phone.tap(switch)
+        flow.wait_for(lambda: any(node.get("checkable") == "true" and node.get("checked") == "true"
+                                  for node in phone.ui()), "Native MediaCodec was not selected")
     phone.click("Play")
     phone.wait("Pause")
     phone.shell("cmd", "media_session", "dispatch", "pause")

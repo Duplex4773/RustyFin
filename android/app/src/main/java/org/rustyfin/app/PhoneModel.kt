@@ -572,7 +572,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         }
     }
 
-    fun resized(value: Output, subtitle: Boolean) {
+    fun resized(value: Output, subtitle: Boolean, native: Boolean) {
+        if (native != nativePlayback) return
         if (subtitle) subtitleOutput = value else output = value
         attachOutputs()
     }

@@ -492,19 +492,20 @@ internal fun clock(seconds: Double): String {
 @Composable
 private fun VideoScreen(model: PhoneModel, title: Title) {
     val status = model.status
+    val native = model.nativePlayback
     var aspect by remember { mutableStateOf<Float?>(null) }
     val view = LocalView.current
-    val displayHdr10Plus = if (model.nativePlayback) supportsHdr10Plus(view.display) else false
+    val displayHdr10Plus = if (native) supportsHdr10Plus(view.display) else false
     LaunchedEffect(status?.videoAspect) {
         status?.videoAspect?.takeIf { it.isFinite() && it > 0.0 }?.let { aspect = it.toFloat() }
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val ratio = aspect
-        val surfaceBounds = if (model.nativePlayback && ratio != null && maxHeight > 0.dp) {
+        val surfaceBounds = if (native && ratio != null && maxHeight > 0.dp) {
             val width = minOf(maxWidth, maxHeight * ratio)
             Modifier.align(Alignment.Center).size(width, width / ratio)
         } else Modifier.fillMaxSize()
-        key(model.nativePlayback) {
+        key(native) {
             AndroidView(
                 factory = { context ->
                     FrameLayout(context).apply {
@@ -523,7 +524,7 @@ private fun VideoScreen(model: PhoneModel, title: Title) {
                                     }
 
                                     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                        if (token != 0L) model.resized(Output(token, width, height), subtitle)
+                                    if (token != 0L) model.resized(Output(token, width, height), subtitle, native)
                                     }
 
                                     override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -534,7 +535,7 @@ private fun VideoScreen(model: PhoneModel, title: Title) {
                             }, FrameLayout.LayoutParams(-1, -1))
                         }
                         addSurface(false)
-                        if (model.nativePlayback) addSurface(true)
+                        if (native) addSurface(true)
                     }
                 },
                 modifier = surfaceBounds,

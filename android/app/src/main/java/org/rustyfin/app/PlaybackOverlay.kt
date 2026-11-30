@@ -316,7 +316,7 @@ private fun TransportBar(
             }
         }
         Slider(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+            modifier = Modifier.fillMaxWidth().height(48.dp).semantics(mergeDescendants = true) {
                 contentDescription = "Playback position"
                 stateDescription = "${clock(position.toDouble())} of ${clock(duration.toDouble())}"
             },
@@ -326,7 +326,9 @@ private fun TransportBar(
             onValueChange = { dragPosition = it },
             onValueChangeFinished = { dragPosition?.let { model.seek(it.toDouble()) }; dragPosition = null },
             thumb = {
-                Box(Modifier.size(14.dp).background(if (seekable) accent else Color.LightGray, CircleShape))
+                Box(Modifier.width(14.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(14.dp).background(if (seekable) accent else Color.LightGray, CircleShape))
+                }
             },
             track = {
                 PlaybackTrack(it.value / limit, (status?.bufferedEnd ?: 0.0).toFloat() / limit, accent)
