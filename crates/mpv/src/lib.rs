@@ -25,12 +25,14 @@ use rustyfin_core::preferences::{Channels, MpvSettings, ScalingQuality, Shader, 
 
 mod commands;
 pub mod diagnostics;
+mod hardware_startup;
 mod metrics;
 mod observed;
 mod rtx;
 mod scaling;
 use diagnostics::RenderPasses;
 pub use diagnostics::{ShaderPass, ShaderStatus};
+use hardware_startup::HardwareStartup;
 pub mod render;
 pub use commands::NumericProperty;
 pub use metrics::Metric;
@@ -186,11 +188,14 @@ const FORMAT_NODE: c_int = 6;
 const FORMAT_NODE_ARRAY: c_int = 7;
 const FORMAT_NODE_MAP: c_int = 8;
 const OPTION_NOT_FOUND: c_int = -5;
+const NOTHING_TO_PLAY_ERROR: c_int = -16;
+const GENERIC_ERROR: c_int = -20;
 const SHADER_PROBE_REPLY: u64 = 1;
 const FEL_PROBE_REPLY: u64 = 2;
 const LOAD_REPLY: u64 = 3;
 const CONTROL_REPLY: u64 = 4;
 const EXTERNAL_SUBTITLE_REPLY: u64 = 5;
+const HARDWARE_FRAME_REPLY: u64 = 6;
 const EVENT_PLAYBACK_RESTART: c_int = 21;
 const EVENT_PROPERTY_CHANGE: c_int = 22;
 
@@ -252,6 +257,7 @@ pub struct Mpv {
     video_presented: bool,
     hardware_video_required: bool,
     hardware_video_seen: bool,
+    hardware_startup: HardwareStartup,
     passthrough_enabled: bool,
     pcm_output: bool,
     pcm_filters: Option<(bool, bool)>,
@@ -394,6 +400,7 @@ impl Mpv {
                 video_presented: false,
                 hardware_video_required,
                 hardware_video_seen: false,
+                hardware_startup: HardwareStartup::default(),
                 passthrough_enabled: output.allow_passthrough,
                 pcm_output: false,
                 pcm_filters: Some((
@@ -632,6 +639,11 @@ impl Mpv {
             .take()
             .context("This mpv session has already loaded its source")?;
         check(unsafe { (self.request_log)(self.handle.as_ptr(), c"warn".as_ptr()) })?;
+        if self.hardware_video_required && !supports_shaders {
+            // Track backend changes even on renderers without shader diagnostics.
+            check(unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) })?;
+            self.hardware_startup.quiet_after_ready = true;
+        }
         if !self.source.audio_only && supports_shaders {
             self.read_scaling_defaults()?;
             check(unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) })?;
@@ -906,6 +918,9 @@ impl Mpv {
                         let message = std::ffi::CStr::from_ptr(log.text).to_string_lossy();
                         let prefix = CStr::from_ptr(log.prefix).to_bytes();
                         if prefix == b"vd" {
+                            if self.hardware_video_required && !self.hardware_video_seen {
+                                self.hardware_startup.decoder_log(&message, Instant::now());
+                            }
                             if self.hardware_video_required
                                 && message.trim() == "Software decoding fallback is disabled."
                             {
@@ -957,6 +972,11 @@ impl Mpv {
                             }
                         }
                     }
+                    3 if e.reply == HARDWARE_FRAME_REPLY => {
+                        self.hardware_startup.frame_probe_pending = false;
+                        // The boolean value describes interlacing. Its availability proves a frame exists.
+                        self.hardware_startup.frame_confirmed = e.property(FORMAT_FLAG).is_some();
+                    }
                     3 => self.performance_reply(e),
                     4 if self.observed.is_some()
                         && e.reply == self.shader_write_id
@@ -1003,6 +1023,18 @@ impl Mpv {
                     _ => {}
                 }
             }
+        }
+        if self.hardware_video_required
+            && !self.hardware_video_seen
+            && matches!(
+                file_error,
+                None | Some(("play", GENERIC_ERROR | NOTHING_TO_PLAY_ERROR))
+            )
+            && self
+                .hardware_startup
+                .failed(Instant::now(), ended || file_error.is_some())
+        {
+            bail!(HardwareVideoDecoderUnavailable);
         }
         if let Some((action, code)) = file_error {
             bail!("mpv could not {action} this file (error {code}).");
@@ -1079,8 +1111,25 @@ impl Mpv {
                     bail!(HardwareVideoDecoderUnavailable);
                 }
                 Some(name) if !name.is_empty() && name != "no" && !self.hardware_video_seen => {
-                    self.hardware_video_seen = true;
-                    self.finish_rtx_log_probe();
+                    if self.hardware_startup.frame_confirmed {
+                        self.hardware_video_seen = true;
+                        if self.hardware_startup.quiet_after_ready {
+                            unsafe { (self.request_log)(self.handle.as_ptr(), c"warn".as_ptr()) };
+                        } else {
+                            self.finish_rtx_log_probe();
+                        }
+                    } else if !self.hardware_startup.frame_probe_pending {
+                        // PLAYBACK_RESTART can be emitted for audio alone. Query the video
+                        // output asynchronously so embedded rendering can keep servicing mpv.
+                        self.hardware_startup.frame_probe_pending = unsafe {
+                            (self.property_async)(
+                                self.handle.as_ptr(),
+                                HARDWARE_FRAME_REPLY,
+                                c"video-frame-info/interlaced".as_ptr(),
+                                FORMAT_FLAG,
+                            ) >= 0
+                        };
+                    }
                 }
                 _ => {}
             }

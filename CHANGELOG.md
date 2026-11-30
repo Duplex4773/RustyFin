@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.21 - 2026-11-30
+
+- Wait for a decoded video frame before reporting hardware playback started. If the decoder keeps failing before the first frame, try one Jellyfin transcode at the saved position.
+
 ## 0.1.20 - 2026-11-30
 
 - Require hardware video decoding in the desktop mpv player. If the original has no usable hardware decoder, request one Jellyfin transcode and keep the edition, tracks, sidecar and saved position.
