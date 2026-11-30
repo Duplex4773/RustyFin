@@ -2,6 +2,7 @@ package org.rustyfin.app
 
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.os.Build
 import android.graphics.PixelFormat
 import android.os.Bundle
 import android.view.Display
@@ -89,7 +90,12 @@ class MainActivity : ComponentActivity() {
                 val playback = model.playingTitle
                 val details = model.details
                 val profile = model.profile
-                val orientation = LocalConfiguration.current.orientation
+                val configuration = LocalConfiguration.current
+                val orientation = configuration.orientation
+                // Wait for the fullscreen phone window before creating a Surface that rotation would destroy.
+                val videoWindowReady = orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                    isInMultiWindowMode ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && configuration.smallestScreenWidthDp >= 600)
                 val view = LocalView.current
                 LaunchedEffect(playback != null) {
                     requestedOrientation = if (playback != null) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -113,8 +119,8 @@ class MainActivity : ComponentActivity() {
                 }
                 Surface(Modifier.fillMaxSize(), color = Canvas) {
                     when {
-                        playback != null -> VideoScreen(model, playback)
-                        !model.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        playback != null && videoWindowReady -> VideoScreen(model, playback)
+                        playback != null || !model.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         }
                         profile == null || model.addingAccount -> SignInScreen(model)
