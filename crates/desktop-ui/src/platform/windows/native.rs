@@ -11,8 +11,13 @@ use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, HMODULE, HWND, RECT},
         Graphics::{
-            Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*, DirectComposition::*,
-            Dxgi::IDXGIDevice,
+            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D11::*,
+            DirectComposition::*,
+            Dxgi::{
+                Common::{DXGI_FORMAT_NV12, DXGI_FORMAT_P010},
+                IDXGIDevice,
+            },
         },
         Media::MediaFoundation::*,
         System::Com::{
@@ -45,6 +50,33 @@ impl std::fmt::Display for NativeDolbyUnavailable {
 }
 
 impl std::error::Error for NativeDolbyUnavailable {}
+
+fn supports_dolby_decode(
+    device: &ID3D11Device,
+    profile: &str,
+    size: Option<(u32, u32)>,
+) -> windows::core::Result<bool> {
+    let video: ID3D11VideoDevice = device.cast()?;
+    let (guid, format) = if profile.starts_with("dvav.") {
+        (D3D11_DECODER_PROFILE_H264_VLD_NOFGT, DXGI_FORMAT_NV12)
+    } else {
+        (D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10, DXGI_FORMAT_P010)
+    };
+    unsafe {
+        if !video.CheckVideoDecoderFormat(&guid, format)?.as_bool() {
+            return Ok(false);
+        }
+        let Some((width, height)) = size else {
+            return Ok(true);
+        };
+        Ok(video.GetVideoDecoderConfigCount(&D3D11_VIDEO_DECODER_DESC {
+            Guid: guid,
+            SampleWidth: width,
+            SampleHeight: height,
+            OutputFormat: format,
+        })? > 0)
+    }
+}
 
 pub struct Foundation;
 impl Foundation {
@@ -163,6 +195,14 @@ impl Native {
             installed.iter().any(|p| p == profile),
             NativeDolbyUnavailable
         );
+        let size = request
+            .source
+            .media_streams
+            .iter()
+            .flatten()
+            .find(|stream| stream.kind == "Video" && !stream.is_attached_pic)
+            .and_then(|stream| stream.width.zip(stream.height))
+            .filter(|&(width, height)| width > 0 && height > 0);
         // Windows can change the active wire format while creating the Dolby decoder.
         // Validate it in present(), immediately before attaching the video surface.
         let mut player = Self::load(
@@ -181,6 +221,7 @@ impl Native {
                 endpoint,
             )?),
             endpoint,
+            size,
         )?;
         player.start_paused = request.start_paused;
         Ok(player)
@@ -194,6 +235,7 @@ impl Native {
         resume: f64,
         source: Option<LocalSource>,
         endpoint: Option<&str>,
+        video_size: Option<(u32, u32)>,
     ) -> Result<Self> {
         unsafe {
             let mut d3d = None;
@@ -209,6 +251,12 @@ impl Native {
                 None,
             )?;
             let d3d = d3d.context("Creating a video device")?;
+            // Qualify the decoder on the exact D3D11 device passed to Media Engine.
+            if !profile.is_empty()
+                && !supports_dolby_decode(&d3d, profile, video_size).unwrap_or(false)
+            {
+                anyhow::bail!(NativeDolbyUnavailable);
+            }
             let _ = d3d
                 .cast::<ID3D11Multithread>()?
                 .SetMultithreadProtected(true);
@@ -405,7 +453,7 @@ impl Native {
                 .find(|&&(start, end)| start <= position && position <= end)
                 .map_or(0., |&(_, end)| end);
             Ok(Status {
-                ready: self.started,
+                ready: self.started && self.video_presented,
                 video_presented: self.video_presented,
                 position,
                 duration: self.engine.GetDuration(),
@@ -599,7 +647,16 @@ pub fn inspect(
     } else {
         url.as_str()
     };
-    let mut native = Native::load(Foundation::start()?, hwnd, source_url, "", 0., local, None)?;
+    let mut native = Native::load(
+        Foundation::start()?,
+        hwnd,
+        source_url,
+        "",
+        0.,
+        local,
+        None,
+        None,
+    )?;
     let start = Instant::now();
     loop {
         native.check_source()?;

@@ -421,14 +421,14 @@ impl Library {
             setting(
                 VIDEO,
                 "Transcode AV1",
-                "Ask Jellyfin for H.264 SDR when this device struggles to play AV1.",
+                "Ask Jellyfin for H.264 SDR before trying to play the original AV1 video.",
                 self.prefs.transcode_av1,
                 |p| &mut p.transcode_av1,
             ),
             setting(
                 VIDEO,
                 "Transcode HEVC",
-                "Ask Jellyfin for H.264 SDR when this device struggles to play HEVC.",
+                "Ask Jellyfin for H.264 SDR before trying to play the original HEVC video.",
                 self.prefs.transcode_hevc,
                 |p| &mut p.transcode_hevc,
             ),

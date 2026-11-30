@@ -107,7 +107,7 @@ impl Mpv {
         };
         // The native host owns the window and loads its trusted libmpv distribution.
         let mut client = unsafe {
-            Client::initialize(
+            Client::initialize_hardware_video(
                 libloading::Library::new(path).context("Opening libmpv")?,
                 &request.original,
                 settings,

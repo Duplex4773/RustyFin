@@ -14,6 +14,16 @@ pub(super) struct RtxVsr {
 }
 
 impl Mpv {
+    pub(super) fn finish_rtx_log_probe(&self) {
+        if self.rtx.gpu_supported.is_some()
+            && self.shader != Shader::RtxVsr
+            && (!self.hardware_video_required || self.hardware_video_seen)
+        {
+            // Changing the log level can clear pending decoder events during startup.
+            unsafe { (self.request_log)(self.handle.as_ptr(), c"warn".as_ptr()) };
+        }
+    }
+
     pub fn rtx_support(&self) -> Result<(), &'static str> {
         if let Some(reason) = self.rtx.rejected {
             return Err(reason);
@@ -32,9 +42,7 @@ impl Mpv {
             && let Some(device) = message.trim().strip_prefix("Device Name: ")
         {
             self.rtx.gpu_supported = Some(supported_device(device));
-            if self.shader != Shader::RtxVsr {
-                unsafe { (self.request_log)(self.handle.as_ptr(), c"error".as_ptr()) };
-            }
+            self.finish_rtx_log_probe();
         }
         if self.shader != Shader::RtxVsr || !prefix.ends_with(b"d3d11vpp") {
             return;
@@ -65,7 +73,7 @@ impl Mpv {
                 .is_some_and(|context| context != "d3d11")
         {
             self.rtx.gpu_supported = Some(false);
-            unsafe { (self.request_log)(self.handle.as_ptr(), c"error".as_ptr()) };
+            self.finish_rtx_log_probe();
         }
         if self.shader != Shader::RtxVsr {
             return;

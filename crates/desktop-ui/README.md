@@ -18,7 +18,7 @@ For a separate Linux launcher, use a Git dependency with the full handoff SHA. C
 
 ## Playback fallback
 
-Both desktop hosts try Direct Play for online video. They can negotiate H.264/AAC SDR for the selected edition when Jellyfin declines Direct Play or mpv exhausts its video decoders. An HTTP error or a hardware decoder attempt that recovers in software leaves that policy unchanged. Windows can try mpv when its native Dolby Vision decoder is unavailable. The optional **Video codecs** settings request an SDR transcode for AV1 or HEVC on devices where these formats play too slowly. Quality and Performance identify the active stream.
+Both desktop hosts try hardware-decoded Direct Play for online video and negotiate at most one H.264/AAC SDR stream for the selected edition if hardware decoding is unavailable or Jellyfin declines Direct Play. libmpv tries its enabled hardware backends and confirms the active decoder before the UI reports playback started. HTTP errors follow normal playback recovery. Windows checks the D3D11 device's decoder support before opening native Dolby Vision and can try mpv if Media Foundation cannot play that route. The optional **Video codecs** settings request an SDR transcode up front for AV1 or HEVC. Quality and Performance identify the active stream.
 
 ## Linux host boundary
 

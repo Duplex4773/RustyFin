@@ -185,6 +185,7 @@ const FORMAT_DOUBLE: c_int = 5;
 const FORMAT_NODE: c_int = 6;
 const FORMAT_NODE_ARRAY: c_int = 7;
 const FORMAT_NODE_MAP: c_int = 8;
+const OPTION_NOT_FOUND: c_int = -5;
 const SHADER_PROBE_REPLY: u64 = 1;
 const FEL_PROBE_REPLY: u64 = 2;
 const LOAD_REPLY: u64 = 3;
@@ -249,6 +250,8 @@ pub struct Mpv {
     loaded: bool,
     observed: Option<ObservedPlayback>,
     video_presented: bool,
+    hardware_video_required: bool,
+    hardware_video_seen: bool,
     passthrough_enabled: bool,
     pcm_output: bool,
     pcm_filters: Option<(bool, bool)>,
@@ -286,6 +289,17 @@ impl std::fmt::Display for VideoDecoderUnavailable {
 
 impl std::error::Error for VideoDecoderUnavailable {}
 
+#[derive(Debug)]
+pub struct HardwareVideoDecoderUnavailable;
+
+impl std::fmt::Display for HardwareVideoDecoderUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No usable hardware video decoder is available for this stream.")
+    }
+}
+
+impl std::error::Error for HardwareVideoDecoderUnavailable {}
+
 /// Native host inputs selected for this session. Output options are passed before initialization.
 pub struct OutputOptions {
     pub renderer_options: Vec<(String, String)>,
@@ -310,8 +324,33 @@ impl Mpv {
         settings: &MpvSettings,
         output: OutputOptions,
     ) -> Result<Self> {
+        unsafe { Self::initialize_with_decode_policy(lib, request, settings, output, false) }
+    }
+
+    /// Initialize a player that requires hardware video decoding, including for server transcodes.
+    /// The host may supply `hwdec` to choose a hardware backend or let mpv try copy-back backends.
+    ///
+    /// # Safety
+    /// The library and native handles must meet the requirements of [`Self::initialize`].
+    pub unsafe fn initialize_hardware_video(
+        lib: Library,
+        request: &rustyfin_core::jellyfin::OriginalPlayback,
+        settings: &MpvSettings,
+        output: OutputOptions,
+    ) -> Result<Self> {
+        unsafe { Self::initialize_with_decode_policy(lib, request, settings, output, true) }
+    }
+
+    unsafe fn initialize_with_decode_policy(
+        lib: Library,
+        request: &rustyfin_core::jellyfin::OriginalPlayback,
+        settings: &MpvSettings,
+        output: OutputOptions,
+        hardware_only: bool,
+    ) -> Result<Self> {
         let buffer_seconds = output.buffer_seconds;
         let server_sdr = request.is_server_sdr();
+        let hardware_video_required = hardware_only && !request.audio_only;
         unsafe {
             let version = lib
                 .get::<unsafe extern "C" fn() -> std::ffi::c_ulong>(b"mpv_client_api_version\0")?(
@@ -353,6 +392,8 @@ impl Mpv {
                 loaded: false,
                 observed: None,
                 video_presented: false,
+                hardware_video_required,
+                hardware_video_seen: false,
                 passthrough_enabled: output.allow_passthrough,
                 pcm_output: false,
                 pcm_filters: Some((
@@ -499,6 +540,19 @@ impl Mpv {
                     check(set(handle.as_ptr(), name.as_ptr(), value.as_ptr()))?;
                 }
             }
+            if hardware_video_required {
+                ensure!(
+                    !output.renderer_options.iter().any(|(key, value)| {
+                        key == "hwdec" && value.split(',').any(|mode| mode.trim() == "no")
+                    }),
+                    "Hardware-only playback requires a hardware decoding mode."
+                );
+                check(set(
+                    handle.as_ptr(),
+                    c"hwdec".as_ptr(),
+                    c"auto-copy".as_ptr(),
+                ))?;
+            }
             for (key, value) in output.renderer_options.into_iter().chain([
                 ("force-media-title".into(), "RustyFin Player".into()),
                 ("title".into(), "RustyFin Player".into()),
@@ -509,6 +563,30 @@ impl Mpv {
                     CString::new(value)?.as_ptr(),
                 ))
                 .with_context(|| format!("Setting mpv output option {key}"))?;
+            }
+            if hardware_video_required {
+                // Let every hardware backend try the selected codec. The fallback option
+                // was renamed after libmpv 0.37, which is still shipped by some distros.
+                check(set(
+                    handle.as_ptr(),
+                    c"hwdec-codecs".as_ptr(),
+                    c"all".as_ptr(),
+                ))?;
+                let code = set(
+                    handle.as_ptr(),
+                    c"hwdec-software-fallback".as_ptr(),
+                    c"no".as_ptr(),
+                );
+                check(if code == OPTION_NOT_FOUND {
+                    set(
+                        handle.as_ptr(),
+                        c"vd-lavc-software-fallback".as_ptr(),
+                        c"no".as_ptr(),
+                    )
+                } else {
+                    code
+                })
+                .context("Disabling mpv software video decoding fallback")?;
             }
             if !matches!(settings.subtitle, SubtitleStyle::Authored) {
                 let color = if settings.subtitle == SubtitleStyle::YellowOutline {
@@ -553,7 +631,7 @@ impl Mpv {
             .startup_shader
             .take()
             .context("This mpv session has already loaded its source")?;
-        check(unsafe { (self.request_log)(self.handle.as_ptr(), c"error".as_ptr()) })?;
+        check(unsafe { (self.request_log)(self.handle.as_ptr(), c"warn".as_ptr()) })?;
         if !self.source.audio_only && supports_shaders {
             self.read_scaling_defaults()?;
             check(unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) })?;
@@ -644,7 +722,7 @@ impl Mpv {
         };
         if self.shader == Shader::RtxVsr && shader != Shader::RtxVsr {
             self.remove_rtx_filter()?;
-            unsafe { (self.request_log)(self.handle.as_ptr(), c"error".as_ptr()) };
+            unsafe { (self.request_log)(self.handle.as_ptr(), c"warn".as_ptr()) };
         }
         // Set a real list so semicolons and other legal Windows filename characters
         // are passed unchanged. An empty array clears the shaders in one operation.
@@ -827,12 +905,19 @@ impl Mpv {
                         let log = &*e.data.cast::<LogMessage>();
                         let message = std::ffi::CStr::from_ptr(log.text).to_string_lossy();
                         let prefix = CStr::from_ptr(log.prefix).to_bytes();
-                        // The video decoder wrapper emits this after exhausting its candidates.
-                        // An individual hardware decoder failure can still recover in software.
-                        if prefix == b"vd"
-                            && message.starts_with("Failed to initialize a decoder for codec '")
-                        {
-                            bail!(VideoDecoderUnavailable);
+                        if prefix == b"vd" {
+                            if self.hardware_video_required
+                                && message.trim() == "Software decoding fallback is disabled."
+                            {
+                                bail!(HardwareVideoDecoderUnavailable);
+                            }
+                            // The wrapper emits this only after exhausting its decoder candidates.
+                            if message.starts_with("Failed to initialize a decoder for codec '") {
+                                if self.hardware_video_required {
+                                    bail!(HardwareVideoDecoderUnavailable);
+                                }
+                                bail!(VideoDecoderUnavailable);
+                            }
                         }
                         if self.profile7
                             && (message.contains("rendering base layer only")
@@ -987,9 +1072,30 @@ impl Mpv {
                 self.update_rtx();
             }
         }
+        if self.hardware_video_required && self.video_presented && !ended {
+            match self.string_property(c"hwdec-current").as_deref() {
+                // The property can be unavailable while mpv configures or resets the decoder.
+                Some("no") if self.number(c"video-out-params/w") > 0. => {
+                    bail!(HardwareVideoDecoderUnavailable);
+                }
+                Some(name) if !name.is_empty() && name != "no" && !self.hardware_video_seen => {
+                    self.hardware_video_seen = true;
+                    self.finish_rtx_log_probe();
+                }
+                _ => {}
+            }
+        }
+        ensure!(
+            !ended || !self.hardware_video_required || self.hardware_video_seen,
+            "Playback ended before mpv confirmed hardware video decoding."
+        );
+        let video_ready = !self.hardware_video_required || self.hardware_video_seen;
         let status = Status {
-            ready: self.loaded && self.selection.is_none() && self.route_notice_ready(),
-            video_presented: self.video_presented,
+            ready: self.loaded
+                && self.selection.is_none()
+                && self.route_notice_ready()
+                && video_ready,
+            video_presented: self.video_presented && video_ready,
             position: self.number(c"time-pos"),
             duration: self.number(c"duration"),
             buffered_end: self.number(c"demuxer-cache-time"),

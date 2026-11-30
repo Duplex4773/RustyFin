@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.20 - 2026-11-30
+
+- Require hardware video decoding in the desktop mpv player. If the original has no usable hardware decoder, request one Jellyfin transcode and keep the edition, tracks, sidecar and saved position.
+- Confirm the active decoder before reporting Direct Play. Check the GPU's decoder support before opening native Windows Dolby Vision.
+
 ## 0.1.19 - 2026-11-30
 
 - Use a Jellyfin H.264 SDR transcode on Windows and Linux when Direct Play is incompatible or mpv exhausts its video decoders. Keep the edition, position, tracks and owning account.

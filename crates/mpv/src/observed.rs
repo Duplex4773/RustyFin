@@ -21,6 +21,7 @@ const PROPERTIES: &[(&CStr, c_int)] = &[
     (c"osd-dimensions/mt", FORMAT_DOUBLE),
     (c"osd-dimensions/mb", FORMAT_DOUBLE),
     (c"video-out-params/w", FORMAT_DOUBLE),
+    (c"hwdec-current", FORMAT_STRING),
     (c"video-out-params/h", FORMAT_DOUBLE),
     (c"video-out-params/rotate", FORMAT_DOUBLE),
 ];

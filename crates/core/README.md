@@ -33,7 +33,7 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 
 ### Opting into server SDR
 
-Call `Server::prepare_playback` with the owning server, `Item`, optional position in seconds, `PlaybackSelection`, and a `PlaybackPolicy`. `PreferOriginal` keeps Direct Play when available and negotiates one H.264 HLS transcode when Jellyfin denies Direct Play for the resolved edition. Use `RequireServerSdr` when the host has determined that it cannot render the original. A hardware decoder failure alone still leaves the host free to try another decoder or software decoding.
+Call `Server::prepare_playback` with the owning server, `Item`, optional position in seconds, `PlaybackSelection`, and a `PlaybackPolicy`. `PreferOriginal` keeps Direct Play when available and negotiates one H.264 HLS transcode when Jellyfin denies Direct Play for the resolved edition. Use `RequireServerSdr` when the host has determined that it cannot render the original. The host owns decoder policy. The desktop clients try other available hardware decoders before transcoding.
 
 Match `prepared.request` on `PlaybackRequest::Original` or `PlaybackRequest::ServerSdr`. The latter carries the original source metadata and resume position, the negotiated stream URL and the new session's `PlaybackReporter`. Open HLS at `resume`, in seconds. The audio and subtitle indices describe the Jellyfin source. HLS already contains the requested audio and any burned-in bitmap subtitle. Pass `external_subtitle` to the renderer when present. Send the URLs only to the playback transport.
 

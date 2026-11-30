@@ -1785,7 +1785,8 @@ impl Library {
             }
             return;
         }
-        let needs_transcode = error.is::<rustyfin_mpv::VideoDecoderUnavailable>();
+        let needs_transcode = error.is::<rustyfin_mpv::VideoDecoderUnavailable>()
+            || error.is::<rustyfin_mpv::HardwareVideoDecoderUnavailable>();
         #[cfg(target_os = "linux")]
         let needs_transcode = needs_transcode || error.is::<crate::player::NeedsSdrStream>();
         if needs_transcode

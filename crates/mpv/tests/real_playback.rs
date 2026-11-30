@@ -35,7 +35,7 @@ fn safe_titles(player: &Mpv) -> Result<()> {
 #[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
 fn decoder_exhaustion_is_distinct_from_an_http_failure() -> Result<()> {
     use rustyfin_core::jellyfin::MediaChoice;
-    use rustyfin_mpv::VideoDecoderUnavailable;
+    use rustyfin_mpv::{HardwareVideoDecoderUnavailable, VideoDecoderUnavailable};
 
     let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
     let root = tempfile::tempdir()?;
@@ -63,37 +63,53 @@ fn decoder_exhaustion_is_distinct_from_an_http_failure() -> Result<()> {
             ..Default::default()
         }),
     )?;
-    for incompatible in [true, false] {
+    for (disable_all_decoders, missing_hardware, missing_file) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let mut request = media.request.clone();
         let mut renderer_options = vec![("vo".into(), "null".into()), ("ao".into(), "null".into())];
-        if incompatible {
+        if disable_all_decoders {
             // Make libmpv exhaust its video decoder list while the media itself stays valid.
             renderer_options.push(("vd".into(), "-".into()));
-        } else {
+        }
+        if missing_hardware {
+            // Pick a backend from the other OS so software is the only available decoder.
+            let unavailable = if cfg!(windows) {
+                "vaapi-copy"
+            } else {
+                "d3d11va-copy"
+            };
+            renderer_options.push(("hwdec".into(), unavailable.into()));
+        }
+        if missing_file {
             request.url.set_path("/west/fixture-404");
         }
+        let output = OutputOptions {
+            renderer_options,
+            shader_directory: root.path().into(),
+            audio_device: "auto".into(),
+            buffer_seconds: Some(10),
+            allow_passthrough: false,
+            start_paused: false,
+            subtitle_size: 40,
+            profile7_fel: None,
+        };
         let mut player = unsafe {
-            Mpv::initialize(
-                libloading::Library::new(&library)?,
-                &request,
-                &MpvSettings::default(),
-                OutputOptions {
-                    renderer_options,
-                    shader_directory: root.path().into(),
-                    audio_device: "auto".into(),
-                    buffer_seconds: Some(10),
-                    allow_passthrough: false,
-                    start_paused: false,
-                    subtitle_size: 40,
-                    profile7_fel: None,
-                },
-            )?
+            let lib = libloading::Library::new(&library)?;
+            if disable_all_decoders {
+                Mpv::initialize(lib, &request, &MpvSettings::default(), output)?
+            } else {
+                Mpv::initialize_hardware_video(lib, &request, &MpvSettings::default(), output)?
+            }
         };
         player.load_with_shader_support(false)?;
         let started = Instant::now();
         let failure = loop {
-            if let Err(error) = player.poll(false) {
-                break error;
+            match player.poll(false) {
+                Err(error) => break error,
+                Ok(status) => assert!(!status.ready && !status.video_presented),
             }
             ensure!(
                 started.elapsed() < Duration::from_secs(8),
@@ -103,10 +119,15 @@ fn decoder_exhaustion_is_distinct_from_an_http_failure() -> Result<()> {
         };
         assert_eq!(
             failure.is::<VideoDecoderUnavailable>(),
-            incompatible,
+            disable_all_decoders,
             "{failure:#}"
         );
-        if incompatible {
+        assert_eq!(
+            failure.is::<HardwareVideoDecoderUnavailable>(),
+            missing_hardware,
+            "{failure:#}"
+        );
+        if missing_hardware {
             let fallback = request.request_server_sdr()?.into_renderer_input();
             assert_eq!(fallback.audio_index, Some(fixture_media::SPANISH_AUDIO));
             assert_eq!(fallback.resume, 42.);
