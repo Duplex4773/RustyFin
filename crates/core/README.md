@@ -35,7 +35,7 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 
 Call `Server::prepare_playback` with the owning server, `Item`, optional position in seconds, `PlaybackSelection`, and a `PlaybackPolicy`. `PreferOriginal` keeps Direct Play when available and negotiates one H.264 HLS transcode when Jellyfin denies Direct Play for the resolved edition. Use `RequireServerSdr` when the host has determined that it cannot render the original. The host owns decoder policy. The desktop clients try other available hardware decoders before transcoding.
 
-Hosts that check local decode capabilities can use `Server::prepare_playback_with_preflight` to evaluate the resolved edition before opening its stream. The host supplies a decision for known incompatibilities and can request H.264 or H.265 SDR through `PlaybackOptions`. `OriginalPlayback::request_server_sdr_with_codec` applies the same codec choice to a runtime retry. The earlier APIs continue to request H.264.
+Hosts that check local decode capabilities can use `Server::prepare_playback_with_preflight` to evaluate the resolved edition before opening its stream. The host supplies a decision for known incompatibilities and can request H.264 or H.265 SDR through `PlaybackOptions`. Both use MPEG-TS HLS for seeking compatibility. `OriginalPlayback::request_server_sdr_with_codec` applies the same codec choice to a runtime retry. The earlier APIs continue to request H.264.
 
 Use `PlaybackPolicy::RequireCappedServerSdr` for a user-selected bitrate limit. The limit is in bits per second across video and audio. The core forces video and audio encoding and verifies the returned bitrate parameters before adapting the stream.
 

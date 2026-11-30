@@ -303,12 +303,12 @@ fn serve(
                 let target = &body["DeviceProfile"]["TranscodingProfiles"][0];
                 let codec = match (target["VideoCodec"].as_str(), target["Container"].as_str()) {
                     (Some("h264"), Some("ts")) => "h264",
-                    (Some("hevc"), Some("mp4")) => "hevc",
+                    (Some("hevc"), Some("ts")) => "hevc",
                     _ => return json_response(req, 400, json!("Unexpected transcode format")),
                 };
                 json!({"PlaySessionId": "chosen-sdr-session", "MediaSources": [{
                     "Id": edition, "SupportsTranscoding": true,
-                    "TranscodingUrl": format!("/Videos/fallback-film/master.m3u8?MediaSourceId={edition}&PlaySessionId=chosen-sdr-session&VideoCodec={codec}")
+                    "TranscodingUrl": format!("/Videos/fallback-film/master.m3u8?MediaSourceId={edition}&PlaySessionId=chosen-sdr-session&VideoCodec={codec}&SegmentContainer=ts")
                 }]})
             }
             Some(true) if prefix == "east" => {

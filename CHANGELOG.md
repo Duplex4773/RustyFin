@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.27 - 2026-11-30
+
+- Use MPEG-TS HLS for Jellyfin HEVC transcodes so older mpv builds can resume and seek past the start of the stream.
+
 ## 0.1.26 - 2026-11-30
 
 - Add bitrate limits to the player’s Quality menu. Switch to a Jellyfin transcode at the current position with the same edition and tracks, or return to Original quality.

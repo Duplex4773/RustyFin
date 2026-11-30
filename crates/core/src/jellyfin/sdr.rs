@@ -1,6 +1,8 @@
 use super::*;
 use std::num::NonZeroU32;
 
+const HLS_SEGMENT_CONTAINER: &str = "ts";
+
 /// Video codec requested for a Jellyfin SDR transcode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TranscodeCodec {
@@ -21,13 +23,6 @@ impl TranscodeCodec {
         match self {
             Self::H264 => "h264",
             Self::H265 => "hevc",
-        }
-    }
-
-    fn container(self) -> &'static str {
-        match self {
-            Self::H264 => "ts",
-            Self::H265 => "mp4",
         }
     }
 }
@@ -189,7 +184,9 @@ impl Server {
                 "Name": "RustyFin SDR", "MaxStreamingBitrate": max_bitrate,
                 "DirectPlayProfiles": [],
                 "TranscodingProfiles": [{"Type": "Video", "Context": "Streaming", "Protocol": "hls",
-                    "Container": codec.container(), "VideoCodec": codec.jellyfin_name(), "AudioCodec": "aac"}],
+                    // Older libavformat versions can hit EOF when seeking Jellyfin's
+                    // fragmented MP4 HEVC playlist. MPEG-TS keeps hardware HEVC seekable.
+                    "Container": HLS_SEGMENT_CONTAINER, "VideoCodec": codec.jellyfin_name(), "AudioCodec": "aac"}],
                 "CodecProfiles": [{"Type": "Video", "Codec": codec.jellyfin_name(), "Conditions": [
                     {"Property": "VideoRangeType", "Condition": "Equals", "Value": "SDR", "IsRequired": true}
                 ]}]
@@ -294,6 +291,23 @@ fn sdr_url(
         "Jellyfin did not offer a {} SDR stream.",
         codec.label()
     );
+    if codec == TranscodeCodec::H265 {
+        let mut containers = url
+            .query_pairs()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("SegmentContainer"));
+        let container = containers.next();
+        ensure!(
+            container
+                .as_ref()
+                .is_none_or(|(_, value)| value.eq_ignore_ascii_case(HLS_SEGMENT_CONTAINER))
+                && containers.next().is_none(),
+            "Jellyfin did not offer MPEG-TS for the H.265 stream."
+        );
+        if container.is_none() {
+            url.query_pairs_mut()
+                .append_pair("SegmentContainer", HLS_SEGMENT_CONTAINER);
+        }
+    }
     ensure!(
         url.query_pairs().all(|(key, value)| {
             (!key.eq_ignore_ascii_case("MediaSourceId") || same_id(&value, edition))
@@ -412,6 +426,39 @@ mod tests {
         assert!(resolve(item, &format!("https://other.example/jellyfin{path}")).is_err());
         assert!(resolve("a-different-title", path).is_err());
         assert!(resolve(item, &format!("{path}&PlaySessionId=other")).is_err());
+        Ok(())
+    }
+    #[test]
+    fn hevc_sdr_uses_mpeg_ts_segments() -> Result<()> {
+        let base = Url::parse("https://media.example/")?;
+        let resolve = |path: &str| {
+            sdr_url(
+                &base,
+                "id",
+                "cut",
+                "session",
+                path,
+                "fixture-secret",
+                PlaybackOptions {
+                    transcode_codec: TranscodeCodec::H265,
+                    ..Default::default()
+                },
+            )
+        };
+        let path = "/Videos/id/master.m3u8?VideoCodec=hevc";
+        let explicit = format!("{path}&SegmentContainer=ts");
+        for path in [path, &explicit] {
+            let url = resolve(path)?;
+            assert_eq!(
+                url.query_pairs()
+                    .filter(|(key, _)| key == "SegmentContainer")
+                    .map(|(_, value)| value)
+                    .collect::<Vec<_>>(),
+                vec!["ts"]
+            );
+        }
+        assert!(resolve(&format!("{path}&SegmentContainer=mp4")).is_err());
+        assert!(resolve(&format!("{explicit}&SegmentContainer=mp4")).is_err());
         Ok(())
     }
 }

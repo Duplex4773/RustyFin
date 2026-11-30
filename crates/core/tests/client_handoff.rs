@@ -154,6 +154,12 @@ fn preflight_can_route_a_direct_play_edition_to_the_requested_codec() -> Result<
     );
     assert!(
         rendition
+            .url
+            .query_pairs()
+            .any(|(key, value)| key == "SegmentContainer" && value == "ts")
+    );
+    assert!(
+        rendition
             .request_server_sdr_with_codec(TranscodeCodec::H264)
             .is_err()
     );
