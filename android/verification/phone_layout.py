@@ -164,12 +164,12 @@ def caption_pixels(image):
     return sum(min(pixel) > 210 for pixel in cue.getdata())
 
 
-def caption_lines(image):
+def caption_lines(image, bottom=None):
     # The pinned clip has a plain blue frame and a two-line white SRT cue.
     w, h = image.size
     pixels = image.load()
     bands = []
-    for y in range(h // 3, 9 * h // 10):
+    for y in range(h // 3, bottom if bottom is not None else 9 * h // 10):
         if sum(min(pixels[x, y]) > 175 for x in range(w // 5, 4 * w // 5)) < 8:
             continue
         if bands and y - bands[-1][1] <= 3:
@@ -197,7 +197,7 @@ def landscape(phone, output):
     phone.shell("cmd", "media_session", "dispatch", "pause")
     phone.wait("Play")
     if phone.position() >= 10:
-        phone.click("‹ 10 s")
+        phone.click("Back 10 seconds")
     wait_for(lambda: 0 <= phone.position() < 10, "Could not reach a position before the subtitle cue")
     phone.click("Hide controls")
     baseline = caption_pixels(phone.screen())
@@ -209,14 +209,20 @@ def landscape(phone, output):
     phone.wait("Play")
     paused_at = phone.position()
     phone.wait("Play")
-    check_target(phone, "Settings")
+    for label in ("Play", "Back 10 seconds", "Forward 10 seconds", "Episodes", "Settings"):
+        check_target(phone, label, by_description=True)
+    check_target(phone, phone.wait("Audio:", contains=True).get("content-desc"), by_description=True)
+    check_target(phone, "Captions: Embedded (SRT)", by_description=True)
     nodes = phone.ui()
     seeker = next(node for node in nodes if node.get("class") == "android.widget.SeekBar")
+    _, seek_top, _, seek_bottom = rectangle(seeker)
     assert any("Playback position" in node.get("content-desc", "") for node in nodes)
+    density = int(phone.shell("wm", "density").splitlines()[-1].split()[-1])
+    assert seek_bottom - seek_top >= round(48 * density / 160) - 1, rectangle(seeker)
     visible_frame = phone.screen()
     visible_frame.save(output / "player-visible.png")
-    cue = caption_lines(visible_frame)
-    assert len(cue) == 2 and cue[-1][1] < rectangle(seeker)[1], (cue, rectangle(seeker))
+    cue = caption_lines(visible_frame, bottom=seek_bottom)
+    assert len(cue) == 2 and cue[-1][1] < seek_top, (cue, rectangle(seeker))
     phone.click("Hide controls")
     wait_for(lambda: caption_pixels(phone.screen()) >= baseline + 100, "Captions disappeared with controls hidden")
     shared.assert_decoded(phone, output / "player-hidden.png")
@@ -229,7 +235,7 @@ def landscape(phone, output):
     phone.click("Settings")
     phone.wait("Playback Settings")
     capture(phone, output, "player-sheet")
-    check_target(phone, "Close")
+    check_target(phone, "Close", by_description=True)
     shared.panel_row(phone, "Playback Speed")
     back(phone)
     phone.wait("Playback Settings")

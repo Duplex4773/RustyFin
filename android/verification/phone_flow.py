@@ -58,9 +58,10 @@ def media_files(folder, ffmpeg):
 
 
 class Jellyfin(http.server.ThreadingHTTPServer):
-    def __init__(self, media):
-        super().__init__(("127.0.0.1", 0), JellyfinRequest)
+    def __init__(self, media, version, port=0):
+        super().__init__(("127.0.0.1", port), JellyfinRequest)
         self.media = media
+        self.version = version
         self.ticks = START_TICKS
         self.events = []
         self.requests = []
@@ -104,7 +105,7 @@ class JellyfinRequest(http.server.BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         size = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(size)) if size else {}
-        if path == "Videos/film/stream.mkv":
+        if path in ("Videos/film/stream.mkv", "Videos/film/stream.mp4"):
             if query.get("api_key") != [TOKEN] or query.get("static") != ["true"]:
                 return self.send_json({"error": "original authentication missing"}, 401)
             edition = query.get("mediaSourceId", [""])[0]
@@ -113,9 +114,10 @@ class JellyfinRequest(http.server.BaseHTTPRequestHandler):
                 return self.send_json({"error": "unknown session or edition"}, 404)
             with self.server.lock:
                 self.server.requests.append((path, edition, key))
-            return self.send_media(self.server.media[edition])
+            media_type = "video/mp4" if path.endswith(".mp4") else "video/x-matroska"
+            return self.send_media(self.server.media[edition], media_type)
 
-        if 'Device="Android ' not in auth or 'DeviceId="' not in auth or 'Version="0.1.0"' not in auth:
+        if not all(field in auth for field in ('Device="Android ', 'DeviceId="', f'Version="{self.server.version}"')):
             return self.send_json({"error": "client identity missing"}, 400)
         if path.startswith(("Users/Authenticate", "QuickConnect/")):
             if path == "QuickConnect/Initiate":
@@ -164,7 +166,7 @@ class JellyfinRequest(http.server.BaseHTTPRequestHandler):
             return self.send_json(None)
         return self.send_json({"error": f"unexpected fixture route {path}"}, 404)
 
-    def send_media(self, data):
+    def send_media(self, data, media_type):
         start, end = 0, len(data) - 1
         partial = self.headers.get("Range")
         if partial:
@@ -179,7 +181,7 @@ class JellyfinRequest(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 return
         self.send_response(206 if partial else 200)
-        self.send_header("Content-Type", "video/x-matroska")
+        self.send_header("Content-Type", media_type)
         self.send_header("Accept-Ranges", "bytes")
         if partial:
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
@@ -217,7 +219,8 @@ class Phone:
                 if label == "Pause" and text == "Got it":
                     self.tap(node)
                     break
-                if (contains and label in text) or text == label:
+                description = node.attrib.get("content-desc", "")
+                if any((contains and label in value) or value == label for value in (text, description)):
                     return node
         visible = [n.attrib.get("text") for n in nodes if n.attrib.get("text")]
         raise AssertionError(f"Missing {label!r}. Visible text: {visible}")
@@ -235,6 +238,9 @@ class Phone:
 
     def open(self):
         self.shell("am", "start", "-n", f"{PACKAGE}/org.rustyfin.app.MainActivity")
+
+    def version(self):
+        return re.search(r"(?m)^\s*versionName=(\S+)", self.shell("dumpsys", "package", PACKAGE))[1]
 
     def screen(self):
         return Image.open(io.BytesIO(self.run("exec-out", "screencap", "-p"))).convert("RGB")
@@ -341,7 +347,7 @@ def exercise(phone, fixture, images, method):
     assert sum(path == "Sessions/Playing" for path, _ in fixture.events) == 1
     position = phone.position()
     assert position >= 0
-    phone.click("10 s ›")
+    phone.click("Forward 10 seconds")
     wait_for(lambda: phone.position() >= position + 9, "The seek did not advance the paused frame")
     phone.shell("input", "keyevent", "4")
     wait_for(lambda: sum(path.endswith("/Stopped") for path, _ in fixture.events) == 1, "No stop report")
@@ -399,7 +405,7 @@ def main():
     phone.run("install", "-r", os.fspath(args.apk))
     if args.reset_fixture_app:
         phone.shell("pm", "clear", PACKAGE)
-    with tempfile.TemporaryDirectory() as folder, Jellyfin(media_files(Path(folder), args.ffmpeg)) as fixture:
+    with tempfile.TemporaryDirectory() as folder, Jellyfin(media_files(Path(folder), args.ffmpeg), phone.version()) as fixture:
         port = str(fixture.server_port)
         phone.run("reverse", f"tcp:{port}", f"tcp:{port}")
         worker = threading.Thread(target=fixture.serve_forever, daemon=True)

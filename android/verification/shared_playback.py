@@ -88,7 +88,7 @@ def sign_in(phone, account):
 
 
 def labels(phone):
-    return [node.attrib["text"] for node in phone.ui() if node.attrib.get("text")]
+    return [node.get(field) for node in phone.ui() for field in ("text", "content-desc") if node.get(field)]
 
 
 def open_episode(phone):

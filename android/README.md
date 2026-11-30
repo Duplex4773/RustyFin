@@ -14,7 +14,11 @@ Settings apply to the browsed profile. They include playback defaults, poster de
 
 ## Landscape playback controls
 
+The transport groups play, pause and skips on the left, with audio, captions, episodes and settings on the right. Each icon has an accessibility label, including the selected audio or subtitle track. Compact windows keep the track controls available and place episode skips in the Episodes panel. The seek bar shows played and buffered progress and keeps a 48 dp touch target.
+
 Open **Settings** during playback for speed, framing, audio and subtitle sync, volume, the sleep timer, original-file details and playback metrics. The GPU renderer supports the bundled Sharpen and Soften shaders. The native MediaCodec route keeps its surface-based framing. Opening or dismissing the sheet preserves the current pause state. Tap the picture to hide or reveal the controls. When touch lock is on, tap the picture to reveal **Unlock controls**.
+
+Dolby Vision Profile 5 uses software decoding with libmpv's libplacebo renderer. The player uses the Dolby Vision metadata to reshape the image and sends tone-mapped SDR to the Surface. **Quality** reports **Dolby Vision → SDR** when that output is active, including when the native MediaCodec prototype was requested.
 
 **Episodes** opens the current season and playback queue. Play an episode immediately, or add it to **Up next**. An explicitly queued episode can advance with autoplay off. **End of title** takes precedence over both. When playing a download, the list uses ready downloads from the owning profile. Android media buttons control the same playback session.
 
