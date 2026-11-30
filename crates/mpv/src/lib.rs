@@ -299,6 +299,7 @@ impl Mpv {
         output: OutputOptions,
     ) -> Result<Self> {
         let buffer_seconds = output.buffer_seconds;
+        let server_sdr = request.is_server_sdr();
         unsafe {
             let version = lib
                 .get::<unsafe extern "C" fn() -> std::ffi::c_ulong>(b"mpv_client_api_version\0")?(
@@ -363,8 +364,16 @@ impl Mpv {
                 profile7: output.profile7_fel.is_some(),
                 fel: (output.profile7_fel == Some(true)).then(FelProbe::default),
                 selection: Some((
-                    request.audio_index,
-                    request.subtitle_index,
+                    if server_sdr {
+                        None
+                    } else {
+                        request.audio_index
+                    },
+                    if server_sdr {
+                        None
+                    } else {
+                        request.subtitle_index
+                    },
                     request.external_subtitle.clone(),
                 )),
                 source: request.clone(), // Retain the live-stream lease until the renderer closes.
@@ -419,7 +428,15 @@ impl Mpv {
                     }
                     .into(),
                 ),
-                ("start", request.resume.to_string()),
+                (
+                    "start",
+                    if server_sdr && request.resume <= 0. {
+                        // Opening from the playlist start preserves HLS preroll.
+                        "none".into()
+                    } else {
+                        request.resume.to_string()
+                    },
+                ),
                 (
                     "pause",
                     if output.start_paused { "yes" } else { "no" }.into(),
@@ -1085,6 +1102,10 @@ impl Mpv {
         option: &str,
         index: i32,
     ) -> Result<()> {
+        ensure!(
+            !self.source.is_server_sdr(),
+            "Changing an embedded track on Jellyfin SDR playback requires a new stream."
+        );
         // Jellyfin can number sidecars ahead of the original file streams. The file and
         // the server still agree on the order of embedded streams of each type.
         let mut server_indices: Vec<_> = self

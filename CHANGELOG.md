@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.17 - 2026-11-30
+
+- Open negotiated Jellyfin SDR streams in shared libmpv even when the selected edition has no Direct Play session. Keep the selected edition, resume position, sidecar and owning account's report session.
+- Use the shared fallback policy on Linux. Changing editions can return to Direct Play when the new edition supports it.
+
 ## 0.1.16 - 2026-11-29
 
 - Show Jellyfin SDR transcodes in Playback Settings and Quality, without showing the original file bitrate as the stream bitrate.

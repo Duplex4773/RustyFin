@@ -17,17 +17,60 @@ pub struct SdrPlayback {
     pub external_subtitle: Option<Url>,
 }
 
+impl SdrPlayback {
+    /// Adapt the negotiated stream to renderers that accept `OriginalPlayback`.
+    /// The result keeps the original edition and source track indices for the UI.
+    /// Use `OriginalPlayback::is_server_sdr` to distinguish the negotiated HLS stream.
+    pub fn into_renderer_input(self) -> OriginalPlayback {
+        let subtitle_track = self
+            .subtitle_index
+            .and_then(|index| self.source.subtitle_track(index))
+            .cloned();
+        OriginalPlayback {
+            url: self.url,
+            source: self.source,
+            session: self.session,
+            item: self.item,
+            resume: self.resume,
+            format: "H.264 SDR".into(),
+            audio_index: self.audio_index,
+            subtitle_index: self.subtitle_index,
+            subtitle_track,
+            external_subtitle: self.external_subtitle,
+            audio_only: false,
+            frame_rate: None,
+            seekable: true,
+            reporter: Some(self.reporter),
+            _live: None,
+        }
+    }
+}
+
 impl OriginalPlayback {
+    /// Whether this renderer input carries a negotiated Jellyfin SDR stream.
+    pub fn is_server_sdr(&self) -> bool {
+        self.reporter
+            .as_ref()
+            .is_some_and(|reporter| reporter.transcoded)
+    }
+
     /// Explicitly negotiate a server SDR fallback using this file's authenticated account.
     pub fn request_server_sdr(&self) -> Result<SdrPlayback> {
         ensure!(
-            self.seekable && !self.audio_only,
+            self.seekable
+                && !self.audio_only
+                && self._live.is_none()
+                && !self.source.requires_opening,
             "This source cannot use Jellyfin SDR playback."
         );
         let reporter = self
             .reporter
             .as_ref()
             .context("This offline file needs a local renderer with Dolby Vision reshaping.")?;
+        ensure!(
+            !self.is_server_sdr(),
+            "This session already uses Jellyfin SDR playback."
+        );
         ensure!(
             self.item == reporter.ids.0 && self.source.id == reporter.ids.1,
             "The playback item or edition no longer matches its reporting session."

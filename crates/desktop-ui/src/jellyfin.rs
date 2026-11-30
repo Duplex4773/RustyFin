@@ -162,6 +162,22 @@ pub struct PlayRequest {
     pub start_paused: bool,
 }
 impl PlayRequest {
+    fn new(original: OriginalPlayback, route: Route) -> Self {
+        Self {
+            original,
+            route,
+            hdr_route: None,
+            subtitle_size: 36,
+            allow_passthrough: true,
+            start_paused: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn from_server_sdr(sdr: SdrPlayback) -> Self {
+        Self::new(sdr.into_renderer_input(), Route::ServerSdr)
+    }
+
     pub fn restore_position(&mut self, state: rustyfin_core::session::ResumeState) {
         self.resume = state.position;
         self.start_paused = state.paused;
@@ -176,11 +192,7 @@ impl PlayRequest {
 
     #[cfg(target_os = "linux")]
     pub fn use_server_sdr(&mut self) -> Result<()> {
-        let sdr = self.original.request_server_sdr()?;
-        self.original.url = sdr.url;
-        self.original.session = sdr.session;
-        self.original.reporter = Some(sdr.reporter);
-        self.original.external_subtitle = sdr.external_subtitle;
+        self.original = self.original.request_server_sdr()?.into_renderer_input();
         self.route = Route::ServerSdr;
         self.hdr_route = None;
         Ok(())
@@ -210,14 +222,7 @@ impl TryFrom<OriginalPlayback> for PlayRequest {
         };
         #[cfg(target_os = "linux")]
         let route = linux_mpv_route(streams);
-        Ok(Self {
-            original,
-            route,
-            hdr_route: None,
-            subtitle_size: 36,
-            allow_passthrough: true,
-            start_paused: false,
-        })
+        Ok(Self::new(original, route))
     }
 }
 #[cfg(target_os = "linux")]

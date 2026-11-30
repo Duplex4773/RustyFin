@@ -1587,6 +1587,10 @@ impl Library {
                     let previous = player.status.clone();
                     match player.poll(window) {
                         Err(error) => {
+                            #[cfg(target_os = "linux")]
+                            {
+                                request = player.opening_request.clone();
+                            }
                             if player.status.ready && player.status.position.is_finite() {
                                 request.restore_position(player.resume_state());
                             }

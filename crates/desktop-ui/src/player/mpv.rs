@@ -67,12 +67,6 @@ impl Mpv {
                 ("target-prim".into(), "bt.709".into()),
             ]);
         }
-        #[cfg(target_os = "linux")]
-        if request.server_tone_mapped() && request.resume <= 0. {
-            // In HLS a seek to zero can skip the first segment when packet timestamps
-            // begin later than the playlist. The demuxer already opens at the start.
-            renderer_options.push(("start".into(), "none".into()));
-        }
         let output = OutputOptions {
             renderer_options,
             shader_directory: exe.with_file_name("shaders"),
@@ -83,19 +77,11 @@ impl Mpv {
             subtitle_size: request.subtitle_size,
             profile7_fel: request.route.mpv_profile7(),
         };
-        let transcoded = request.server_tone_mapped().then(|| {
-            // Jellyfin selects one audio stream and burns in bitmap subtitles. Original
-            // Jellyfin track indices do not address tracks in the HLS stream.
-            let mut media = request.original.clone();
-            media.audio_index = None;
-            media.subtitle_index = None;
-            media
-        });
         // The native host owns the window and loads its trusted libmpv distribution.
         let mut client = unsafe {
             Client::initialize(
                 libloading::Library::new(path).context("Opening libmpv")?,
-                transcoded.as_ref().unwrap_or(&request.original),
+                &request.original,
                 settings,
                 output,
             )?

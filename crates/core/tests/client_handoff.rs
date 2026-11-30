@@ -47,7 +47,13 @@ fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()>
     };
     assert!(east.playback(&item, &choice).is_err());
     let source = west.playback(&item, &choice)?;
-    let sdr = source.request_server_sdr()?;
+    let sdr = source.request_server_sdr()?.into_renderer_input();
+    assert!(sdr.is_server_sdr());
+    assert_eq!(sdr.subtitle_index, Some(0));
+    assert_eq!(
+        sdr.subtitle_track.as_ref().and_then(|track| track.index),
+        Some(0)
+    );
     assert_eq!(sdr.url.path(), "/west/Videos/episode-1/master.m3u8");
     assert!(
         sdr.url
@@ -61,14 +67,16 @@ fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()>
     );
     assert!(
         sdr.external_subtitle
+            .as_ref()
             .unwrap()
             .path()
             .starts_with("/west/Videos/episode-1/ep-cut-1/Subtitles/0/")
     );
     assert_eq!(sdr.session, "west-sdr-session");
     assert_eq!(sdr.resume, 42.);
-    sdr.reporter.report(PlaybackEvent::Started, 42., false)?;
-    sdr.reporter.report(PlaybackEvent::Stopped, 47., false)?;
+    let reporter = sdr.reporter.as_ref().unwrap();
+    reporter.report(PlaybackEvent::Started, 42., false)?;
+    reporter.report(PlaybackEvent::Stopped, 47., false)?;
     let reports = fixture.reports();
     assert_eq!(reports.len(), 2);
     for (prefix, _, payload) in &reports {
@@ -170,11 +178,23 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
     );
     assert!(fixture.reports().is_empty());
 
-    let mut reports = SessionReports::new(Some(sdr.reporter));
+    let renderer = sdr.into_renderer_input();
+    assert!(renderer.is_server_sdr());
+    assert_eq!(renderer.source.id, "unsupported-cut");
+    assert_eq!(renderer.audio_index, Some(3));
+    assert!(renderer.seekable);
+    let before_retry = recent_calls().len();
+    assert!(renderer.request_server_sdr().is_err());
+    assert_eq!(recent_calls().len(), before_retry);
+    let mut reports = SessionReports::new(renderer.reporter);
     let now = Instant::now();
-    assert!(reports.observe(false, sdr.resume, false, now).is_none());
+    assert!(
+        reports
+            .observe(false, renderer.resume, false, now)
+            .is_none()
+    );
     reports
-        .observe(true, sdr.resume, false, now)
+        .observe(true, renderer.resume, false, now)
         .unwrap()
         .deliver()?;
     assert!(
@@ -191,7 +211,7 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
     for ((prefix, _, body), position) in recorded.iter().zip([420_000_000, 450_000_000]) {
         assert_eq!(prefix, "west");
         assert_eq!(body["ItemId"], "fallback-film");
-        assert_eq!(body["PlaySessionId"], sdr.session);
+        assert_eq!(body["PlaySessionId"], renderer.session);
         assert_eq!(body["MediaSourceId"], "unsupported-cut");
         assert_eq!(body["PositionTicks"], position);
         assert_eq!(body["PlayMethod"], "Transcode");
@@ -207,6 +227,7 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
     let PlaybackRequest::Original(original) = prepared.request else {
         panic!("Expected the direct-play edition")
     };
+    assert!(!original.is_server_sdr());
     assert_eq!(original.source.id, "cut");
     assert_eq!(&recent_calls()[before..], &[("west".into(), None, false)]);
 
