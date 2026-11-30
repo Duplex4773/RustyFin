@@ -4,7 +4,6 @@ import argparse
 import json
 from pathlib import Path
 from threading import Thread
-from time import sleep
 
 from PIL import ImageStat
 import phone_flow as flow
@@ -73,15 +72,25 @@ def open_title(phone, port):
     raise AssertionError("Fixture movie was missing")
 
 
-def capture_picture(phone, path):
-    phone.click("Hide controls")
-    sleep(0.4)
+def decoded_picture(phone):
     frame = phone.screen()
     w, h = frame.size
-    frame.save(path)
     picture = frame.crop((w // 3, h // 4, 2 * w // 3, 2 * h // 3))
     stats = ImageStat.Stat(picture)
-    assert w > h and max(stats.mean) > 25 and max(stats.stddev) > 8, stats.mean
+    return frame, stats, w > h and max(stats.mean) > 25 and max(stats.stddev) > 8
+
+
+def capture_picture(phone, path):
+    phone.click("Hide controls")
+    stats = None
+
+    def frame_ready():
+        nonlocal stats
+        frame, stats, visible = decoded_picture(phone)
+        frame.save(path)
+        return visible
+
+    flow.wait_for(frame_ready, "The video Surface did not show a decoded Profile 5 frame", timeout=12)
     tap_desc(phone, "Show controls")
     return {"mean_rgb": stats.mean, "rgb_stddev": stats.stddev}
 
@@ -96,8 +105,20 @@ def exercise(phone, fixture, args):
         flow.wait_for(lambda: any(node.get("checkable") == "true" and node.get("checked") == "true"
                                   for node in phone.ui()), "Native MediaCodec was not selected")
     phone.click("Play")
-    phone.wait("Pause")
-    phone.shell("cmd", "media_session", "dispatch", "pause")
+    if not args.baseline:
+        phone.wait("Dolby Vision → SDR")
+    flow.wait_for(lambda: decoded_picture(phone)[2], "The player did not draw an initial Profile 5 frame", timeout=12)
+
+    def pause_when_ready():
+        button = next((node for node in phone.ui()
+                       if "Pause" in (node.get("text"), node.get("content-desc"))
+                       and node.get("enabled") == "true"), None)
+        if button is None:
+            return False
+        phone.tap(button)
+        return True
+
+    flow.wait_for(pause_when_ready, "The player's Pause button did not become available")
     phone.wait("Play")
     if not args.baseline:
         phone.wait("Dolby Vision → SDR")
@@ -107,7 +128,14 @@ def exercise(phone, fixture, args):
             phone.wait("Play")
             phone.wait("Dolby Vision → SDR")
             result["after_recreation"] = capture_picture(phone, args.output / "profile5-recreated.png")
-    phone.shell("input", "keyevent", "4")
+            recreated_layers = phone.video_layers()
+        flow.wait_for(lambda: bool(phone.video_layers() - recreated_layers),
+                      "Restoring the theme did not replace the Surface")
+        phone.wait("Play")
+        phone.wait("Dolby Vision → SDR")
+        phone.click("Back")
+    else:
+        phone.shell("input", "keyevent", "4")
     flow.wait_for(lambda: any(route.endswith("Stopped") for route, _ in fixture.events),
                   "Profile 5 playback did not report Stopped")
     assert sum(route == "Sessions/Playing" for route, _ in fixture.events) == 1
