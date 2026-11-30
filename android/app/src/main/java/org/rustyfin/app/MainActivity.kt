@@ -504,41 +504,43 @@ private fun VideoScreen(model: PhoneModel, title: Title) {
             val width = minOf(maxWidth, maxHeight * ratio)
             Modifier.align(Alignment.Center).size(width, width / ratio)
         } else Modifier.fillMaxSize()
-        AndroidView(
-            factory = { context ->
-                FrameLayout(context).apply {
-                    fun addSurface(subtitle: Boolean) {
-                        addView(SurfaceView(context).apply {
-                            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                            if (subtitle) {
-                                setZOrderMediaOverlay(true)
-                                holder.setFormat(PixelFormat.TRANSLUCENT)
-                            }
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                private var token = 0L
-
-                                override fun surfaceCreated(holder: SurfaceHolder) {
-                                    token = NativeSurface.retain(holder.surface)
+        key(model.nativePlayback) {
+            AndroidView(
+                factory = { context ->
+                    FrameLayout(context).apply {
+                        fun addSurface(subtitle: Boolean) {
+                            addView(SurfaceView(context).apply {
+                                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                                if (subtitle) {
+                                    setZOrderMediaOverlay(true)
+                                    holder.setFormat(PixelFormat.TRANSLUCENT)
                                 }
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    private var token = 0L
 
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                    if (token != 0L) model.resized(Output(token, width, height), subtitle)
-                                }
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        token = NativeSurface.retain(holder.surface)
+                                    }
 
-                                override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                    if (token != 0L) model.surfaceDestroyed(token)
-                                    token = 0L
-                                }
-                            })
-                        }, FrameLayout.LayoutParams(-1, -1))
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                        if (token != 0L) model.resized(Output(token, width, height), subtitle)
+                                    }
+
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        if (token != 0L) model.surfaceDestroyed(token)
+                                        token = 0L
+                                    }
+                                })
+                            }, FrameLayout.LayoutParams(-1, -1))
+                        }
+                        addSurface(false)
+                        if (model.nativePlayback) addSurface(true)
                     }
-                    addSurface(false)
-                    if (model.nativePlayback) addSurface(true)
-                }
-            },
-            modifier = surfaceBounds,
-            update = { view -> view.keepScreenOn = status?.paused == false },
-        )
+                },
+                modifier = surfaceBounds,
+                update = { view -> view.keepScreenOn = status?.paused == false },
+            )
+        }
         PlaybackOverlay(model, title, displayHdr10Plus)
     }
 }

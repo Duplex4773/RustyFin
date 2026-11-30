@@ -11,7 +11,7 @@ use jni::{
 use libloading::{Library, Symbol};
 use rustyfin_core::{
     downloads::Coordinator,
-    jellyfin::{Chapter, MediaChoice, OriginalPlayback, Segment},
+    jellyfin::{Chapter, MediaChoice, OriginalPlayback, Segment, hdr::VideoFacts},
     preferences::{self, MpvSettings, Shader},
     session::{
         EndAction, PendingReport, ReportQueue, ResumeState, SessionReports, SessionRules,
@@ -98,6 +98,44 @@ pub extern "system" fn Java_org_rustyfin_app_NativeSurface_release(
 
 struct Renderer(Mpv);
 
+#[derive(Clone, Copy)]
+enum VideoOutput {
+    Gpu,
+    DolbyVisionSdr,
+    Native,
+}
+
+impl VideoOutput {
+    fn for_request(request: &OriginalPlayback, native: bool) -> Self {
+        let facts =
+            VideoFacts::from_streams(request.source.media_streams.as_deref().unwrap_or(&[]));
+        if facts.dolby.is_some_and(|dolby| {
+            dolby.profile() == Some(5)
+                || (dolby.profile().is_none() && !dolby.has_standard_base_layer())
+        }) {
+            // Profile 5 needs its RPU for color conversion. Keep it with the software decoder
+            // and let libplacebo reshape the Dolby Vision signal before mapping it to SDR.
+            Self::DolbyVisionSdr
+        } else if native {
+            Self::Native
+        } else {
+            Self::Gpu
+        }
+    }
+
+    fn mpv_name(self) -> &'static str {
+        match self {
+            Self::Gpu => "gpu",
+            Self::DolbyVisionSdr => "gpu-next",
+            Self::Native => "mediacodec_embed",
+        }
+    }
+
+    fn is_native(self) -> bool {
+        matches!(self, Self::Native)
+    }
+}
+
 // Android serializes all renderer entry points and explicit teardown on one executor.
 // The client API is thread-safe, and this host does not use the libmpv render API.
 unsafe impl Send for Renderer {}
@@ -105,7 +143,7 @@ unsafe impl Send for Renderer {}
 impl Renderer {
     fn open(
         request: &OriginalPlayback,
-        native: bool,
+        output: VideoOutput,
         surface: &GlobalRef,
         overlay: Option<&GlobalRef>,
         shader_directory: &Path,
@@ -118,13 +156,27 @@ impl Renderer {
             ("ytdl", "no"),
             ("gpu-context", "android"),
             ("gpu-api", "opengl"),
-            ("hwdec", if native { "mediacodec" } else { "no" }),
-            ("vo", if native { "mediacodec_embed" } else { "gpu" }),
+            (
+                "hwdec",
+                if output.is_native() {
+                    "mediacodec"
+                } else {
+                    "no"
+                },
+            ),
+            ("vo", output.mpv_name()),
             ("idle", "yes"),
         ]
         .map(|(key, value)| (key.into(), value.into()))
         .to_vec();
         options.push(("wid".into(), window_id(surface)));
+        if matches!(output, VideoOutput::DolbyVisionSdr) {
+            options.extend([
+                ("target-prim".into(), "bt.709".into()),
+                ("target-trc".into(), "srgb".into()),
+                ("target-colorspace-hint".into(), "no".into()),
+            ]);
+        }
         if request.resume > 0.0
             && request.format.eq_ignore_ascii_case("mkv")
             && request.subtitle_index.is_some()
@@ -312,6 +364,8 @@ pub struct ChapterCue {
 #[derive(uniffi::Record)]
 pub struct PlaybackInfo {
     pub seekable: bool,
+    pub native_output: bool,
+    pub dolby_vision_sdr: bool,
     pub bitrate: Option<u64>,
     pub format: String,
     pub chapters: Vec<ChapterCue>,
@@ -378,7 +432,7 @@ struct Session {
     downloads: Coordinator,
     surfaces: Option<(u64, Option<u64>)>,
     surface_refs: Option<(GlobalRef, Option<GlobalRef>)>,
-    native: bool,
+    output: VideoOutput,
     renderer_ready: bool,
     rendered: bool,
     played: bool,
@@ -447,7 +501,7 @@ impl Session {
         }
         // Park the GPU output without reopening the file or dropping its subtitle decoder.
         let parked = keep_decoder
-            && !self.native
+            && !self.output.is_native()
             && self.renderer.as_ref().is_some_and(|renderer| {
                 renderer.0.set_paused(true).is_ok() && renderer.property(c"vo", "null").is_ok()
             });
@@ -565,6 +619,7 @@ impl Prepared {
         queue: Vec<Title>,
     ) -> Arc<Player> {
         let request = self.request.clone();
+        let output = VideoOutput::for_request(&request, native);
         Arc::new(Player(Mutex::new(Session {
             renderer: None,
             rules: SessionRules::default(),
@@ -591,7 +646,7 @@ impl Prepared {
             request,
             surfaces: None,
             surface_refs: None,
-            native,
+            output,
             renderer_ready: false,
             rendered: false,
             played: false,
@@ -621,7 +676,7 @@ impl Player {
         if session.ended {
             return Ok(());
         }
-        if session.native != overlay.is_some() {
+        if session.output.is_native() != overlay.is_some() {
             return Err(failure(
                 "The native video and subtitle surfaces must be attached together.",
             ));
@@ -656,7 +711,7 @@ impl Player {
                 session.user_paused && session.played && session.request.seekable;
             let rebound = resize(renderer)
                 .and_then(|()| renderer.property(c"options/wid", &window_id(&surface)))
-                .and_then(|()| renderer.property(c"vo", "gpu"))
+                .and_then(|()| renderer.property(c"vo", session.output.mpv_name()))
                 .and_then(|()| {
                     // libmpv refreshes playback when the output changes. Use the position
                     // captured before parking so neither output's refresh can advance it.
@@ -675,7 +730,7 @@ impl Player {
         }
         let mut request = session.request.clone();
         request.resume = session.position;
-        let shader = if session.native {
+        let shader = if session.output.is_native() {
             PlayerShader::Off
         } else {
             session.options.shader
@@ -687,7 +742,7 @@ impl Player {
         let mut renderer = action(
             Renderer::open(
                 &request,
-                session.native,
+                session.output,
                 &surface,
                 overlay_surface.as_ref(),
                 &session.shader_directory,
@@ -698,9 +753,11 @@ impl Player {
         )?;
         action(resize(&renderer), "Could not size the playback surfaces.")?;
         action(
-            session
-                .options
-                .apply(PlaybackOptions::default(), &renderer.0, session.native),
+            session.options.apply(
+                PlaybackOptions::default(),
+                &renderer.0,
+                session.output.is_native(),
+            ),
             "Could not restore playback settings.",
         )?;
         action(renderer.0.load(), "Could not open the original file.")?;
@@ -754,6 +811,8 @@ impl Player {
         let session = self.0.lock().unwrap();
         PlaybackInfo {
             seekable: session.request.seekable,
+            native_output: session.output.is_native(),
+            dolby_vision_sdr: matches!(session.output, VideoOutput::DolbyVisionSdr),
             bitrate: session.request.source.bitrate,
             format: session.request.format.clone(),
             chapters: session
@@ -783,7 +842,7 @@ impl Player {
             return Err(failure("This playback setting is out of range."));
         }
         options.volume = action(playback_volume(options.volume), "Invalid volume.")?;
-        if session.native {
+        if session.output.is_native() {
             options.shader = PlayerShader::Off;
             options.fill = false;
             options.zoom = 1.0;
@@ -795,7 +854,7 @@ impl Player {
                 "Could not load the bundled shader.",
             )?;
         }
-        let native = session.native;
+        let native = session.output.is_native();
         if let Some(renderer) = &mut session.renderer {
             action(
                 options.apply(old, &renderer.0, native),

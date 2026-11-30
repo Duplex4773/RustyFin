@@ -292,7 +292,7 @@ def main():
         original, diagnostics = create_media(Path(temp), args.ffmpeg)
         (args.output / "hdr10plus-probe.mkv").write_bytes(original)
         (args.output / "source-trace.txt").write_text(diagnostics, encoding="utf-8")
-        with flow.Jellyfin({"hdr": original}) as fixture:
+        with flow.Jellyfin({"hdr": original}, phone.version()) as fixture:
             film = fixture.film
             fixture.film = lambda: {**film(), "RunTimeTicks": SECONDS * 10_000_000}
             port = fixture.server_port

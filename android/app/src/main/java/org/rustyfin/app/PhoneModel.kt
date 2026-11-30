@@ -106,6 +106,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var libraryGeneration = 0
     private var openedFrom: GridAnchor? = null
     private var playingOffline = false
+    private var preferNativePlayback = false
     private var downloadsWorker: Job? = null
     private var maintenanceWorker: Job? = null
     private var transfer: DownloadTransfer? = null
@@ -489,13 +490,14 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         transition: PlayerStatus? = null,
     ) {
         val expected = player
-        val current = try {
+        val (current, info, tracks) = try {
             withContext(playerIo) {
                 if (!NativeSurface.configure(app)) {
                     throw BridgeException.Failed("Android could not initialize the native media libraries.")
                 }
-                prepared.player(native, transition?.options,
+                val next = prepared.player(native, transition?.options,
                     app.cacheDir.resolve("mpv-shaders").path, transition?.queue.orEmpty())
+                Triple(next, next.info(), next.tracks())
             }
         } finally {
             prepared.close()
@@ -507,15 +509,17 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         if (transition != null && sleepTimer == SleepTimer.END) sleepTimer = SleepTimer.OFF
         player = current
         status = null
-        nativePlayback = native
+        preferNativePlayback = native
+        if (nativePlayback != info.nativeOutput) {
+            output = null
+            subtitleOutput = null
+        }
+        nativePlayback = info.nativeOutput
         playingOffline = offline
         playingTitle = title
-        playbackInfo = null
+        playbackInfo = info
         playbackEpisodes = null
         episodeLoad?.cancel()
-        val (info, tracks) = withContext(playerIo) { current.info() to current.tracks() }
-        if (player !== current) return
-        playbackInfo = info
         playbackTracks = tracks
         mediaSession.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title.name).build())
         mediaSession.isActive = true
@@ -542,7 +546,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                         }
                         // Drain this session's reports before preparing or attaching its successor.
                         val offline = playingOffline
-                        val native = nativePlayback
+                        val native = preferNativePlayback
                         withContext(playerIo) { current.stop() }
                         if (player !== current) break
                         try {

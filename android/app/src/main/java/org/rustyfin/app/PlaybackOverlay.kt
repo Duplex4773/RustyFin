@@ -2,24 +2,38 @@ package org.rustyfin.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -30,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.rustyfin.bridge.PlaybackInfo
 import org.rustyfin.bridge.PlaybackOptions
@@ -71,6 +86,10 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
         fromSettings = false
     }
     fun openPane(next: PlayerPane) {
+        if (pane == next) {
+            closePane()
+            return
+        }
         fromSettings = pane == PlayerPane.SETTINGS && next != PlayerPane.SETTINGS
         pane = next
         if (next == PlayerPane.EPISODES) model.loadPlaybackEpisodes()
@@ -107,7 +126,16 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
             }
         }
         LaunchedEffect(subtitlePosition, title.key) { model.subtitlePosition(subtitlePosition) }
-        val compact = maxWidth < 690.dp || density.fontScale > 1.3f
+        val showEpisodeSkips = maxWidth >= 520.dp
+        val splitControls = maxWidth < 380.dp
+        val metrics = status?.metrics?.let { metrics ->
+            listOfNotNull(
+                metrics.size, metrics.fps?.toDoubleOrNull()?.let { "${metricNumber(it)} fps" },
+                metrics.decoder?.let { if (it == "no") "Software decode" else it },
+                metrics.dropped?.let { "${it} dropped" },
+                metrics.buffer?.toDoubleOrNull()?.let { "${metricNumber(it)} s buffered" },
+            ).joinToString(" · ")
+        }
         val pictureAction = if (locked || !controls) {
             Modifier.clickable(
                 interactionSource = null, indication = null, role = Role.Button,
@@ -143,10 +171,10 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                 Modifier.align(Alignment.TopStart)
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.80f), Color.Transparent)))
-                    .padding(start = 12.dp, end = if (pane == null) 12.dp else panelWidth + 28.dp, top = 4.dp),
+                    .padding(start = 8.dp, end = if (pane != null && maxWidth >= 480.dp) panelWidth + 24.dp else 8.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { goBack() }) { Text("‹ Back") }
+                PlayerAction(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onClick = ::goBack)
                 Column(Modifier.weight(1f)) {
                     Text(title.name, color = Color.White, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
@@ -155,12 +183,14 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                         val decoder = status?.hardwareDecoder ?: "pending"
                         val transfer = status?.sourceTransfer ?: "unknown"
                         val display = if (displayHdr10Plus) "HDR10+ advertised" else "HDR10+ unavailable"
-                        Text("$route · $decoder · Source $transfer · Display $display",
-                            color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        PlayerReadout("$route · $decoder · Source $transfer · Display $display")
+                    } else if (info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
+                        PlayerReadout("Dolby Vision → SDR")
                     }
+                    metrics?.takeIf { it.isNotEmpty() }?.let { PlayerReadout(it) }
                 }
                 if (pane == null) {
-                    TextButton(onClick = { controls = false }) { Text("Hide controls") }
+                    PlayerAction(Icons.Outlined.KeyboardArrowDown, "Hide controls") { controls = false }
                 }
             }
             if (status?.offerNext == true && pane == null) {
@@ -173,26 +203,17 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                 }
             }
             TransportBar(
-                model, status, info, compact, pane, ::openPane,
+                model, status, info, showEpisodeSkips, splitControls, pane, ::openPane,
                 Modifier.align(Alignment.BottomCenter).onSizeChanged { transportHeight = it.height },
             )
         }
 
-        status?.metrics?.let { metrics ->
-            val values = listOfNotNull(
-                metrics.size, metrics.fps?.toDoubleOrNull()?.let { "${metricNumber(it)} fps" },
-                metrics.decoder?.let { if (it == "no") "Software decode" else it },
-                metrics.dropped?.let { "$it dropped" },
-                metrics.buffer?.toDoubleOrNull()?.let { "${metricNumber(it)} s buffered" },
-            )
-            if (values.isNotEmpty() && !locked) {
-                Surface(
-                    Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = if (controls) 60.dp else 16.dp),
-                    color = Color.Black.copy(alpha = 0.76f), shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text(values.joinToString(" · "), Modifier.padding(8.dp),
-                        style = MaterialTheme.typography.labelMedium, color = Color.White)
-                }
+        if (!controls && !locked && !metrics.isNullOrEmpty()) {
+            Surface(
+                Modifier.align(Alignment.TopStart).padding(12.dp),
+                color = Color.Black.copy(alpha = 0.76f), shape = RoundedCornerShape(8.dp),
+            ) {
+                Box(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) { PlayerReadout(metrics) }
             }
         }
 
@@ -219,99 +240,145 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
 }
 
 @Composable
+private fun PlayerReadout(text: String) {
+    Text(text, color = Color.White.copy(alpha = 0.86f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.labelMedium)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun TransportBar(
     model: PhoneModel,
     status: PlayerStatus?,
     info: PlaybackInfo?,
-    compact: Boolean,
+    showEpisodeSkips: Boolean,
+    splitControls: Boolean,
     pane: PlayerPane?,
     open: (PlayerPane) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var dragPosition by remember { mutableStateOf<Float?>(null) }
     val duration = status?.duration?.toFloat()?.coerceAtLeast(0f) ?: 0f
-    val position = dragPosition ?: status?.position?.toFloat() ?: 0f
+    val limit = duration.coerceAtLeast(1f)
+    val position = (dragPosition ?: status?.position?.toFloat() ?: 0f).coerceIn(0f, limit)
     val ready = status?.playing == true
     val seekable = ready && info?.seekable == true && duration > 0f
     val next = info?.next != null || status?.queue?.isNotEmpty() == true
+    val accent = MaterialTheme.colorScheme.primary
+    val paused = status?.paused == true
+    val transport: @Composable () -> Unit = {
+        if (showEpisodeSkips && info?.previous != null) {
+            PlayerAction(PlaybackIcons.Previous, "Previous episode", ready, onClick = model::playPrevious)
+        }
+        PlayerAction(PlaybackIcons.BackTen, "Back 10 seconds", seekable) {
+            model.seek((status?.position ?: 0.0) - 10)
+        }
+        FilledIconButton(
+            onClick = model::pause, enabled = ready, modifier = Modifier.size(52.dp),
+        ) {
+            Icon(if (paused) Icons.Filled.PlayArrow else PlaybackIcons.Pause, if (paused) "Play" else "Pause")
+        }
+        PlayerAction(PlaybackIcons.ForwardTen, "Forward 10 seconds", seekable) {
+            model.seek((status?.position ?: 0.0) + 10)
+        }
+        if (showEpisodeSkips && next && status?.offerNext != true) {
+            PlayerAction(PlaybackIcons.Next, "Next episode", ready, onClick = model::playNext)
+        }
+    }
+    val tools: @Composable () -> Unit = {
+        if (model.playbackTracks.audio.size > 1) {
+            PlayerAction(PlaybackIcons.Audio, "Audio: ${status?.audioLabel ?: "Default"}", ready,
+                selected = pane == PlayerPane.AUDIO) { open(PlayerPane.AUDIO) }
+        }
+        if (status.hasCaptions(model)) {
+            PlayerAction(PlaybackIcons.Captions, "Captions: ${status?.subtitleLabel ?: "Off"}", ready,
+                selected = pane == PlayerPane.SUBTITLES ||
+                    status?.subtitleLabel?.let { it != "Off" } == true) { open(PlayerPane.SUBTITLES) }
+        }
+        if (model.playingTitle?.kind == "Episode") {
+            PlayerAction(Icons.AutoMirrored.Outlined.List, "Episodes", ready,
+                selected = pane == PlayerPane.EPISODES) { open(PlayerPane.EPISODES) }
+        }
+        PlayerAction(Icons.Outlined.Settings, "Settings", ready, selected = pane == PlayerPane.SETTINGS) {
+            open(PlayerPane.SETTINGS)
+        }
+    }
     Column(
         modifier.fillMaxWidth()
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.94f))))
-            .padding(horizontal = 14.dp, vertical = 3.dp),
+            .padding(horizontal = 14.dp, vertical = 4.dp),
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(clock(position.toDouble()), color = Color.White, style = MaterialTheme.typography.labelMedium)
-            Text("−${clock((duration - position).toDouble())}", color = Color.White,
-                style = MaterialTheme.typography.labelMedium)
-        }
-        Box {
             if (duration > 0f) {
-                val buffered = ((status?.bufferedEnd ?: 0.0) / duration).toFloat().coerceIn(0f, 1f)
-                LinearProgressIndicator(
-                    progress = { buffered }, modifier = Modifier.align(Alignment.Center)
-                        .fillMaxWidth().padding(horizontal = 12.dp).height(4.dp),
-                    color = Color.White.copy(alpha = 0.40f), trackColor = Color.White.copy(alpha = 0.22f),
-                )
+                Text("−${clock((duration - position).toDouble())}", color = Color.White,
+                    style = MaterialTheme.typography.labelMedium)
             }
-            Slider(
-                modifier = Modifier.fillMaxWidth().height(48.dp).semantics(mergeDescendants = true) {
-                    contentDescription = "Playback position"
-                    stateDescription = "${clock(position.toDouble())} of ${clock(duration.toDouble())}"
-                },
-                value = position.coerceIn(0f, duration.coerceAtLeast(1f)),
-                enabled = seekable, valueRange = 0f..duration.coerceAtLeast(1f),
-                colors = SliderDefaults.colors(inactiveTrackColor = Color.Transparent),
-                onValueChange = { dragPosition = it },
-                onValueChangeFinished = { dragPosition?.let { model.seek(it.toDouble()) }; dragPosition = null },
-            )
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (!compact && info?.previous != null) {
-                TextButton(onClick = model::playPrevious, enabled = ready) { Text("Previous") }
-            }
-            TextButton(onClick = { model.seek((status?.position ?: 0.0) - 10) }, enabled = seekable) {
-                Text("‹ 10 s")
-            }
-            Button(onClick = model::pause, enabled = ready) {
-                Text(if (status?.paused == true) "Play" else "Pause")
-            }
-            TextButton(onClick = { model.seek((status?.position ?: 0.0) + 10) }, enabled = seekable) {
-                Text("10 s ›")
-            }
-            if (!compact && next) {
-                TextButton(onClick = model::playNext, enabled = ready) { Text("Next") }
-            }
-            Spacer(Modifier.weight(1f))
-            if (!compact && pane == null) {
-                if (model.playbackTracks.audio.size > 1) {
-                    TextButton(onClick = { open(PlayerPane.AUDIO) }, enabled = ready) {
-                        Text("Audio: ${status?.audioLabel ?: "Default"}",
-                            Modifier.widthIn(max = 118.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                if (model.playbackTracks.subtitles.isNotEmpty() || model.nativePlayback || status?.subtitleLabel != "Off") {
-                    TextButton(onClick = { open(PlayerPane.SUBTITLES) }, enabled = ready) {
-                        Text("Captions: ${status?.subtitleLabel ?: "Off"}",
-                            Modifier.widthIn(max = 145.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            if (model.playingTitle?.kind == "Episode") {
-                TextButton(onClick = { open(PlayerPane.EPISODES) }, enabled = ready) {
-                    Text("Episodes")
-                }
-            }
-            if (pane == PlayerPane.SETTINGS) {
-                FilledTonalButton(onClick = { open(PlayerPane.SETTINGS) }, enabled = ready,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                        contentColor = MaterialTheme.colorScheme.primary,
-                    )) { Text("Settings") }
-            } else {
-                TextButton(onClick = { open(PlayerPane.SETTINGS) }, enabled = ready) { Text("Settings") }
+        Slider(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+                contentDescription = "Playback position"
+                stateDescription = "${clock(position.toDouble())} of ${clock(duration.toDouble())}"
+            },
+            value = position,
+            enabled = seekable,
+            valueRange = 0f..limit,
+            onValueChange = { dragPosition = it },
+            onValueChangeFinished = { dragPosition?.let { model.seek(it.toDouble()) }; dragPosition = null },
+            thumb = {
+                Box(Modifier.size(14.dp).background(if (seekable) accent else Color.LightGray, CircleShape))
+            },
+            track = {
+                PlaybackTrack(it.value / limit, (status?.bufferedEnd ?: 0.0).toFloat() / limit, accent)
+            },
+        )
+        if (splitControls) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically) { transport() }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { tools() }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                transport()
+                Spacer(Modifier.weight(1f))
+                tools()
             }
         }
     }
+}
+
+@Composable
+private fun PlaybackTrack(played: Float, buffered: Float, accent: Color) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+        fun band(fraction: Float, color: Color) {
+            val width = size.width * fraction.coerceIn(0f, 1f)
+            drawRoundRect(color, topLeft = Offset(if (rtl) size.width - width else 0f, 0f),
+                size = Size(width, size.height), cornerRadius = CornerRadius(size.height / 2))
+        }
+        band(1f, Color.White.copy(alpha = 0.26f))
+        band(buffered, Color.White.copy(alpha = 0.50f))
+        band(played, accent)
+    }
+}
+
+@Composable
+private fun PlayerAction(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean = true,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    IconButton(
+        onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)
+            .semantics { if (selected) this.selected = true },
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
+            contentColor = if (selected) accent else Color.White,
+            disabledContentColor = Color.White.copy(alpha = 0.38f),
+        ),
+    ) { Icon(icon, label) }
 }
 
 @Composable
@@ -339,7 +406,7 @@ private fun PlaybackSheet(
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(pane.title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = close) { Text("Close") }
+                IconButton(onClick = close) { Icon(Icons.Outlined.Close, "Close") }
             }
             HorizontalDivider()
             key(pane) {
@@ -410,6 +477,9 @@ private fun PlaybackSheet(
                         }
                         PlayerPane.QUALITY -> {
                             Readout("Source", "Original file")
+                            if (info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
+                                Readout("Video output", "Dolby Vision → SDR")
+                            }
                             info?.format?.takeIf { it.isNotBlank() }?.let { Readout("Container", it.uppercase(Locale.ROOT)) }
                             info?.bitrate?.takeIf { it > 0uL }?.let { Readout("Bitrate", bitrate(it)) }
                         }
