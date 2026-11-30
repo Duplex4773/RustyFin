@@ -1,6 +1,7 @@
 #[cfg_attr(windows, path = "platform/windows/credentials.rs")]
 #[cfg_attr(target_os = "linux", path = "platform/linux/credentials.rs")]
 mod credentials;
+mod hardware_codecs;
 mod jellyfin;
 mod navigation_icons;
 mod player;

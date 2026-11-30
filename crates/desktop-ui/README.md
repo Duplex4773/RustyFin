@@ -20,6 +20,10 @@ For a separate Linux launcher, use a Git dependency with the full handoff SHA. C
 
 Both desktop hosts try hardware-decoded Direct Play for online video and negotiate at most one H.264/AAC SDR stream for the selected edition if hardware decoding is unavailable or Jellyfin declines Direct Play. libmpv tries its enabled hardware backends. The UI waits for a decoded video frame before reporting that playback started. Repeated hardware decode failures before the first frame can trigger the same one-time server fallback. HTTP errors follow normal playback recovery. Windows checks the D3D11 device's decoder support before opening native Dolby Vision and can try mpv if Media Foundation cannot play that route. The optional **Video codecs** settings request an SDR transcode up front for AV1 or HEVC. Quality and Performance identify the active stream.
 
+## Hardware codec support
+
+**Settings → Video playback → Supported codecs** queries the installed drivers in the background and displays the results by adapter and API. Windows uses Direct3D 11. Linux uses VA-API on accessible DRM render nodes and NVIDIA NVDEC when the CUDA and NVDEC driver libraries are available. A GPU can appear under both Linux APIs. The list shows reported profiles or formats and leaves the existing Direct Play and transcode policy in place. Use Refresh codec support after changing drivers or adapters.
+
 ## Linux host boundary
 
 The Linux adapter uses the shared libmpv OpenGL bindings with EGL and presents a frame under the shared OSD. A software renderer is available when a GPU context cannot be created. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.

@@ -642,6 +642,12 @@ impl Library {
             }
             group().child(video_output).child(options(screens))
         };
+        let video_codecs = video_codecs.child(self.category(
+            SettingsPage::Codecs,
+            VIDEO,
+            "View hardware decoding support by GPU",
+            cx,
+        ));
         let scaling = self.scaling_settings(cx);
         let mut section_card = |name, body| self.settings_section(name, body, cx);
         section_stack()

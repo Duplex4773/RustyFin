@@ -17,6 +17,7 @@ mod controller_search;
 mod editor;
 mod explore;
 mod format_strip;
+mod hardware_codecs;
 mod library_media;
 mod live;
 mod music;

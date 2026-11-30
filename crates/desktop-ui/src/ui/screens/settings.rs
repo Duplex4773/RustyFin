@@ -4,6 +4,7 @@ use super::*;
 pub(in crate::ui) enum SettingsPage {
     Overview,
     Playback,
+    Codecs,
     Display,
     Services,
     Profiles,
@@ -16,6 +17,7 @@ impl SettingsPage {
         match self {
             Self::Overview => "Settings",
             Self::Playback => "Video playback",
+            Self::Codecs => "Supported codecs",
             Self::Display => "Playback display",
             Self::Services => "Services",
             Self::Profiles => "Profiles",
@@ -301,7 +303,7 @@ fn arrow() -> Div {
 }
 
 impl Library {
-    fn category(
+    pub(super) fn category(
         &self,
         page: SettingsPage,
         glyph: &'static str,
@@ -309,7 +311,14 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         self.settings_row(cx, page.title(), glyph, page.title(), description, arrow())
-            .on_click(cx.listener(move |s, _, w, cx| s.navigate(Screen::Settings(page), w, cx)))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.navigate(Screen::Settings(page), w, cx);
+                if page == SettingsPage::Codecs
+                    && matches!(s.hardware_codec_scan, crate::hardware_codecs::Scan::Pending)
+                {
+                    s.scan_hardware_codecs(w, cx);
+                }
+            }))
     }
 
     fn settings_overview(&self, wide: bool, cx: &mut Context<Self>) -> Div {
@@ -526,6 +535,7 @@ impl Library {
             SettingsPage::Home => self.home_settings(wide, cx),
             SettingsPage::Display => card(self.display_settings(cx).px_4().py_3()),
             SettingsPage::Playback => self.playback_settings(cx),
+            SettingsPage::Codecs => self.hardware_codec_settings(cx),
             SettingsPage::Services => section_stack()
                 .child(card(self.seerr_settings(cx)))
                 .child(card(self.anime_settings(cx)))

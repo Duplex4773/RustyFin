@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.23 - 2026-11-30
+
+- Add Supported codecs under Video playback. Show the hardware decoding profiles reported by each GPU driver on Windows and Linux.
+
 ## 0.1.22 - 2026-11-30
 
 - Resume video-only AV1 through one Jellyfin transcode when Windows mpv stops after a hardware decoder failure and before producing a video frame.
