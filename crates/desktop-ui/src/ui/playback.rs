@@ -5,7 +5,7 @@ use crate::{
     preferences::{self, Shader},
 };
 use rustyfin_core::session::SessionRules;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, num::NonZeroU32};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlayerMenu {
@@ -174,6 +174,7 @@ pub(super) struct Retry {
     pub resume: rustyfin_core::session::ResumeState,
     pub offline: Option<crate::jellyfin::offline::Download>,
     pub dolby: bool,
+    pub bitrate_limit: Option<NonZeroU32>,
 }
 pub(super) struct Prepared {
     item: Item,
@@ -186,6 +187,12 @@ pub(super) struct Prepared {
 }
 
 const PLAYBACK_POLICY: PlaybackPolicy = PlaybackPolicy::PreferOriginal;
+
+#[derive(Clone, Copy)]
+enum StreamChange {
+    Tracks,
+    Quality(Option<NonZeroU32>),
+}
 
 fn prefers_transcoding(source: &crate::jellyfin::Source, prefs: &preferences::Preferences) -> bool {
     let mut video = source
@@ -240,6 +247,7 @@ fn prepare(
         PlaybackRequest::Original(original) => PlayRequest::try_from(original)?,
         PlaybackRequest::ServerSdr(sdr) => PlayRequest::from_server_sdr(sdr),
     };
+    request.bitrate_limit = policy.bitrate_limit();
     let mut prefs = prefs;
     if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
         && request
@@ -926,7 +934,9 @@ impl Library {
                     prefs,
                     crate::jellyfin::PlaybackSelection::Saved(retry.choice),
                     sdr,
-                    PLAYBACK_POLICY,
+                    retry
+                        .bitrate_limit
+                        .map_or(PLAYBACK_POLICY, PlaybackPolicy::RequireCappedServerSdr),
                 )?;
                 prepared.request.restore_position(retry.resume);
                 Ok(prepared)
@@ -940,6 +950,9 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.busy {
+            return;
+        }
         let Some(player) = self.player.as_mut().filter(|p| p.status.ready) else {
             return;
         };
@@ -1035,6 +1048,42 @@ impl Library {
             cx.notify();
             return;
         }
+        self.reopen_online_stream(choice, StreamChange::Tracks, w, cx);
+    }
+
+    pub(super) fn change_playback_bitrate(
+        &mut self,
+        limit: Option<NonZeroU32>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(player) = self.player.as_ref().filter(|p| p.status.ready) else {
+            return;
+        };
+        let request = &player.opening_request;
+        if self.busy || !request.can_change_bitrate() || request.bitrate_limit == limit {
+            return;
+        }
+        let choice = MediaChoice {
+            source: Some(request.source.id.clone()),
+            audio: request.audio_index,
+            subtitle: Some(
+                self.controls
+                    .native_subtitle_index
+                    .or(request.subtitle_index)
+                    .unwrap_or(-1),
+            ),
+        };
+        self.reopen_online_stream(choice, StreamChange::Quality(limit), w, cx);
+    }
+
+    fn reopen_online_stream(
+        &mut self,
+        choice: MediaChoice,
+        change: StreamChange,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(server), Some(item), Some(player)) = (
             self.playing
                 .as_ref()
@@ -1054,18 +1103,30 @@ impl Library {
         let sdr = crate::player::sdr_output(w);
         let key = choice.clone();
         let generation = self.generation;
-        let policy = if player.opening_request.server_tone_mapped()
-            && choice.source.as_deref() == Some(player.opening_request.source.id.as_str())
-        {
-            PlaybackPolicy::RequireServerSdr
-        } else {
-            PLAYBACK_POLICY
+        let active = &player.opening_request;
+        let policy = match change {
+            StreamChange::Quality(limit) => {
+                limit.map_or(PLAYBACK_POLICY, PlaybackPolicy::RequireCappedServerSdr)
+            }
+            StreamChange::Tracks => active.bitrate_limit.map_or_else(
+                || {
+                    if active.server_tone_mapped()
+                        && choice.source.as_deref() == Some(active.source.id.as_str())
+                    {
+                        PlaybackPolicy::RequireServerSdr
+                    } else {
+                        PLAYBACK_POLICY
+                    }
+                },
+                PlaybackPolicy::RequireCappedServerSdr,
+            ),
         };
+        self.controls.warning.clear();
         self.work(
             w,
             cx,
             move || {
-                prepare(
+                Ok(prepare(
                     &server,
                     item,
                     None,
@@ -1073,22 +1134,53 @@ impl Library {
                     crate::jellyfin::PlaybackSelection::Explicit(key),
                     sdr,
                     policy,
-                )
+                ))
             },
-            move |s, mut prepared, w, cx| {
+            move |s, prepared, w, cx| {
                 let Some(p) = &s.player else { return Ok(()) };
                 if s.generation != generation {
                     return Ok(());
                 }
+                let mut prepared = match prepared {
+                    Ok(prepared) => prepared,
+                    Err(error) => {
+                        s.controls.warning = match change {
+                            StreamChange::Tracks => format!("Could not switch streams. {error:#}"),
+                            StreamChange::Quality(_) => format!("Quality unchanged. {error:#}"),
+                        };
+                        return Ok(());
+                    }
+                };
                 prepared.request.restore_position(p.resume_state());
                 let open = p.panel_open;
                 let menu = s.controls.menu;
+                let (speed, zoom, delay, subtitle_delay) = (
+                    s.controls.speed,
+                    s.controls.zoom,
+                    s.controls.delay,
+                    s.controls.subtitle_delay,
+                );
                 s.release_player();
                 s.play_prepared(prepared, w, cx)?;
                 if let Some(p) = s.player.as_mut() {
                     p.panel_open = open;
                     s.controls.menu = menu;
                     s.menu_focus.entering.set(open);
+                    if matches!(change, StreamChange::Quality(_)) {
+                        if p.speed(speed).is_ok() {
+                            s.controls.speed = speed;
+                        }
+                        if p.zoom(zoom).is_ok() {
+                            s.controls.zoom = zoom;
+                        }
+                        if p.audio_delay(delay).is_ok() {
+                            s.controls.delay = delay;
+                        }
+                        if p.subtitle_delay(subtitle_delay).is_ok() {
+                            s.controls.subtitle_delay = subtitle_delay;
+                        }
+                        return Ok(());
+                    }
                     preferences::save(
                         &preferences::item_path(&destination.profile_path()?, &id),
                         &choice,

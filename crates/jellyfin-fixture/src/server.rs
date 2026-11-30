@@ -20,6 +20,7 @@ pub struct Call {
     pub byte_range: String,
     pub selected_source: Option<String>,
     pub enable_transcoding: Option<bool>,
+    pub max_streaming_bitrate: Option<u64>,
     pub progress: Option<(u64, bool)>,
     pub device: String,
     pub installation: String,
@@ -207,6 +208,7 @@ fn serve(
         selected_source: query("mediaSourceId")
             .or_else(|| body["MediaSourceId"].as_str().map(str::to_owned)),
         enable_transcoding: body["EnableTranscoding"].as_bool(),
+        max_streaming_bitrate: body["MaxStreamingBitrate"].as_u64(),
         progress: body["PlaybackPositionTicks"]
             .as_u64()
             .zip(body["Played"].as_bool()),
@@ -346,9 +348,26 @@ fn serve(
             {
                 return json_response(req, 400, json!("Expected the West SDR transcode request"));
             }
-            json!({"PlaySessionId": "west-sdr-session", "MediaSources": [{
+            let rate = body["MaxStreamingBitrate"].as_u64().unwrap_or_default();
+            if rate
+                != body["DeviceProfile"]["MaxStreamingBitrate"]
+                    .as_u64()
+                    .unwrap_or_default()
+                || rate < 500_000
+            {
+                return json_response(req, 400, json!("Unexpected bitrate limit"));
+            }
+            let (session, bitrate) = if rate < i32::MAX as u64 {
+                (
+                    format!("west-sdr-{rate}"),
+                    format!("&VideoBitrate={}&AudioBitrate=128000", rate - 128_000),
+                )
+            } else {
+                ("west-sdr-session".to_owned(), String::new())
+            };
+            json!({"PlaySessionId": session, "MediaSources": [{
                 "Id": "ep-cut-1", "SupportsTranscoding": true,
-                "TranscodingUrl": "/Videos/episode-1/master.m3u8?VideoCodec=h264&MediaSourceId=ep-cut-1&PlaySessionId=west-sdr-session"
+                "TranscodingUrl": format!("/Videos/episode-1/master.m3u8?VideoCodec=h264&MediaSourceId=ep-cut-1&PlaySessionId={session}{bitrate}")
             }]})
         }
         ["Items", id, "PlaybackInfo"] => {

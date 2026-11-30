@@ -9,6 +9,7 @@ use rustyfin_core::session::SessionReports;
 use rustyfin_jellyfin_fixture::Fixture;
 use serde_json::json;
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 #[derive(Default)]
 struct Vault(RefCell<Option<Vec<u8>>>);
@@ -345,6 +346,84 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
         ]
     );
     assert_eq!(fixture.reports().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn selecting_a_bitrate_preserves_the_episode_tracks_and_reports_the_new_route() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
+    let item = west.item("episode-1")?;
+    let choice = || {
+        PlaybackSelection::Explicit(MediaChoice {
+            source: Some("ep-cut-1".into()),
+            audio: Some(3),
+            subtitle: Some(0),
+        })
+    };
+    let original = west.prepare_playback(
+        item.clone(),
+        Some(42.),
+        choice(),
+        PlaybackPolicy::PreferOriginal,
+    )?;
+    let PlaybackRequest::Original(original) = original.request else {
+        panic!("expected Direct Play")
+    };
+    let reporter = original.reporter.unwrap();
+    reporter.report(PlaybackEvent::Started, 42., false)?;
+    reporter.report(PlaybackEvent::Stopped, 43.25, true)?;
+
+    let limit = NonZeroU32::new(2_000_000).unwrap();
+    let prepared = west.prepare_playback(
+        item.clone(),
+        Some(43.25),
+        choice(),
+        PlaybackPolicy::RequireCappedServerSdr(limit),
+    )?;
+    let PlaybackRequest::ServerSdr(transcode) = prepared.request else {
+        panic!("bitrate selection must transcode")
+    };
+    assert_eq!(transcode.resume, 43.25);
+    assert_eq!(transcode.audio_index, Some(3));
+    assert_eq!(transcode.subtitle_index, Some(0));
+    assert!(transcode.external_subtitle.is_some());
+    assert!(
+        transcode
+            .url
+            .query_pairs()
+            .any(|(key, value)| key == "VideoBitrate" && value == "1872000")
+    );
+    transcode
+        .reporter
+        .report(PlaybackEvent::Started, 43.25, true)?;
+    transcode
+        .reporter
+        .report(PlaybackEvent::Stopped, 46.0, false)?;
+
+    let original =
+        west.prepare_playback(item, Some(46.0), choice(), PlaybackPolicy::PreferOriginal)?;
+    assert!(matches!(original.request, PlaybackRequest::Original(_)));
+    let calls = fixture.calls();
+    let transcodes: Vec<_> = calls
+        .iter()
+        .filter(|call| call.enable_transcoding == Some(true))
+        .collect();
+    assert_eq!(transcodes.len(), 1);
+    assert_eq!(transcodes[0].max_streaming_bitrate, Some(2_000_000));
+    let reports = fixture.reports();
+    assert_eq!(reports.len(), 4);
+    assert!(
+        reports
+            .iter()
+            .all(|(owner, _, body)| owner == "west" && body["MediaSourceId"] == "ep-cut-1")
+    );
+    assert_eq!(reports[1].1, "Sessions/Playing/Stopped");
+    assert_eq!(reports[1].2["PlayMethod"], "DirectPlay");
+    assert_eq!(reports[2].1, "Sessions/Playing");
+    assert_eq!(reports[2].2["PlayMethod"], "Transcode");
+    assert_eq!(reports[2].2["PositionTicks"], 432_500_000);
     Ok(())
 }
 

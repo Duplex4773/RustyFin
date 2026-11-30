@@ -3,6 +3,7 @@ use crate::{
     jellyfin::Source, player::ShaderStatus, preferences::Shader, ui::playback::PlayerMenu,
 };
 use PlayerMenu::*;
+use std::num::NonZeroU32;
 mod episodes;
 mod file_info;
 
@@ -10,6 +11,9 @@ const ROW: f32 = 38.;
 const HEADER: f32 = 48.;
 const SECONDARY: u32 = BODY;
 const SHADER_READOUT: f32 = 62.;
+const BITRATE_LIMITS: [u32; 8] = [
+    20_000_000, 12_000_000, 8_000_000, 5_000_000, 3_000_000, 2_000_000, 1_000_000, 500_000,
+];
 
 pub(super) fn shader_status_details(status: ShaderStatus) -> (&'static str, String, u32) {
     use rustyfin_mpv::diagnostics::ShaderTone;
@@ -205,6 +209,11 @@ fn playback_quality(
     }
 }
 
+fn bitrate_limit_label(limit: NonZeroU32) -> String {
+    let mbps = f64::from(limit.get()) / 1_000_000.;
+    format!("Up to {mbps} Mbps")
+}
+
 impl Library {
     pub(super) fn current_source(&self) -> Option<&Source> {
         self.player
@@ -295,10 +304,13 @@ impl Library {
         let request = &p.opening_request;
         let (quality, bitrate) =
             playback_quality(request.server_tone_mapped(), request.source.bitrate);
-        let summary = match bitrate {
-            Some(bitrate) => format!("{quality} {bitrate}"),
-            None => quality.into(),
-        };
+        let summary = request.bitrate_limit.map_or_else(
+            || match bitrate {
+                Some(bitrate) => format!("{quality} {bitrate}"),
+                None => quality.into(),
+            },
+            bitrate_limit_label,
+        );
         rows.push(
             self.navigate_setting(Quality, summary, cx)
                 .into_any_element(),
@@ -685,15 +697,60 @@ impl Library {
                 let request = &p.opening_request;
                 let (quality, bitrate) =
                     playback_quality(request.server_tone_mapped(), request.source.bitrate);
-                let mut rows = vec![readout("Quality", quality).into_any_element()];
+                let mut rows = vec![readout("Current", quality).into_any_element()];
                 if let Some(bitrate) = bitrate {
                     rows.push(readout("Bitrate", bitrate).into_any_element());
+                }
+                let can_change_bitrate = request.can_change_bitrate();
+                if can_change_bitrate {
+                    let source_bitrate = request.source.bitrate.filter(|rate| *rate > 0);
+                    let limits = BITRATE_LIMITS
+                        .into_iter()
+                        .filter_map(NonZeroU32::new)
+                        .filter(|limit| {
+                            request.bitrate_limit == Some(*limit)
+                                || source_bitrate
+                                    .is_none_or(|source| u64::from(limit.get()) < source)
+                        });
+                    if self.busy {
+                        rows.push(readout("Status", "Opening stream…").into_any_element());
+                    }
+                    rows.extend(std::iter::once(None).chain(limits.map(Some)).map(|limit| {
+                        let selected = request.bitrate_limit == limit;
+                        let name = limit.map_or_else(|| "Original".into(), bitrate_limit_label);
+                        let row = selection(
+                            (
+                                "bitrate-limit",
+                                limit.map_or(0, |value| value.get()) as usize,
+                            ),
+                            name.clone(),
+                            selected,
+                        )
+                        .when(selected, |row| {
+                            accessibility::button(
+                                self.initial_menu_button(row),
+                                format!("{name}, selected"),
+                                None,
+                                false,
+                            )
+                        });
+                        row.on_click(
+                            cx.listener(move |s, _, w, cx| s.change_playback_bitrate(limit, w, cx)),
+                        )
+                        .into_any_element()
+                    }));
                 }
                 if self.downloads.playing.is_none()
                     && let Some(sources) =
                         self.playing.as_ref().and_then(|i| i.media_sources.as_ref())
                     && sources.len() > 1
                 {
+                    rows.push(
+                        label("Edition", 13., SECONDARY)
+                            .px_3()
+                            .py_2()
+                            .into_any_element(),
+                    );
                     for (i, v) in sources.iter().enumerate() {
                         let choice = MediaChoice {
                             source: Some(v.id.clone()),
@@ -701,7 +758,7 @@ impl Library {
                         };
                         rows.push(
                             selection(("version", i), v.name(), v.id == self.controls.source)
-                                .when(v.id == self.controls.source, |d| {
+                                .when(!can_change_bitrate && v.id == self.controls.source, |d| {
                                     self.initial_menu_button(d)
                                 })
                                 .on_click(cx.listener(move |s, _, w, cx| {

@@ -158,6 +158,7 @@ pub struct PlayRequest {
     pub subtitle_size: u32,
     pub allow_passthrough: bool,
     pub start_paused: bool,
+    pub bitrate_limit: Option<std::num::NonZeroU32>,
 }
 impl PlayRequest {
     fn new(original: OriginalPlayback, route: Route) -> Self {
@@ -168,6 +169,7 @@ impl PlayRequest {
             subtitle_size: 36,
             allow_passthrough: true,
             start_paused: false,
+            bitrate_limit: None,
         }
     }
 
@@ -182,6 +184,10 @@ impl PlayRequest {
 
     pub fn server_tone_mapped(&self) -> bool {
         self.route == Route::ServerSdr
+    }
+
+    pub fn can_change_bitrate(&self) -> bool {
+        self.original.can_request_server_sdr() || self.original.is_server_sdr()
     }
 
     pub fn use_server_sdr(&mut self, codec: TranscodeCodec) -> Result<()> {

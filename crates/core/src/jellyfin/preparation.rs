@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 
 /// Distinguishes a saved preference from a new track selection.
 #[derive(Default)]
@@ -19,6 +20,24 @@ pub enum PlaybackPolicy {
     PreferOriginal,
     /// Use an SDR transcode when the host has determined the original cannot be rendered.
     RequireServerSdr,
+    /// Transcode to SDR with a total media bitrate limit in bits per second.
+    RequireCappedServerSdr(NonZeroU32),
+}
+
+impl PlaybackPolicy {
+    pub fn bitrate_limit(self) -> Option<NonZeroU32> {
+        match self {
+            Self::RequireCappedServerSdr(limit) => Some(limit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn requires_transcode(self) -> bool {
+        matches!(
+            self,
+            Self::RequireServerSdr | Self::RequireCappedServerSdr(_)
+        )
+    }
 }
 
 #[derive(Clone, Copy, Default)]

@@ -37,6 +37,8 @@ Call `Server::prepare_playback` with the owning server, `Item`, optional positio
 
 Hosts that check local decode capabilities can use `Server::prepare_playback_with_preflight` to evaluate the resolved edition before opening its stream. The host supplies a decision for known incompatibilities and can request H.264 or H.265 SDR through `PlaybackOptions`. `OriginalPlayback::request_server_sdr_with_codec` applies the same codec choice to a runtime retry. The earlier APIs continue to request H.264.
 
+Use `PlaybackPolicy::RequireCappedServerSdr` for a user-selected bitrate limit. The limit is in bits per second across video and audio. The core forces video and audio encoding and verifies the returned bitrate parameters before adapting the stream.
+
 Match `prepared.request` on `PlaybackRequest::Original` or `PlaybackRequest::ServerSdr`. The latter carries the original source metadata and resume position, the negotiated stream URL and the new session's `PlaybackReporter`. Open HLS at `resume`, in seconds. The audio and subtitle indices describe the Jellyfin source. HLS already contains the requested audio and any burned-in bitmap subtitle. Pass `external_subtitle` to the renderer when present. Send the URLs only to the playback transport.
 
 Pass `sdr.into_renderer_input()` to `rustyfin_mpv::Mpv::initialize` when using the shared libmpv client. The adapter keeps the source indices, sidecar and transcode reporter. `OriginalPlayback::is_server_sdr()` identifies the adapted input. Shared libmpv uses the server's HLS track selection and loads any sidecar. For a different embedded track, prepare a new server SDR session. An adapted input rejects a second call to `request_server_sdr()`.

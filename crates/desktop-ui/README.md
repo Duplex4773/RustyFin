@@ -22,6 +22,8 @@ For finite online video, RustyFin checks the selected edition’s codec, profile
 
 **Settings → Video playback → Video codecs** offers H.264 (default) and H.265 for Jellyfin transcodes. Both request AAC and SDR. H.265 uses fragmented MP4 HLS. The server must offer the selected codec and the client must decode the result in hardware. The AV1 and HEVC overrides can also request a transcode up front.
 
+For online movies and episodes, **Player settings → Quality** offers **Original** and bitrate limits from 0.5 to 20 Mbps below the source bitrate when known. A limit requests an SDR transcode using the configured codec and keeps the current edition, tracks and playhead. The limit stays with the current title through track or edition changes and retries. Selecting **Original** clears it and applies the usual compatibility rules. If Jellyfin declines the requested limit, the current stream keeps playing.
+
 ## Hardware codec support
 
 **Settings → Video playback → Supported codecs** displays driver-reported profiles by adapter and API. The per-video playback check uses Direct3D 11 and NVDEC on Windows and VA-API, NVDEC and Vulkan Video on Linux. It checks established AVC, HEVC and AV1 formats and treats incomplete metadata, unqueried paths and slow driver responses as uncertain. Definitive results are cached briefly.

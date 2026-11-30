@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.26 - 2026-11-30
+
+- Add bitrate limits to the player’s Quality menu. Switch to a Jellyfin transcode at the current position with the same edition and tracks, or return to Original quality.
+
 ## 0.1.25 - 2026-11-30
 
 - Check the selected video against hardware decoder capabilities before opening it on Windows and Linux. Request a Jellyfin transcode when the known capabilities rule out the original.

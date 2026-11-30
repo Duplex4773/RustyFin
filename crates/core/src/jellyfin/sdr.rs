@@ -1,4 +1,5 @@
 use super::*;
+use std::num::NonZeroU32;
 
 /// Video codec requested for a Jellyfin SDR transcode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +129,10 @@ impl OriginalPlayback {
             self.audio_index,
             self.subtitle_track.clone(),
             self.resume,
-            codec,
+            PlaybackOptions {
+                transcode_codec: codec,
+                ..Default::default()
+            },
         )
     }
 }
@@ -141,9 +145,14 @@ impl Server {
         audio_index: Option<i32>,
         subtitle: Option<Stream>,
         resume: f64,
-        codec: TranscodeCodec,
+        options: PlaybackOptions,
     ) -> Result<SdrPlayback> {
         let account = self.account.as_ref().context("Sign in before playback.")?;
+        let codec = options.transcode_codec;
+        let bitrate_limit = options.policy.bitrate_limit();
+        let max_bitrate = bitrate_limit
+            .map_or(Ok(i32::MAX), |limit| i32::try_from(limit.get()))
+            .context("Jellyfin bitrate limit is out of range.")?;
         let edition = &source.id;
         let burn_subtitle = subtitle.as_ref().is_some_and(Stream::bitmap_subtitle);
         let subtitle_index = subtitle.as_ref().and_then(|track| track.index);
@@ -175,9 +184,9 @@ impl Server {
             "AlwaysBurnInSubtitleWhenTranscoding": burn_subtitle,
             "EnableDirectPlay": false, "EnableDirectStream": false, "EnableTranscoding": true,
             "AllowVideoStreamCopy": false, "AllowAudioStreamCopy": false,
-            "MaxStreamingBitrate": i32::MAX,
+            "MaxStreamingBitrate": max_bitrate,
             "DeviceProfile": {
-                "Name": "RustyFin SDR", "MaxStreamingBitrate": i32::MAX,
+                "Name": "RustyFin SDR", "MaxStreamingBitrate": max_bitrate,
                 "DirectPlayProfiles": [],
                 "TranscodingProfiles": [{"Type": "Video", "Context": "Streaming", "Protocol": "hls",
                     "Container": codec.container(), "VideoCodec": codec.jellyfin_name(), "AudioCodec": "aac"}],
@@ -208,7 +217,7 @@ impl Server {
             &session,
             &path,
             &account.token,
-            codec,
+            options,
         )?;
         let reporter = PlaybackReporter {
             server: self.clone(),
@@ -238,8 +247,9 @@ fn sdr_url(
     session: &str,
     path: &str,
     token: &str,
-    codec: TranscodeCodec,
+    playback: PlaybackOptions,
 ) -> Result<Url> {
+    let codec = playback.transcode_codec;
     let same_id = |left: &str, right: &str| {
         left.eq_ignore_ascii_case(right)
             || uuid::Uuid::try_parse(left)
@@ -291,6 +301,9 @@ fn sdr_url(
         }),
         "Jellyfin returned a stream for a different edition or playback session."
     );
+    if let Some(limit) = playback.policy.bitrate_limit() {
+        verify_bitrate(&url, limit)?;
+    }
     let options: Vec<_> = url
         .query_pairs()
         .into_owned()
@@ -322,9 +335,49 @@ fn sdr_url(
     Ok(url)
 }
 
+fn verify_bitrate(url: &Url, limit: NonZeroU32) -> Result<()> {
+    let bitrate = |key: &str| -> Result<Option<u32>> {
+        let mut values = url
+            .query_pairs()
+            .filter(|(candidate, _)| candidate.eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.parse());
+        let value = values.next().transpose()?;
+        ensure!(
+            values.next().is_none(),
+            "Jellyfin returned conflicting bitrates."
+        );
+        Ok(value)
+    };
+    let video = bitrate("VideoBitrate")?
+        .filter(|value| *value > 0)
+        .context("Jellyfin did not supply a video bitrate for this stream.")?;
+    let audio = bitrate("AudioBitrate")?.unwrap_or(0);
+    ensure!(
+        u64::from(video) + u64::from(audio) <= u64::from(limit.get()),
+        "Jellyfin could not meet the selected bitrate limit."
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capped_stream_counts_video_and_audio_and_rejects_ambiguous_bitrates() -> Result<()> {
+        let cap = NonZeroU32::new(500_000).unwrap();
+        let url = |query: &str| {
+            Url::parse(&format!(
+                "https://media.example/videos/id/master.m3u8?{query}"
+            ))
+        };
+        verify_bitrate(&url("VideoBitRate=372000&AudioBitRate=128000")?, cap)?;
+        verify_bitrate(&url("VideoBitRate=500000")?, cap)?;
+        assert!(verify_bitrate(&url("VideoBitRate=500000&AudioBitRate=128000")?, cap).is_err());
+        assert!(verify_bitrate(&url("VideoBitRate=100000&videobitrate=600000")?, cap).is_err());
+        assert!(verify_bitrate(&url("AudioBitRate=128000")?, cap).is_err());
+        Ok(())
+    }
 
     #[test]
     fn sdr_endpoint_matches_the_jellyfin_item_across_guid_formats() -> Result<()> {
@@ -338,7 +391,7 @@ mod tests {
                 "session",
                 path,
                 "fixture-secret",
-                TranscodeCodec::H264,
+                PlaybackOptions::default(),
             )
         };
         let path = "/videos/75b839f6-c697-2c62-5fa3-30c1638e975d/master.m3u8?VideoCodec=h264&ApiKey=returned&allowVideoStreamCopy=true";

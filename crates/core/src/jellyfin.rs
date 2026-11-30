@@ -698,7 +698,7 @@ impl Server {
                 .context("Jellyfin supplied no media sources.")?,
         };
         let use_sdr = no_compatible_stream
-            || policy == PlaybackPolicy::RequireServerSdr
+            || policy.requires_transcode()
             || (policy == PlaybackPolicy::PreferOriginal
                 && !source.requires_opening
                 && (!source.supports_direct_play
@@ -765,7 +765,7 @@ impl Server {
                 audio_index,
                 subtitle,
                 resume,
-                options.transcode_codec,
+                options,
             )?;
             return Ok((PlaybackRequest::ServerSdr(request), warning));
         }
