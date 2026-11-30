@@ -417,6 +417,22 @@ impl Library {
                 |p| &mut p.auto_skip,
             ),
         ]);
+        let video_codecs = rows([
+            setting(
+                VIDEO,
+                "Transcode AV1",
+                "Ask Jellyfin for H.264 SDR when this device struggles to play AV1.",
+                self.prefs.transcode_av1,
+                |p| &mut p.transcode_av1,
+            ),
+            setting(
+                VIDEO,
+                "Transcode HEVC",
+                "Ask Jellyfin for H.264 SDR when this device struggles to play HEVC.",
+                self.prefs.transcode_hevc,
+                |p| &mut p.transcode_hevc,
+            ),
+        ]);
         #[cfg(windows)]
         let video_output = rows([
             setting(
@@ -630,6 +646,7 @@ impl Library {
         let mut section_card = |name, body| self.settings_section(name, body, cx);
         section_stack()
             .child(section_card("Playback", playback))
+            .child(section_card("Video codecs", video_codecs))
             .child(section_card(
                 "mpv scaling quality",
                 scaling,

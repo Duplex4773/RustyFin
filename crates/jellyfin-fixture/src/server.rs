@@ -311,7 +311,11 @@ fn serve(
             {
                 let sources = fallback_sources();
                 if query("mediaSourceId").as_deref() == Some("unsupported-cut") {
-                    json!({"MediaSources": sources})
+                    if prefix == "west" {
+                        json!({"MediaSources": [], "ErrorCode": "NoCompatibleStream"})
+                    } else {
+                        json!({"MediaSources": sources})
+                    }
                 } else {
                     json!({"MediaSources": sources, "PlaySessionId": "direct-session"})
                 }

@@ -33,6 +33,92 @@ fn safe_titles(player: &Mpv) -> Result<()> {
 
 #[test]
 #[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
+fn decoder_exhaustion_is_distinct_from_an_http_failure() -> Result<()> {
+    use rustyfin_core::jellyfin::MediaChoice;
+    use rustyfin_mpv::VideoDecoderUnavailable;
+
+    let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::start()?;
+    let config = ClientConfig {
+        device_name: "Decoder fallback test".into(),
+        installation_id: "fixture-host".into(),
+        app_version: "1".into(),
+        storage: StorageRoots {
+            data: root.path().join("data"),
+            cache: root.path().join("cache"),
+        },
+    };
+    let west = Server::new(&fixture.url("west"), config.clone())?;
+    let west = Server::restore(
+        west.authenticate_by_name("west", "fixture-password")?,
+        config,
+    )?;
+    let media = west.prepare_original(
+        west.item("episode-1")?,
+        Some(42.),
+        Some(MediaChoice {
+            audio: Some(fixture_media::SPANISH_AUDIO),
+            subtitle: Some(-1),
+            ..Default::default()
+        }),
+    )?;
+    for incompatible in [true, false] {
+        let mut request = media.request.clone();
+        let mut renderer_options = vec![("vo".into(), "null".into()), ("ao".into(), "null".into())];
+        if incompatible {
+            // Make libmpv exhaust its video decoder list while the media itself stays valid.
+            renderer_options.push(("vd".into(), "-".into()));
+        } else {
+            request.url.set_path("/west/fixture-404");
+        }
+        let mut player = unsafe {
+            Mpv::initialize(
+                libloading::Library::new(&library)?,
+                &request,
+                &MpvSettings::default(),
+                OutputOptions {
+                    renderer_options,
+                    shader_directory: root.path().into(),
+                    audio_device: "auto".into(),
+                    buffer_seconds: Some(10),
+                    allow_passthrough: false,
+                    start_paused: false,
+                    subtitle_size: 40,
+                    profile7_fel: None,
+                },
+            )?
+        };
+        player.load_with_shader_support(false)?;
+        let started = Instant::now();
+        let failure = loop {
+            if let Err(error) = player.poll(false) {
+                break error;
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(8),
+                "mpv did not classify the fixture failure"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            failure.is::<VideoDecoderUnavailable>(),
+            incompatible,
+            "{failure:#}"
+        );
+        if incompatible {
+            let fallback = request.request_server_sdr()?.into_renderer_input();
+            assert_eq!(fallback.audio_index, Some(fixture_media::SPANISH_AUDIO));
+            assert_eq!(fallback.resume, 42.);
+            assert!(!fallback.can_request_server_sdr());
+        }
+    }
+    assert!(fixture.reports().is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
 fn watch_credits_through_libmpv() -> Result<()> {
     let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
     let root = tempfile::tempdir()?;

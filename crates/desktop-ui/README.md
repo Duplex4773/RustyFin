@@ -16,6 +16,10 @@ In a RustyFin worktree, merge the handoff SHA and build from the workspace root.
 
 For a separate Linux launcher, use a Git dependency with the full handoff SHA. Copy the root manifest's GPUI and gpui-pre patches into the consuming workspace. For a Git-based gpui-pre patch, point at the RustyFin repository and the same revision as the desktop crate. Cargo applies patches from the workspace root. Keep one Sonora GPUI revision in the resolved tree and commit the consumer lockfile. Package the root `assets/shaders` directory beside the executable as `shaders`, including its licenses, as the reference launcher's build script does.
 
+## Playback fallback
+
+Both desktop hosts try Direct Play for online video. They can negotiate H.264/AAC SDR for the selected edition when Jellyfin declines Direct Play or mpv exhausts its video decoders. An HTTP error or a hardware decoder attempt that recovers in software leaves that policy unchanged. Windows can try mpv when its native Dolby Vision decoder is unavailable. The optional **Video codecs** settings request an SDR transcode for AV1 or HEVC on devices where these formats play too slowly. Quality and Performance identify the active stream.
+
 ## Linux host boundary
 
 The Linux adapter uses the shared libmpv OpenGL bindings with EGL and presents a frame under the shared OSD. A software renderer is available when a GPU context cannot be created. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.

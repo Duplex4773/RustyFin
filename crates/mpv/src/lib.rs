@@ -274,6 +274,18 @@ pub struct Mpv {
     _library: Library,
 }
 
+/// mpv exhausted the local decoders for the selected video stream.
+#[derive(Debug)]
+pub struct VideoDecoderUnavailable;
+
+impl std::fmt::Display for VideoDecoderUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("mpv could not initialize a decoder for this video.")
+    }
+}
+
+impl std::error::Error for VideoDecoderUnavailable {}
+
 /// Native host inputs selected for this session. Output options are passed before initialization.
 pub struct OutputOptions {
     pub renderer_options: Vec<(String, String)>,
@@ -541,6 +553,7 @@ impl Mpv {
             .startup_shader
             .take()
             .context("This mpv session has already loaded its source")?;
+        check(unsafe { (self.request_log)(self.handle.as_ptr(), c"error".as_ptr()) })?;
         if !self.source.audio_only && supports_shaders {
             self.read_scaling_defaults()?;
             check(unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) })?;
@@ -802,6 +815,8 @@ impl Mpv {
 
     pub fn poll(&mut self, inspect_shader: bool) -> Result<Status> {
         let mut ended = false;
+        // Some libmpv versions deliver the end event before queued decoder diagnostics.
+        let mut file_error = None;
         unsafe {
             loop {
                 let e = &*(self.event)(self.handle.as_ptr(), 0.0);
@@ -811,17 +826,21 @@ impl Mpv {
                     2 if !e.data.is_null() => {
                         let log = &*e.data.cast::<LogMessage>();
                         let message = std::ffi::CStr::from_ptr(log.text).to_string_lossy();
+                        let prefix = CStr::from_ptr(log.prefix).to_bytes();
+                        // The video decoder wrapper emits this after exhausting its candidates.
+                        // An individual hardware decoder failure can still recover in software.
+                        if prefix == b"vd"
+                            && message.starts_with("Failed to initialize a decoder for codec '")
+                        {
+                            bail!(VideoDecoderUnavailable);
+                        }
                         if self.profile7
                             && (message.contains("rendering base layer only")
                                 || message.contains("Failed to set up enhancement-layer pairing"))
                         {
                             bail!("mpv could not render the Profile 7 enhancement layer");
                         }
-                        self.rtx_log(
-                            CStr::from_ptr(log.prefix).to_bytes(),
-                            &message,
-                            log.log_level,
-                        );
+                        self.rtx_log(prefix, &message, log.log_level);
                         if self.shader != Shader::Off
                             && [
                                 "Failed to parse user shader",
@@ -862,7 +881,7 @@ impl Mpv {
                         self.shader_error = Some("Could not change the mpv shader.".into());
                     }
                     5 if e.error < 0 => match e.reply {
-                        LOAD_REPLY => bail!("mpv could not open this file (error {}).", e.error),
+                        LOAD_REPLY => file_error = Some(("open", e.error)),
                         EXTERNAL_SUBTITLE_REPLY => {
                             self.track_warning =
                                 Some("The selected external subtitle could not be loaded.".into())
@@ -878,7 +897,7 @@ impl Mpv {
                     7 if !e.data.is_null() => {
                         let end = &*e.data.cast::<EndFile>();
                         if end.reason == 4 {
-                            bail!("mpv could not play this file (error {}).", end.error);
+                            file_error.get_or_insert(("play", end.error));
                         }
                         // A redirect continues playback. Only MPV_END_FILE_REASON_EOF completes a title.
                         ended |= end.reason == 0;
@@ -899,6 +918,9 @@ impl Mpv {
                     _ => {}
                 }
             }
+        }
+        if let Some((action, code)) = file_error {
+            bail!("mpv could not {action} this file (error {code}).");
         }
         if !ended
             && let Some(fel) = self.fel.as_mut()

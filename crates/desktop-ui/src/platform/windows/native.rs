@@ -35,6 +35,17 @@ impl std::fmt::Display for OutputLost {
 }
 impl std::error::Error for OutputLost {}
 
+#[derive(Debug)]
+pub(crate) struct NativeDolbyUnavailable;
+
+impl std::fmt::Display for NativeDolbyUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Windows has no compatible native Dolby Vision decoder or renderer.")
+    }
+}
+
+impl std::error::Error for NativeDolbyUnavailable {}
+
 pub struct Foundation;
 impl Foundation {
     pub fn start() -> Result<Self> {
@@ -150,7 +161,7 @@ impl Native {
         let installed = profiles(&mf)?;
         ensure!(
             installed.iter().any(|p| p == profile),
-            "Windows has no registered Dolby Vision renderer for {profile}. Check Dolby Vision Extensions and the source profile."
+            NativeDolbyUnavailable
         );
         // Windows can change the active wire format while creating the Dolby decoder.
         // Validate it in present(), immediately before attaching the video surface.
@@ -348,6 +359,9 @@ impl Native {
                 | MF_MEDIA_ENGINE_EVENT_ENDED => self.moving = false,
                 MF_MEDIA_ENGINE_EVENT_ERROR => {
                     self.check_source()?;
+                    if code == MF_E_TOPO_CODEC_NOT_FOUND.0 as u32 {
+                        anyhow::bail!(NativeDolbyUnavailable);
+                    }
                     anyhow::bail!(
                         "Windows could not play this Dolby Vision source (media error {arg}, HRESULT 0x{code:08X})."
                     )

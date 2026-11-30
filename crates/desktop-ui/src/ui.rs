@@ -1587,10 +1587,7 @@ impl Library {
                     let previous = player.status.clone();
                     match player.poll(window) {
                         Err(error) => {
-                            #[cfg(target_os = "linux")]
-                            {
-                                request = player.opening_request.clone();
-                            }
+                            request = player.opening_request.clone();
                             if player.status.ready && player.status.position.is_finite() {
                                 request.restore_position(player.resume_state());
                             }
@@ -1768,25 +1765,65 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(target_os = "linux")]
-        if error.is::<crate::player::NeedsSdrStream>()
-            && request.seekable
-            && request.reporter.is_some()
-            && !request.server_tone_mapped()
+        #[cfg(windows)]
+        if error.is::<crate::player::NativeDolbyUnavailable>()
+            && request.route.native_profile().is_some()
         {
             let mut retry = request.clone();
-            self.work(window, cx, move || {
-                let result = retry.use_server_sdr();
-                Ok((retry, result))
-            }, |this, (retry, result), window, cx| {
-                match result {
-                    Ok(()) => this.start_player(retry, window, cx),
-                    Err(error) => {
-                        this.playback_error(&retry, error.context("This Dolby Vision source needs Jellyfin SDR tone mapping or a gpu-next render backend"), window, cx);
+            retry.route = if retry.route == crate::jellyfin::Route::Mel81 {
+                crate::jellyfin::Route::MpvProfile7 { fel: false }
+            } else {
+                crate::jellyfin::Route::MpvDolby
+            };
+            if let Some(output) = crate::player::sdr_output(window) {
+                retry.tone_map_to_sdr(output.hdr_available);
+            }
+            self.controls.captions = Default::default();
+            self.controls.native_subtitle_index = None;
+            if let Err(error) = self.start_player(retry, window, cx) {
+                self.message = error.to_string();
+            }
+            return;
+        }
+        let needs_transcode = error.is::<rustyfin_mpv::VideoDecoderUnavailable>();
+        #[cfg(target_os = "linux")]
+        let needs_transcode = needs_transcode || error.is::<crate::player::NeedsSdrStream>();
+        if needs_transcode
+            && request.route.profile7_fallback().is_none()
+            && request.can_request_server_sdr()
+        {
+            let mut retry = request.clone();
+            self.work(
+                window,
+                cx,
+                move || {
+                    let result = retry.use_server_sdr();
+                    Ok((retry, result))
+                },
+                move |this, (retry, result), window, cx| match result {
+                    Ok(()) => {
+                        this.controls.captions = Default::default();
+                        this.controls.native_subtitle_index = None;
+                        this.start_player(retry, window, cx)?;
+                        if let Some(p) = &this.player {
+                            let _ = p.speed(this.controls.speed);
+                            let _ = p.zoom(this.controls.zoom);
+                            let _ = p.audio_delay(this.controls.delay);
+                            let _ = p.subtitle_delay(this.controls.subtitle_delay);
+                        }
                         Ok(())
                     }
-                }
-            });
+                    Err(server_error) => {
+                        this.playback_error(
+                            &retry,
+                            server_error.context(format!("{error} Could not start a Jellyfin transcode")),
+                            window,
+                            cx,
+                        );
+                        Ok(())
+                    }
+                },
+            );
             return;
         }
         if let Some(route) = request.route.profile7_fallback() {

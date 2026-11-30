@@ -306,6 +306,7 @@ struct PlaybackInfo {
     #[serde(default)]
     media_sources: Vec<Source>,
     play_session_id: Option<String>,
+    error_code: Option<serde_json::Value>,
 }
 
 fn direct_play_profile() -> serde_json::Value {
@@ -649,19 +650,45 @@ impl Server {
             "EnableTranscoding": false, "MaxStreamingBitrate": i32::MAX,
             "DeviceProfile": direct_play_profile()
         })))?;
+        let no_compatible_stream = info.error_code.as_ref().is_some_and(|code| {
+            code.as_str() == Some("NoCompatibleStream") || code.as_u64() == Some(1)
+        });
+        ensure!(
+            info.error_code.is_none() || no_compatible_stream,
+            "Jellyfin refused playback for this title."
+        );
+        if no_compatible_stream {
+            ensure!(
+                policy != PlaybackPolicy::DirectPlayOnly
+                    && !matches!(item.kind.as_str(), "TvChannel" | "Audio"),
+                "Jellyfin does not allow Direct Play for this source."
+            );
+        }
+        // A server can decline the original without including stream metadata in PlaybackInfo.
+        // Recover the edition from this account's catalog only after an explicit compatibility denial.
+        let refreshed;
+        let sources = if no_compatible_stream && info.media_sources.is_empty() {
+            if let Some(sources) = item.media_sources.as_deref().filter(|s| !s.is_empty()) {
+                sources
+            } else {
+                refreshed = self.item(&item.id)?;
+                refreshed.media_sources.as_deref().unwrap_or_default()
+            }
+        } else {
+            &info.media_sources
+        };
         let source =
             match &choice.source {
-                Some(id) => info.media_sources.iter().find(|s| &s.id == id).context(
+                Some(id) => sources.iter().find(|s| &s.id == id).context(
                     "The selected version is no longer available. Choose another version.",
                 )?,
-                None => info
-                    .media_sources
+                None => sources
                     .iter()
                     .find(|s| s.supports_direct_play)
-                    .or_else(|| info.media_sources.first())
+                    .or_else(|| sources.first())
                     .context("Jellyfin supplied no media sources.")?,
             };
-        let use_sdr = policy == PlaybackPolicy::RequireServerSdr
+        let use_sdr = no_compatible_stream || policy == PlaybackPolicy::RequireServerSdr
             || (policy == PlaybackPolicy::PreferOriginal
                 && !source.supports_direct_play
                 && !source.requires_opening);

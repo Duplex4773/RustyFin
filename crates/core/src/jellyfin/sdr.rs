@@ -47,6 +47,16 @@ impl SdrPlayback {
 }
 
 impl OriginalPlayback {
+    /// Whether a new finite, online video rendition can be requested for this session.
+    pub fn can_request_server_sdr(&self) -> bool {
+        self.seekable
+            && !self.audio_only
+            && self._live.is_none()
+            && !self.source.requires_opening
+            && self.reporter.is_some()
+            && !self.is_server_sdr()
+    }
+
     /// Whether this renderer input carries a negotiated Jellyfin SDR stream.
     pub fn is_server_sdr(&self) -> bool {
         self.reporter
@@ -66,7 +76,7 @@ impl OriginalPlayback {
         let reporter = self
             .reporter
             .as_ref()
-            .context("This offline file needs a local renderer with Dolby Vision reshaping.")?;
+            .context("Jellyfin transcoding is unavailable for an offline file.")?;
         ensure!(
             !self.is_server_sdr(),
             "This session already uses Jellyfin SDR playback."

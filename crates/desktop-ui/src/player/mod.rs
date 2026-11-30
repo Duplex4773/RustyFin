@@ -60,6 +60,8 @@ mod refresh;
 pub mod transport;
 #[cfg(target_os = "windows")]
 pub use native::OutputLost;
+#[cfg(target_os = "windows")]
+pub(crate) use native::NativeDolbyUnavailable;
 
 use crate::jellyfin::{PlayRequest, Route};
 use crate::preferences::Shader;
@@ -338,6 +340,7 @@ impl Player {
             | Route::MpvProfile7 { .. }
             | Route::FelHdr10
             | Route::MelHdr10
+            | Route::ServerSdr
             | Route::Sdr { .. } => (
                 Engine::Mpv(mpv::Mpv::open(
                     surface.0,
@@ -354,6 +357,7 @@ impl Player {
                         "mpv · HDR10 base layer · SDR tone mapping"
                     }
                     Route::Sdr { .. } => "mpv · SDR tone mapping",
+                    Route::ServerSdr => "mpv · Jellyfin SDR transcode",
                     _ => "mpv · HDR10 base layer",
                 }
                 .into(),

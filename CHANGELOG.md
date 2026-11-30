@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.19 - 2026-11-30
+
+- Use a Jellyfin H.264 SDR transcode on Windows and Linux when Direct Play is incompatible or mpv exhausts its video decoders. Keep the edition, position, tracks and owning account.
+- Add AV1 and HEVC transcode preferences for devices that struggle with software decoding. Original playback remains the default.
+
 ## 0.1.18 - 2026-11-30
 
 - Enable copy-back hardware decoding in the embedded Linux player.

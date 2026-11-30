@@ -180,6 +180,7 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
 
     let renderer = sdr.into_renderer_input();
     assert!(renderer.is_server_sdr());
+    assert!(!renderer.can_request_server_sdr());
     assert_eq!(renderer.source.id, "unsupported-cut");
     assert_eq!(renderer.audio_index, Some(3));
     assert!(renderer.seekable);
@@ -228,6 +229,7 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
         panic!("Expected the direct-play edition")
     };
     assert!(!original.is_server_sdr());
+    assert!(original.can_request_server_sdr());
     assert_eq!(original.source.id, "cut");
     assert_eq!(&recent_calls()[before..], &[("west".into(), None, false)]);
 

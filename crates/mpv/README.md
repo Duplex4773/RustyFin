@@ -13,7 +13,7 @@ The desktop player uses three layers. `rustyfin-core` prepares the original medi
 
 ## Fixture and checks
 
-The [core integration test](../core/tests/playback_session.rs) drives two accounts with colliding IDs through Watch credits, duplicate EOF and stop reporting. It also exercises offline sync rules and byte-range resume. The [real libmpv tests](tests/real_playback.rs) switch embedded audio and subtitles in place, check Watch credits across episodes, and render a frame through the shared software context.
+The [core integration test](../core/tests/playback_session.rs) drives two accounts with colliding IDs through Watch credits, duplicate EOF and stop reporting. It also exercises offline sync rules and byte-range resume. The [real libmpv tests](tests/real_playback.rs) switch embedded audio and subtitles in place, check Watch credits across episodes, render through the shared software context, and verify that the host can distinguish decoder exhaustion from an HTTP failure.
 
 ~~~sh
 cargo test --locked --manifest-path crates/core/Cargo.toml

@@ -185,11 +185,26 @@ pub(super) struct Prepared {
     preference_warning: Option<crate::jellyfin::PlaybackWarning>,
 }
 
-const PLAYBACK_POLICY: PlaybackPolicy = if cfg!(target_os = "linux") {
-    PlaybackPolicy::PreferOriginal
-} else {
-    PlaybackPolicy::DirectPlayOnly
-};
+const PLAYBACK_POLICY: PlaybackPolicy = PlaybackPolicy::PreferOriginal;
+
+fn prefers_transcoding(source: &crate::jellyfin::Source, prefs: &preferences::Preferences) -> bool {
+    let mut video = source
+        .media_streams
+        .iter()
+        .flatten()
+        .filter(|stream| stream.kind == "Video" && !stream.is_attached_pic);
+    let selected = video
+        .clone()
+        .find(|stream| stream.is_default)
+        .or_else(|| video.next());
+    match selected.and_then(|stream| stream.codec.as_deref()) {
+        Some(codec) if codec.eq_ignore_ascii_case("av1") => prefs.transcode_av1,
+        Some(codec) if codec.eq_ignore_ascii_case("hevc") || codec.eq_ignore_ascii_case("h265") => {
+            prefs.transcode_hevc
+        }
+        _ => false,
+    }
+}
 
 fn prepare(
     server: &Server,
@@ -209,11 +224,14 @@ fn prepare(
         warning: preference_warning,
     } = server.prepare_playback(item, position, selected, policy)?;
     let mut request = match request {
+        PlaybackRequest::Original(original)
+            if original.can_request_server_sdr()
+                && prefers_transcoding(&original.source, &prefs) =>
+        {
+            PlayRequest::from_server_sdr(original.request_server_sdr()?)
+        }
         PlaybackRequest::Original(original) => PlayRequest::try_from(original)?,
-        #[cfg(target_os = "linux")]
         PlaybackRequest::ServerSdr(sdr) => PlayRequest::from_server_sdr(sdr),
-        #[cfg(windows)]
-        PlaybackRequest::ServerSdr(_) => anyhow::bail!("This player requires an original stream."),
     };
     let mut prefs = prefs;
     if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
@@ -1394,5 +1412,28 @@ mod seek_rail_tests {
         }
         rail.measure(Bounds::default());
         assert!(rail.fraction_at(px(20.)).is_none());
+    }
+}
+
+#[cfg(test)]
+mod transcode_tests {
+    use super::{preferences::Preferences, prefers_transcoding};
+    use serde_json::json;
+
+    #[test]
+    fn only_the_preferred_video_codec_can_trigger_a_user_override() {
+        let source = serde_json::from_value(json!({"MediaStreams": [
+            {"Type": "Video", "IsAttachedPic": true, "Codec": "h264"},
+            {"Type": "Video", "Codec": "AV1", "IsDefault": true},
+            {"Type": "Video", "Codec": "hevc"}
+        ]}))
+        .unwrap();
+        let mut prefs = Preferences::default();
+        assert!(!prefers_transcoding(&source, &prefs));
+        prefs.transcode_hevc = true;
+        assert!(!prefers_transcoding(&source, &prefs));
+        prefs.transcode_av1 = true;
+        assert!(prefers_transcoding(&source, &prefs));
+        assert!(!prefers_transcoding(&Default::default(), &prefs));
     }
 }
