@@ -817,22 +817,16 @@ impl Library {
             .child(playback)
             .child(utility);
         let stable = p.stabilize_video_overlays();
-        let fill = if stable {
-            (HDR_DOCK_TOP << 8) | 0xff
+        let dock = div().occlude().rounded(px(OSD_RADIUS)).border_1();
+        let dock = if stable {
+            let (background, edge) = hdr_dock_material();
+            dock.bg(background).border_color(edge)
         } else {
-            DOCK_GLASS
+            dock.bg(rgba(DOCK_GLASS))
+                .border_color(rgba(0xffffff30))
+                .when(dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)))
         };
-        video_overlay_surface(div().occlude(), p, fill, 0xffffff30)
-            .rounded(px(OSD_RADIUS))
-            .when(!stable && dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)))
-            .when(stable, |d| {
-                d.bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgb(HDR_DOCK_TOP), 0.),
-                    linear_color_stop(rgb(HDR_DOCK_BOTTOM), 1.),
-                ))
-            })
-            .flex_none()
+        dock.flex_none()
             .mx(px(OSD_MARGIN_X))
             .mb(px(OSD_MARGIN_BOTTOM))
             .px(px(OSD_MARGIN_X))

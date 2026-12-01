@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.46 - 2026-12-01
+
+- Restore transparency to the Windows HDR playback dock with a darker tint behind the transport controls and a subdued border.
+
 ## 0.1.45 - 2026-12-01
 
 - Use a dark, opaque gradient and a subdued border for the Windows HDR playback dock so bright or saturated video cannot tint its controls. Stabilize the other player overlay surfaces in HDR using the same SDR palette.
