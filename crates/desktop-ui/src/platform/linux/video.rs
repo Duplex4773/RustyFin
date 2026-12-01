@@ -27,8 +27,10 @@ const GL_FRAMEBUFFER: u32 = 0x8d40;
 const GL_RENDERBUFFER: u32 = 0x8d41;
 const GL_COLOR_ATTACHMENT0: u32 = 0x8ce0;
 const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8cd5;
+const GL_RGB8: u32 = 0x8051;
 const GL_RGBA8: u32 = 0x8058;
 const GL_PACK_ROW_LENGTH: u32 = 0x0d02;
+const GL_VENDOR: u32 = 0x1f00;
 const GL_RENDERER: u32 = 0x1f01;
 const GL_BGRA: u32 = 0x80e1;
 const GL_UNSIGNED_BYTE: u32 = 0x1401;
@@ -101,7 +103,9 @@ pub(super) struct GlVideo {
     size: (u32, u32),
     framebuffer: u32,
     renderer: String,
+    nvidia: bool,
     color: u32,
+    color_format: u32,
     mpv: Option<RenderContext>,
     gpu_next: bool,
     frame_pending: bool,
@@ -129,7 +133,9 @@ impl GlVideo {
                 size: (0, 0),
                 framebuffer: 0,
                 renderer: String::new(),
+                nvidia: false,
                 color: 0,
+                color_format: GL_RGBA8,
                 mpv: None,
                 gpu_next: false,
                 frame_pending: false,
@@ -173,6 +179,9 @@ impl GlVideo {
                 eglMakeCurrent(display, video.surface, video.surface, video.gl) != 0,
                 "Could not bind the EGL surface."
             );
+            let vendor = glGetString(GL_VENDOR);
+            video.nvidia = !vendor.is_null()
+                && CStr::from_ptr(vendor.cast()).to_bytes() == b"NVIDIA Corporation";
             let renderer = glGetString(GL_RENDERER);
             ensure!(
                 !renderer.is_null(),
@@ -231,20 +240,29 @@ impl GlVideo {
         unsafe {
             glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
             glBindRenderbuffer(GL_RENDERBUFFER, self.color);
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
             glFramebufferRenderbuffer(
                 GL_FRAMEBUFFER,
                 GL_COLOR_ATTACHMENT0,
                 GL_RENDERBUFFER,
                 self.color,
             );
-            let result = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            // The legacy renderer writes SDR video into an opaque framebuffer.
+            // Reading RGB8 as BGRA supplies opaque alpha directly.
+            let mut format = if self.gpu_next { GL_RGBA8 } else { GL_RGB8 };
+            let allocate = |format| {
+                glRenderbufferStorage(GL_RENDERBUFFER, format, w, h);
+                glGetError() == 0
+                    && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+            };
+            let mut complete = allocate(format);
+            if !complete && format == GL_RGB8 {
+                format = GL_RGBA8;
+                complete = allocate(format);
+            }
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glBindRenderbuffer(GL_RENDERBUFFER, 0);
-            ensure!(
-                result == GL_FRAMEBUFFER_COMPLETE,
-                "Could not allocate the video framebuffer."
-            );
+            ensure!(complete, "Could not allocate the video framebuffer.");
+            self.color_format = format;
         }
         self.size = (width, height);
         Ok(())
@@ -263,14 +281,16 @@ impl GlVideo {
             name: self.framebuffer.try_into()?,
             width: width.try_into()?,
             height: height.try_into()?,
-            internal_format: GL_RGBA8 as c_int,
+            internal_format: self.color_format as c_int,
         };
         let mut frame = image::RgbaImage::new(width, height);
         unsafe {
+            // Readback starts at GL row zero. Have mpv draw the top row there
+            // so the resulting BGRA pixels already have GPUI's row order.
             self.mpv
                 .as_mut()
                 .unwrap()
-                .render_gl(&mut fbo, true, false)?;
+                .render_gl(&mut fbo, false, false)?;
             glBindFramebuffer(GL_FRAMEBUFFER, self.framebuffer);
             glReadBuffer(GL_COLOR_ATTACHMENT0);
             glPixelStorei(GL_PACK_ROW_LENGTH, 0);
@@ -287,11 +307,10 @@ impl GlVideo {
             let err = glGetError();
             ensure!(err == 0, "OpenGL video transfer failed (0x{err:x}).");
         }
-        // OpenGL reads back from the bottom row. GPUI expects the top row first.
-        image::imageops::flip_vertical_in_place(&mut frame);
-        // GPUI's sprite atlas expects opaque BGRA video pixels.
-        for pixel in frame.pixels_mut() {
-            pixel.0[3] = 255;
+        if self.color_format == GL_RGBA8 {
+            for pixel in frame.chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
         }
         Ok(Some(frame))
     }
@@ -366,6 +385,10 @@ impl Video {
                 )?)))
             }
         }
+    }
+
+    pub(super) fn prefers_direct_nvdec(&self) -> bool {
+        matches!(&self.0, Renderer::Gl(video) if video.nvidia)
     }
 
     pub(super) fn supports_shaders(&self) -> bool {

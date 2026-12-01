@@ -1583,6 +1583,20 @@ impl Render for Library {
                 );
                 opacity
             });
+        #[cfg(target_os = "linux")]
+        {
+            let hide_cursor = chrome_opacity == Some(0.)
+                && w.is_fullscreen()
+                && w.is_window_active()
+                && w.is_window_hovered()
+                && self.credits_prompt().is_none();
+            if hide_cursor && cx.is_cursor_visible() {
+                cx.hide_cursor();
+                self.playback_cursor_hidden = !cx.is_cursor_visible();
+            } else if !hide_cursor && std::mem::take(&mut self.playback_cursor_hidden) {
+                cx.show_cursor();
+            }
+        }
         if self.player.is_some() {
             self.load_trickplay(chrome_opacity.is_some_and(|a| a > 0.), w, cx);
             self.load_artwork(w, cx);

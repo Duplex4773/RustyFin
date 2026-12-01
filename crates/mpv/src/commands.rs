@@ -11,6 +11,13 @@ pub enum NumericProperty {
 }
 
 impl Mpv {
+    /// Prefer CUDA interop when the host has attached an NVIDIA OpenGL renderer.
+    /// mpv can still try copy-back decoders when direct interop is unavailable.
+    #[cfg(target_os = "linux")]
+    pub fn prefer_direct_nvdec(&self) -> Result<()> {
+        self.run(&["set", "hwdec", "nvdec,auto-copy"])
+    }
+
     pub fn set_numeric(&self, property: NumericProperty, value: f64) -> Result<()> {
         ensure!(value.is_finite(), "Invalid playback setting.");
         let (name, value) = match property {

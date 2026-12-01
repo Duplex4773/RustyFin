@@ -83,7 +83,7 @@ impl Mpv {
         } else {
             vec![
                 ("vo".into(), "libmpv".into()),
-                // The embedded surface accepts CPU frames without native decoder interop.
+                // Copy-back also works with the software renderer and other GL vendors.
                 ("hwdec".into(), "auto-copy".into()),
                 ("dither-depth".into(), "8".into()),
                 ("audio-fallback-to-null".into(), "yes".into()),
@@ -144,6 +144,13 @@ impl Mpv {
             let (ctx, lib) = client.render_context_inputs();
             Some(video::Video::new(ctx, lib, wake, dolby_rendering(request))?)
         };
+        #[cfg(target_os = "linux")]
+        if video
+            .as_ref()
+            .is_some_and(video::Video::prefers_direct_nvdec)
+        {
+            client.prefer_direct_nvdec()?;
+        }
         #[cfg(windows)]
         client.load()?;
         #[cfg(target_os = "linux")]

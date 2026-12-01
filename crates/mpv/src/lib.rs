@@ -270,6 +270,8 @@ pub struct Mpv {
     hardware_video_seen: bool,
     hardware_startup: HardwareStartup,
     passthrough_enabled: bool,
+    #[cfg(target_os = "linux")]
+    pipewire_bitstream_opened: bool,
     audio_probe_at: Option<Instant>,
     audio_probe_pending: usize,
     pcm_output: bool,
@@ -416,6 +418,8 @@ impl Mpv {
                 hardware_video_seen: false,
                 hardware_startup: HardwareStartup::default(),
                 passthrough_enabled: output.allow_passthrough,
+                #[cfg(target_os = "linux")]
+                pipewire_bitstream_opened: false,
                 audio_probe_at: None,
                 audio_probe_pending: 0,
                 pcm_output: false,
@@ -949,6 +953,10 @@ impl Mpv {
                         let log = &*e.data.cast::<LogMessage>();
                         let message = std::ffi::CStr::from_ptr(log.text).to_string_lossy();
                         let prefix = CStr::from_ptr(log.prefix).to_bytes();
+                        #[cfg(target_os = "linux")]
+                        if self.passthrough_enabled {
+                            self.handle_pipewire_bitstream_log(prefix, &message)?;
+                        }
                         if !self.loaded
                             && self.source.is_server_sdr()
                             && let Some(status) = open_failure::http_status(prefix, &message)
@@ -1222,6 +1230,32 @@ impl Mpv {
         self.fel.as_ref().is_none_or(|fel| fel.confirmed)
     }
 
+    #[cfg(target_os = "linux")]
+    fn handle_pipewire_bitstream_log(&mut self, prefix: &[u8], message: &str) -> Result<()> {
+        if prefix == b"cplayer" && message.starts_with("AO: [") {
+            self.pipewire_bitstream_opened = message.starts_with("AO: [pipewire] ")
+                && message
+                    .split_ascii_whitespace()
+                    .last()
+                    .is_some_and(is_bitstream);
+        } else if prefix == b"ao/pipewire"
+            && self.pipewire_bitstream_opened
+            && message.starts_with("Error during playback:")
+            && message.trim_end().ends_with("no target node available")
+        {
+            // PipeWire can accept the stream before WirePlumber rejects its encoded
+            // format. mpv may be left waiting for an audio clock with no output.
+            self.fall_back_to_pcm()?;
+        }
+        Ok(())
+    }
+
+    fn fall_back_to_pcm(&mut self) -> Result<()> {
+        self.run(&["set", "audio-spdif", ""])?;
+        self.passthrough_enabled = false;
+        Ok(())
+    }
+
     fn update_audio_output(&mut self) -> Result<()> {
         let output = self.string_property(c"audio-out-params/format");
         let silent = self.silent_audio_output();
@@ -1244,8 +1278,7 @@ impl Mpv {
                     silent,
                 )
             {
-                self.run(&["set", "audio-spdif", ""])?;
-                self.passthrough_enabled = false;
+                self.fall_back_to_pcm()?;
             } else if track_reconfiguring
                 || output.is_none()
                 || input.is_none()

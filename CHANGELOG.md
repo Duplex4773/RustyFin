@@ -2,6 +2,12 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.36 - 2026-12-01
+
+- Prefer direct NVDEC for embedded NVIDIA OpenGL playback on Linux and retain copy-back for unsupported paths. Render frames in GPUI's row order and use opaque RGB8 readback where supported to reduce CPU work.
+- Recover to PCM when PipeWire opens a passthrough stream and then rejects its audio destination.
+- Hide the pointer after the fullscreen playback controls fade on Linux and restore it when playback controls reappear or the player closes.
+
 ## 0.1.35 - 2026-12-01
 
 - Apply custom mpv settings inside RustyFin’s embedded player. Skip obsolete Wayland window and display-sync settings from existing Linux profiles while applying their compatible overrides.

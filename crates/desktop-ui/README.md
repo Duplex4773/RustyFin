@@ -34,7 +34,7 @@ The seekbar follows the renderer’s buffered ranges. mpv reserves a rewind allo
 
 ## Linux host boundary
 
-The Linux adapter uses the shared libmpv OpenGL bindings with EGL and presents a frame under the shared OSD. A software renderer is available when a GPU context cannot be created. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.
+The Linux adapter uses the shared libmpv OpenGL bindings with EGL and presents a frame under the shared OSD. On NVIDIA OpenGL it prefers direct NVDEC and can fall back to hardware copy-back. A software renderer is available when a GPU context cannot be created. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.
 
 **Settings → Video playback → Custom mpv settings** accepts supported `name=value` rendering, scaling and timing options, one per line. Lines starting with `#` are comments. Save to apply overrides to the next mpv video. The switch retains saved text when turned off, and overrides are kept in the local desktop profile separately from settings exports. RustyFin controls authenticated media, hardware-only video decoding, input and script loading. mpv validates the option values available in its installed build at playback startup. Specifying a custom spatial scaler takes precedence over the scaling quality preset.
 

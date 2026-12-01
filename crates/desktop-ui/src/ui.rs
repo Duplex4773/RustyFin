@@ -294,6 +294,8 @@ pub struct Library {
     player: Option<Player>,
     #[cfg(target_os = "linux")]
     video_image: Option<std::sync::Arc<gpui::RenderImage>>,
+    #[cfg(target_os = "linux")]
+    playback_cursor_hidden: bool,
     fullscreen_before_video: Option<bool>,
     failure: Option<playback::Retry>,
     generation: u64,
@@ -489,6 +491,8 @@ impl Library {
             player: None,
             #[cfg(target_os = "linux")]
             video_image: None,
+            #[cfg(target_os = "linux")]
+            playback_cursor_hidden: false,
             fullscreen_before_video: None,
             failure: None,
             generation: 0,
