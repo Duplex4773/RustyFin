@@ -47,8 +47,9 @@ pub(super) const CONTINUE_WIDTH: f32 = 225.;
 pub(super) const HOME_POSTER_WIDTH: f32 = 150.;
 pub(super) const MICRO_FILL: u32 = 0xffffff14;
 pub(super) const GLASS_WHITE_SOFT: u32 = 0xffffff1f;
-pub(super) const DOCK_GLASS: u32 = 0x0f10166b;
 pub(super) const INK_BACKING: u32 = 0x080a106a;
+pub(super) const PLAYER_CLOCK_FILL: u32 = 0x080a1052;
+pub(super) const PLAYER_TRANSPORT_FILL: u32 = 0x080a1030;
 pub(super) fn tabular_font() -> Font {
     static FONT: OnceLock<Font> = OnceLock::new();
     FONT.get_or_init(|| Font {
@@ -58,26 +59,25 @@ pub(super) fn tabular_font() -> Font {
     .clone()
 }
 pub(super) const OSD_GLASS: u32 = (BG << 8) | 0xc7;
-const HDR_DOCK_TOP: u32 = 0x15171b;
-const HDR_DOCK_BOTTOM: u32 = 0x0c0d10;
+const PLAYER_GLASS_INK: u32 = 0x0c0e13;
+pub(super) const PLAYER_GLASS_EDGE: u32 = 0xffffff30;
+pub(super) const PLAYER_TITLE_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xab;
+pub(super) const PLAYER_MENU_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xad;
+pub(super) const PLAYER_NOTICE_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xb8;
+pub(super) const PLAYER_DRAWER_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xd4;
 
-pub(super) fn hdr_dock_material() -> (Background, Rgba) {
-    // Leave the picture visible through the seekbar and transport area. Keep
-    // the thin edge separate so it stays subdued on bright video.
-    let background = linear_gradient(
+pub(super) fn player_dock_background() -> Background {
+    linear_gradient(
         180.,
-        linear_color_stop(rgb(HDR_DOCK_TOP).alpha(0.44), 0.),
-        linear_color_stop(rgb(HDR_DOCK_BOTTOM).alpha(0.56), 1.),
-    );
-    let (_, edge) = video_overlay_colors((HDR_DOCK_TOP << 8) | 0xff, 0xffffff30, true);
-    (background, rgba(edge))
+        linear_color_stop(rgb(PLAYER_GLASS_INK).alpha(0.37), 0.),
+        linear_color_stop(rgb(0x0a0c10).alpha(0.49), 1.),
+    )
 }
 
-// Native HDR highlights can overwhelm a translucent SDR overlay. Anchor its
-// fill and edge in SDR, and composite the authored stroke over that fill.
-pub(super) fn video_overlay_colors(fill: u32, stroke: u32, stable: bool) -> (u32, u32) {
+// Anchor the stroke against the tint on HDR so specular highlights cannot light up the edge.
+pub(super) fn player_glass_edge(fill: u32, stroke: u32, stable: bool) -> Rgba {
     if !stable {
-        return (fill, stroke);
+        return rgba(stroke);
     }
     let [r, g, b, _] = fill.to_be_bytes();
     let [sr, sg, sb, opacity] = stroke.to_be_bytes();
@@ -85,10 +85,12 @@ pub(super) fn video_overlay_colors(fill: u32, stroke: u32, stable: bool) -> (u32
     let over_fill = |edge: u8, base: u8| {
         ((u16::from(edge) * alpha + u16::from(base) * (255 - alpha) + 127) / 255) as u8
     };
-    (
-        fill | 0xff,
-        u32::from_be_bytes([over_fill(sr, r), over_fill(sg, g), over_fill(sb, b), 0xff]),
-    )
+    rgba(u32::from_be_bytes([
+        over_fill(sr, r),
+        over_fill(sg, g),
+        over_fill(sb, b),
+        0xff,
+    ]))
 }
 
 pub(super) const OSD_RADIUS: f32 = 14.;
@@ -249,34 +251,32 @@ pub(crate) fn apply(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        DOCK_GLASS, ICON_FONT, ICON_FONT_BYTES, OSD_ICON, hdr_dock_material, video_overlay_colors,
+        ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_GLASS_EDGE, PLAYER_TITLE_FILL,
+        player_dock_background, player_glass_edge,
     };
+    use gpui::{linear_color_stop, linear_gradient, rgb, rgba};
 
     #[test]
-    fn hdr_video_material_has_a_fixed_dark_fill_and_edge() {
-        let edge = 0xffffff30;
+    fn player_glass_edge_stays_subdued_on_hdr() {
         assert_eq!(
-            video_overlay_colors(DOCK_GLASS, edge, false),
-            (DOCK_GLASS, edge)
+            player_glass_edge(PLAYER_TITLE_FILL, PLAYER_GLASS_EDGE, false),
+            rgba(PLAYER_GLASS_EDGE)
         );
         assert_eq!(
-            video_overlay_colors(0x101419df, 0xffffff32, true).0,
-            0x101419ff,
+            player_glass_edge(PLAYER_TITLE_FILL, PLAYER_GLASS_EDGE, true),
+            rgb(0x3a3b3f)
         );
     }
     #[test]
-    fn hdr_dock_keeps_both_gradient_stops_translucent() {
-        use gpui::{linear_color_stop, linear_gradient, rgb, rgba};
-        let (background, edge) = hdr_dock_material();
+    fn player_dock_keeps_both_gradient_stops_translucent() {
         assert_eq!(
-            background,
+            player_dock_background(),
             linear_gradient(
                 180.,
-                linear_color_stop(rgba(0x15171bff).alpha(0.44), 0.),
-                linear_color_stop(rgba(0x0c0d10ff).alpha(0.56), 1.),
+                linear_color_stop(rgb(0x0c0e13).alpha(0.37), 0.),
+                linear_color_stop(rgb(0x0a0c10).alpha(0.49), 1.),
             ),
         );
-        assert_eq!(edge, rgb(0x414346));
     }
 
     #[cfg(target_os = "linux")]

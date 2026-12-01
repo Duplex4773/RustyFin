@@ -242,7 +242,7 @@ impl Library {
             .shader()
             .filter(|shader| **shader != Shader::Off)
             .zip(p.shader_status());
-        video_overlay_surface(div(), p, 0x101419df, 0xffffff32)
+        video_overlay_surface(div(), p, PLAYER_DRAWER_FILL)
             .w(px((width - 2. * OSD_MARGIN_X).min(650.)))
             .p_2()
             .rounded(px(12.))
@@ -287,7 +287,9 @@ impl Library {
                                     .flex_none()
                                     .id("shader-pass-timings")
                                     .tooltip(move |w, cx| {
-                                        Tooltip::new(timings.clone()).max_w(px(420.)).build(w, cx)
+                                        super::player_tooltip(Tooltip::new(timings.clone()))
+                                            .max_w(px(420.))
+                                            .build(w, cx)
                                     }),
                             )
                         }),

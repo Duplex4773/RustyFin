@@ -138,7 +138,9 @@ fn unavailable_shader_row(
         .rounded_md()
         .child(label(name, 15., MUTED).flex_1().min_w_0().truncate())
         .child(icon("\u{e7ba}", 17.).text_color(rgb(MUTED)))
-        .tooltip(move |w, cx| Tooltip::new(reason).build(w, cx))
+        .tooltip(move |w, cx| {
+            super::player_chrome::player_tooltip(Tooltip::new(reason)).build(w, cx)
+        })
 }
 
 fn selection(id: impl Into<ElementId>, name: impl Into<SharedString>, on: bool) -> Stateful<Div> {
@@ -195,13 +197,12 @@ fn speed_label(speed: f64) -> String {
     }
 }
 
-fn playback_menu_colors(page: PlayerMenu, stable_edge: bool) -> (u32, u32) {
+fn playback_menu_fill(page: PlayerMenu) -> u32 {
     if page.episode_drawer() {
-        return video_overlay_colors((SURFACE << 8) | 0xe8, HOVER_EDGE, stable_edge);
+        PLAYER_DRAWER_FILL
+    } else {
+        PLAYER_MENU_FILL
     }
-    // Keep the settings tint translucent even when native HDR needs a fixed stroke.
-    let (_, edge) = video_overlay_colors(PANEL_GLASS, HOVER_EDGE, stable_edge);
-    (PANEL_GLASS, edge)
 }
 
 fn playback_quality(
@@ -1188,12 +1189,16 @@ impl Library {
                     .opacity(1. - 0.45 * offset);
             }
         }
-        let (fill, edge) = playback_menu_colors(page, p.stabilize_video_overlays());
+        let fill = playback_menu_fill(page);
         (
             div()
                 .bg(rgba(fill))
                 .border_1()
-                .border_color(rgba(edge))
+                .border_color(player_glass_edge(
+                    fill,
+                    PLAYER_GLASS_EDGE,
+                    p.stabilize_video_overlays(),
+                ))
                 .track_focus(&self.menu_focus.scope)
                 .tab_stop(false)
                 .size_full()
@@ -1218,19 +1223,18 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::{
-        Episodes, HOVER_EDGE, Info, PANEL_GLASS, Quality, Settings, playback_menu_colors,
-        playback_quality, quality_preference,
+        EpisodeSeasons, Episodes, Info, Quality, Settings, playback_menu_fill, playback_quality,
+        quality_preference,
     };
 
     #[test]
-    fn playback_settings_stay_translucent_in_hdr() {
+    fn menu_material_has_deeper_tint_in_the_episode_drawer() {
         for page in [Settings, Quality, Info] {
-            assert_eq!(playback_menu_colors(page, false), (PANEL_GLASS, HOVER_EDGE));
-            let (fill, edge) = playback_menu_colors(page, true);
-            assert_eq!(fill & 0xff, 0xbf);
-            assert_eq!(edge & 0xff, 0xff);
+            assert_eq!(playback_menu_fill(page) & 0xff, 0xad);
         }
-        assert_eq!(playback_menu_colors(Episodes, true).0 & 0xff, 0xff);
+        for page in [Episodes, EpisodeSeasons] {
+            assert_eq!(playback_menu_fill(page) & 0xff, 0xd4);
+        }
     }
 
     #[test]

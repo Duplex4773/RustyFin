@@ -1,4 +1,5 @@
 use super::*;
+use crate::jellyfin::{HdrSource, Route, Source};
 use crate::ui::playback::{EpisodeDirection, PlayerMenu};
 mod episode_transport;
 mod performance_overlay;
@@ -7,7 +8,6 @@ mod poll_redraw;
 #[cfg(target_os = "linux")]
 pub(in crate::ui) use poll_redraw::PollRedraw;
 
-pub(super) const PANEL: u32 = SURFACE;
 const EDGE: f32 = 14.;
 const DOCK_PADDING: f32 = 10.;
 const DOCK_GAP: f32 = 4.;
@@ -38,21 +38,79 @@ fn floating(bounds: Bounds<Pixels>) -> Div {
 }
 
 fn transport_button(id: &'static str, code: &'static str) -> Stateful<Div> {
-    icon_button(id, icon(code, OSD_ICON))
+    player_tip(icon_button_surface(id, icon(code, OSD_ICON)), id)
         .size(px(OSD_TARGET))
         .text_color(rgb(0xffffff))
         .hover(|d| d.bg(rgba(0xffffff2a)))
 }
 
-pub(super) fn video_overlay_surface<D: Styled>(panel: D, p: &Player, fill: u32, edge: u32) -> D {
-    let (fill, edge) = video_overlay_colors(fill, edge, p.stabilize_video_overlays());
-    panel.bg(rgba(fill)).border_1().border_color(rgba(edge))
+fn player_tip(button: Stateful<Div>, text: &'static str) -> Stateful<Div> {
+    named_button(button, text).tooltip(move |w, cx| player_tooltip(Tooltip::new(text)).build(w, cx))
 }
 
-fn osd_glass(panel: Div, p: &Player) -> Div {
-    video_overlay_surface(panel, p, OSD_GLASS, GLASS_WHITE_SOFT)
+pub(super) fn player_tooltip(tooltip: Tooltip) -> Tooltip {
+    tooltip
+        .bg(rgba(PLAYER_NOTICE_FILL))
+        .border_color(rgba(PLAYER_GLASS_EDGE))
+}
+
+pub(super) fn video_overlay_surface<D: Styled>(panel: D, p: &Player, fill: u32) -> D {
+    panel
+        .bg(rgba(fill))
+        .border_1()
+        .border_color(player_glass_edge(
+            fill,
+            PLAYER_GLASS_EDGE,
+            p.stabilize_video_overlays(),
+        ))
+}
+
+fn osd_glass(panel: Div, p: &Player, fill: u32) -> Div {
+    video_overlay_surface(panel, p, fill)
         .rounded(px(OSD_RADIUS))
         .when(!p.stabilize_video_overlays(), |d| d.backdrop_blur(px(8.)))
+}
+
+fn playback_range(route: &Route, source: &Source) -> Option<String> {
+    Some(
+        match route {
+            Route::ServerSdr => "SDR",
+            Route::Sdr {
+                source: HdrSource::DolbyVision | HdrSource::Profile7 { .. },
+                ..
+            } => "SDR (Dolby Vision tone-mapped)",
+            Route::Sdr { .. } => "SDR (HDR tone-mapped)",
+            Route::Dolby(_) | Route::Mel81 => "Dolby Vision",
+            Route::MpvDolby | Route::MpvProfile7 { .. } => "HDR (from Dolby Vision)",
+            Route::FelHdr10 | Route::MelHdr10 => "HDR10 (base layer)",
+            Route::Profile7 => return None,
+            Route::Mpv => {
+                let video = source
+                    .media_streams
+                    .iter()
+                    .flatten()
+                    .find(|track| track.kind == "Video" && !track.is_attached_pic)?;
+                if let Some(range) = video.range().filter(|range| {
+                    range.starts_with("HDR") || matches!(range.as_str(), "SDR" | "HLG" | "PQ")
+                }) {
+                    return Some(range);
+                }
+                if source.has_hdr_video() {
+                    "HDR"
+                } else if video.color_transfer.as_deref().is_some_and(|transfer| {
+                    matches!(
+                        transfer,
+                        "bt709" | "bt.709" | "srgb" | "iec61966-2-1" | "smpte170m"
+                    )
+                }) {
+                    "SDR"
+                } else {
+                    return None;
+                }
+            }
+        }
+        .into(),
+    )
 }
 
 fn dock_backdrop_blur() -> bool {
@@ -313,7 +371,7 @@ impl Library {
         .font(tabular_font())
         .px(px(6.))
         .rounded(px(5.))
-        .bg(rgba(INK_BACKING))
+        .bg(rgba(PLAYER_CLOCK_FILL))
         .id("player-time-remaining");
         if !p.status.paused && self.controls.speed > 0. {
             let seconds = ((duration - time).max(0.) / self.controls.speed).ceil() as i64;
@@ -321,8 +379,9 @@ impl Library {
                 .and_then(|d| chrono::Local::now().checked_add_signed(d))
             {
                 let message = format!("Ends at {}", end.format("%H:%M"));
-                remaining =
-                    remaining.tooltip(move |w, cx| Tooltip::new(message.clone()).build(w, cx));
+                remaining = remaining.tooltip(move |w, cx| {
+                    player_tooltip(Tooltip::new(message.clone())).build(w, cx)
+                });
             }
         }
         let track = div()
@@ -359,7 +418,7 @@ impl Library {
                             left - px(1.),
                             width + px(2.),
                             thickness + 2.,
-                            rgba(INK_BACKING),
+                            rgba(PLAYER_CLOCK_FILL),
                         );
                         mark(left, width, thickness, rgba(0xffffff28));
                         if ranges.is_empty() {
@@ -398,7 +457,7 @@ impl Library {
                             x - px(SEEK_THUMB / 2. + 1.),
                             px(SEEK_THUMB + 2.),
                             SEEK_THUMB + 2.,
-                            rgba(INK_BACKING),
+                            rgba(PLAYER_CLOCK_FILL),
                         );
                         mark(
                             x - px(SEEK_THUMB / 2.),
@@ -463,7 +522,7 @@ impl Library {
                             .font(tabular_font())
                             .px(px(6.))
                             .rounded(px(5.))
-                            .bg(rgba(INK_BACKING)),
+                            .bg(rgba(PLAYER_CLOCK_FILL)),
                     )
                     .child(remaining),
             )
@@ -607,7 +666,7 @@ impl Library {
         } else {
             "Back 10 seconds"
         };
-        tip(
+        player_tip(
             div()
                 .id(name)
                 .size(px(OSD_TARGET))
@@ -661,7 +720,7 @@ impl Library {
     }
 
     fn playback_title(&self, p: &Player, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut view = osd_glass(div(), p)
+        let mut view = osd_glass(div(), p, PLAYER_TITLE_FILL)
             .max_w(px((width - 2. * OSD_MARGIN_X).min(700.).max(1.)))
             .py(px(5.))
             .pl(px(5.))
@@ -689,6 +748,19 @@ impl Library {
             if !detail.is_empty() {
                 info = info.child(label(detail, 13., BODY).line_height(px(17.)).truncate());
             }
+            if p.status.ready && p.status.video_presented {
+                let request = &p.opening_request;
+                let method = if request.server_tone_mapped() {
+                    "Jellyfin transcode"
+                } else if p.local_file {
+                    "Local file"
+                } else {
+                    "Direct Play"
+                };
+                let format = playback_range(&request.route, &request.source)
+                    .map_or_else(|| method.to_owned(), |range| format!("{method} · {range}"));
+                info = info.child(label(format, 12., BODY).line_height(px(16.)).truncate());
+            }
             let status = if self.controls.remote_scrub {
                 Some("← → preview   Enter / A seek   Esc / B cancel")
             } else if !p.status.ready {
@@ -711,7 +783,7 @@ impl Library {
         let group = || {
             div()
                 .rounded_full()
-                .bg(rgba(INK_BACKING))
+                .bg(rgba(PLAYER_TRANSPORT_FILL))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -817,15 +889,17 @@ impl Library {
             .child(playback)
             .child(utility);
         let stable = p.stabilize_video_overlays();
-        let dock = div().occlude().rounded(px(OSD_RADIUS)).border_1();
-        let dock = if stable {
-            let (background, edge) = hdr_dock_material();
-            dock.bg(background).border_color(edge)
-        } else {
-            dock.bg(rgba(DOCK_GLASS))
-                .border_color(rgba(0xffffff30))
-                .when(dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)))
-        };
+        let dock = div()
+            .occlude()
+            .rounded(px(OSD_RADIUS))
+            .border_1()
+            .bg(player_dock_background())
+            .border_color(player_glass_edge(
+                PLAYER_TITLE_FILL,
+                PLAYER_GLASS_EDGE,
+                stable,
+            ))
+            .when(!stable && dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)));
         dock.flex_none()
             .mx(px(OSD_MARGIN_X))
             .mb(px(OSD_MARGIN_BOTTOM))
@@ -877,13 +951,9 @@ impl Library {
             video_overlay_surface(
                 pill("skip-intro-or-credits", label, Some(NEXT), false).occlude(),
                 p,
-                0x171c22af,
-                0xffffff60,
+                PLAYER_TITLE_FILL,
             )
-            .hover(|d| {
-                let (fill, _) = video_overlay_colors(0x262b33dc, 0, p.stabilize_video_overlays());
-                d.bg(rgba(fill))
-            })
+            .hover(|d| d.bg(rgba(PLAYER_NOTICE_FILL)))
             .on_click(cx.listener(move |s, _, _, cx| {
                 if let Some(player) = &s.player
                     && end > player.status.position
@@ -1043,7 +1113,7 @@ impl Library {
             if p.silent_audio_output() {
                 let message = "No audio device available. Video is playing without sound.";
                 upper = upper.child(
-                    osd_glass(div(), p)
+                    osd_glass(div(), p, PLAYER_NOTICE_FILL)
                         .max_w(px((width - 2. * OSD_MARGIN_X).min(390.)))
                         .px_3()
                         .py_2()
@@ -1058,7 +1128,7 @@ impl Library {
                 .split_once('\n')
                 .map_or((message, None), |(a, b)| (a, Some(b)));
             upper = upper.child(
-                osd_glass(div(), p)
+                osd_glass(div(), p, PLAYER_NOTICE_FILL)
                     .max_w(px((width - 2. * OSD_MARGIN_X).min(390.)))
                     .px_3()
                     .py_2()
@@ -1161,12 +1231,11 @@ impl Library {
             if let (Some(season), Some(episode)) = (next.parent_index_number, next.index_number) {
                 info = info.child(label(format!("S{season} E{episode}"), 13., MUTED));
             }
-            let card = div()
+            let card = video_overlay_surface(div(), p, PLAYER_DRAWER_FILL)
                 .w_full()
                 .max_w(px(408.))
                 .min_h(px(140.))
                 .occlude()
-                .bg(rgb(PANEL))
                 .rounded(px(12.))
                 .p_3()
                 .flex()
@@ -1267,7 +1336,7 @@ impl Library {
                     .opacity(chrome_opacity)
                     .rounded(px(7.))
                     .overflow_hidden()
-                    .bg(rgb(PANEL))
+                    .bg(rgba(PLAYER_NOTICE_FILL))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1286,7 +1355,11 @@ impl Library {
                             .inset_0()
                             .rounded(px(7.))
                             .border_1()
-                            .border_color(rgba(0xffffff85)),
+                            .border_color(player_glass_edge(
+                                PLAYER_NOTICE_FILL,
+                                PLAYER_GLASS_EDGE,
+                                p.stabilize_video_overlays(),
+                            )),
                     )
                     .child(
                         label(caption, 12., TEXT)
@@ -1294,11 +1367,52 @@ impl Library {
                             .truncate()
                             .px_1()
                             .rounded_sm()
-                            .bg(rgba(0x08090bdd))
+                            .bg(rgba(PLAYER_NOTICE_FILL))
                             .when(has_image, |d| d.absolute().bottom(px(4.))),
                     ),
             );
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HdrSource, Route, Source, playback_range};
+
+    #[test]
+    fn range_label_uses_the_playback_route_before_the_source_format() {
+        let source: Source = serde_json::from_value(serde_json::json!({
+            "MediaStreams": [{"Type": "Video", "VideoRangeType": "HDR10"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            playback_range(&Route::Mpv, &source).as_deref(),
+            Some("HDR10")
+        );
+        assert_eq!(
+            playback_range(&Route::ServerSdr, &source).as_deref(),
+            Some("SDR")
+        );
+        assert_eq!(
+            playback_range(&Route::Dolby("dvhe.08".into()), &source).as_deref(),
+            Some("Dolby Vision")
+        );
+        assert_eq!(
+            playback_range(&Route::MpvProfile7 { fel: true }, &source).as_deref(),
+            Some("HDR (from Dolby Vision)")
+        );
+        assert_eq!(
+            playback_range(
+                &Route::Sdr {
+                    source: HdrSource::DolbyVision,
+                    hdr_available: true
+                },
+                &source
+            )
+            .as_deref(),
+            Some("SDR (Dolby Vision tone-mapped)")
+        );
+        assert_eq!(playback_range(&Route::Mpv, &Source::default()), None);
     }
 }

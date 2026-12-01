@@ -102,7 +102,7 @@ impl Library {
             .collect::<Vec<_>>()
             .join(" · ");
         Some(
-            video_overlay_surface(div(), p, 0x11161beb, 0xffffff45)
+            video_overlay_surface(div(), p, PLAYER_DRAWER_FILL)
                 .absolute()
                 .left(px(rail(width).0))
                 .bottom(px(CONTROLS_HEIGHT + EDGE))
