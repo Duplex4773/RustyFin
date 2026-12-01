@@ -1506,6 +1506,15 @@ impl Library {
 
 impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.state.screen, Screen::Settings(SettingsPage::Playback))
+            && self.custom_mpv.enabled
+            && self.custom_mpv_editor.is_none()
+        {
+            self.custom_mpv_editor = Some(cx.new(|cx| {
+                gpui_component::input::TextareaState::new(w, cx)
+                    .default_value(self.custom_mpv.text.clone())
+            }));
+        }
         // Keep the window state through a queued episode or track change.
         if !self.busy
             && self.player.as_ref().is_none_or(|p| p.audio_only)

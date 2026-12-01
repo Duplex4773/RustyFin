@@ -41,7 +41,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use artwork::Artwork;
 use gpui::{prelude::*, *};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use screens::SettingsPage;
 use std::time::{Duration, Instant};
 
@@ -274,6 +274,8 @@ pub struct Library {
     placement_save: Option<Task<()>>,
     audio_devices: Vec<(String, String)>,
     prefs: Preferences,
+    custom_mpv: crate::player::mpv_config::MpvConfig,
+    custom_mpv_editor: Option<Entity<TextareaState>>,
     hardware_codec_scan: crate::hardware_codecs::Scan,
     accounts: Vec<crate::jellyfin::Account>,
     connected: Vec<Server>,
@@ -467,6 +469,8 @@ impl Library {
             placement_save: None,
             audio_devices: crate::player::audio_devices().unwrap_or_default(),
             prefs: Default::default(),
+            custom_mpv: Default::default(),
+            custom_mpv_editor: None,
             hardware_codec_scan: Default::default(),
             accounts: vec![],
             connected: vec![],
@@ -1497,6 +1501,7 @@ impl Library {
             &request,
             item,
             &self.prefs,
+            &self.custom_mpv,
             #[cfg(target_os = "linux")]
             render_wake,
         ) {
@@ -1588,6 +1593,12 @@ impl Library {
                     }
                     let previous = player.status.clone();
                     match player.poll(window) {
+                        #[cfg(target_os = "linux")]
+                        Err(error) if error.is::<rustyfin_mpv::NativeWindowClosed>() => {
+                            this.stop();
+                            cx.notify();
+                            return false;
+                        }
                         Err(error) => {
                             request = player.opening_request.clone();
                             if player.status.ready && player.status.position.is_finite() {
@@ -1722,6 +1733,11 @@ impl Library {
                                 }
                                 _ => {}
                             }
+                            #[cfg(target_os = "linux")]
+                            let repaint =
+                                !player.mpv_owns_presentation() || window.is_window_active();
+                            #[cfg(not(target_os = "linux"))]
+                            let repaint = true;
                             let ticks = (player.status.position * 10_000_000.) as u64;
                             if player.status.ready && !player.status.paused {
                                 this.checkpoint_download(ticks, false, false);
@@ -1745,7 +1761,9 @@ impl Library {
                                     cx,
                                 );
                             }
-                            cx.notify();
+                            if repaint {
+                                cx.notify();
+                            }
                             return true;
                         }
                     }
@@ -2433,7 +2451,11 @@ impl Library {
                 &self.anime.app_id,
             ]
             .into_iter()
-            .any(|i| i.read(cx).focus_handle(cx).is_focused(window));
+            .any(|i| i.read(cx).focus_handle(cx).is_focused(window))
+                || self
+                    .custom_mpv_editor
+                    .as_ref()
+                    .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
             let editing = self.state.editor.as_ref().is_some_and(|e| {
                 e.title.read(cx).focus_handle(cx).is_focused(window)
                     || e.overview.read(cx).focus_handle(cx).is_focused(window)

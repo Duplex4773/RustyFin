@@ -27,6 +27,10 @@ mod commands;
 pub mod diagnostics;
 mod hardware_startup;
 mod metrics;
+#[cfg(target_os = "linux")]
+mod native_window;
+#[cfg(target_os = "linux")]
+pub use native_window::NativeWindowClosed;
 mod observed;
 mod open_failure;
 mod rtx;
@@ -190,6 +194,8 @@ const FORMAT_NODE_ARRAY: c_int = 7;
 const FORMAT_NODE_MAP: c_int = 8;
 const OPTION_NOT_FOUND: c_int = -5;
 const LOADING_FAILED_ERROR: c_int = -13;
+#[cfg(target_os = "linux")]
+const VIDEO_OUTPUT_INIT_FAILED: c_int = -15;
 const NOTHING_TO_PLAY_ERROR: c_int = -16;
 const GENERIC_ERROR: c_int = -20;
 const SHADER_PROBE_REPLY: u64 = 1;
@@ -265,6 +271,8 @@ pub struct Mpv {
     loaded: bool,
     transcode_http_error: Option<u16>,
     observed: Option<ObservedPlayback>,
+    #[cfg(target_os = "linux")]
+    native_window: bool,
     video_presented: bool,
     hardware_video_required: bool,
     hardware_video_seen: bool,
@@ -411,6 +419,8 @@ impl Mpv {
                 loaded: false,
                 transcode_http_error: None,
                 observed: None,
+                #[cfg(target_os = "linux")]
+                native_window: false,
                 video_presented: false,
                 hardware_video_required,
                 hardware_video_seen: false,
@@ -944,6 +954,8 @@ impl Mpv {
                 let e = &*(self.event)(self.handle.as_ptr(), 0.0);
                 match e.id {
                     0 => break,
+                    #[cfg(target_os = "linux")]
+                    1 if self.native_window => bail!(NativeWindowClosed),
                     1 => bail!("libmpv shut down before playback completed"),
                     2 if !e.data.is_null() => {
                         let log = &*e.data.cast::<LogMessage>();
@@ -1052,6 +1064,10 @@ impl Mpv {
                     },
                     7 if !e.data.is_null() => {
                         let end = &*e.data.cast::<EndFile>();
+                        #[cfg(target_os = "linux")]
+                        if self.native_window && matches!(end.reason, 2 | 3) {
+                            bail!(NativeWindowClosed);
+                        }
                         if end.reason == 4 {
                             file_error.get_or_insert(("play", end.error));
                         }
@@ -1092,6 +1108,10 @@ impl Mpv {
             bail!(HardwareVideoDecoderUnavailable);
         }
         if let Some((action, code)) = file_error {
+            #[cfg(target_os = "linux")]
+            if self.native_window && code == VIDEO_OUTPUT_INIT_FAILED {
+                bail!("mpv could not initialize the selected Wayland output. Check the graphics driver or turn off Custom mpv settings.");
+            }
             if !self.loaded && code == LOADING_FAILED_ERROR && self.source.is_server_sdr() {
                 bail!(open_failure::TranscodeOpenFailure(
                     self.transcode_http_error

@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.34 - 2026-12-01
+
+- Add an opt-in editor for custom mpv rendering and timing settings. Overrides are saved per desktop profile and apply to the next mpv video.
+- Offer a Wayland Vulkan example using `gpu-next` and `display-resample`. This opt-in output uses mpv’s own window and controls while retaining RustyFin’s playback reporting and resume state.
+
 ## 0.1.33 - 2026-12-01
 
 - Authenticate Jellyfin transcodes, original streams and external subtitles with `ApiKey` so playback works when the server disables legacy authorization.

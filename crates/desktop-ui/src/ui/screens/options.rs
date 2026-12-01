@@ -17,6 +17,99 @@ fn choice(id: impl Into<ElementId>, text: impl Into<SharedString>, active: bool)
 }
 
 impl Library {
+    fn save_mpv_config(
+        &mut self,
+        config: crate::player::mpv_config::MpvConfig,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self
+            .server
+            .as_ref()
+            .context("Sign in to save custom mpv settings.")
+            .and_then(|server| {
+                preferences::save(&server.profile_path()?.join("mpv-overrides.json"), &config)
+            });
+        match result {
+            Ok(()) => {
+                self.custom_mpv = config;
+                self.message.clear();
+            }
+            Err(error) => self.message = format!("Could not save custom mpv settings. {error}"),
+        }
+        cx.notify();
+    }
+
+    fn custom_mpv_settings(&self, cx: &mut Context<Self>) -> Div {
+        use super::settings::{group, toggle};
+        let mut body = group().child(
+            self.settings_row(
+                cx,
+                "custom-mpv-enabled",
+                VIDEO,
+                "Use custom mpv settings",
+                "Apply saved overrides when the next mpv video starts.",
+                toggle(self.custom_mpv.enabled),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let mut config = this.custom_mpv.clone();
+                config.enabled = !config.enabled;
+                this.save_mpv_config(config, cx);
+            })),
+        );
+        if let Some(editor) = self
+            .custom_mpv_editor
+            .as_ref()
+            .filter(|_| self.custom_mpv.enabled)
+        {
+            let editor = editor.clone();
+            let buttons = choices().child(
+                self.settings_choice(cx, "save-custom-mpv", "Save custom settings", false)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let Some(editor) = &this.custom_mpv_editor else {
+                            return;
+                        };
+                        let text = editor.read(cx).value().to_string();
+                        match crate::player::mpv_config::MpvConfig::parse(&text) {
+                            Ok(_) => {
+                                let mut config = this.custom_mpv.clone();
+                                config.text = text;
+                                this.save_mpv_config(config, cx);
+                            }
+                            Err(error) => {
+                                this.message = error.to_string();
+                                cx.notify();
+                            }
+                        }
+                    })),
+            );
+            #[cfg(target_os = "linux")]
+            let buttons = buttons.child(
+                self.settings_choice(
+                    cx,
+                    "wayland-vulkan-example",
+                    "Load Wayland Vulkan example",
+                    false,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    if let Some(editor) = &this.custom_mpv_editor {
+                        editor.update(cx, |field, cx| {
+                            field.set_value(crate::player::mpv_config::WAYLAND_VULKAN, w, cx)
+                        });
+                    }
+                })),
+            );
+            body = body.child(div().p_3().flex().flex_col().gap_2()
+                .child(label("One name=value per line. Rendering, scaling and timing options are supported.", 13., MUTED))
+                .child(gpui_component::input::Textarea::new(&editor).h(px(144.)).w_full().aria_label("Custom mpv settings"))
+                .child(buttons));
+            #[cfg(target_os = "linux")]
+            {
+                body = body.child(label("Native Wayland opens a separate mpv window. Display-resample uses PCM audio.", 13., MUTED).px_3().pb_2());
+            }
+        }
+        body
+    }
+
     pub(super) fn edition_choices(&self, item: &Item, cx: &mut Context<Self>) -> Div {
         let sources = item.editions();
         let selected = item.detail_source(self.state.choice.source.as_deref());
@@ -671,6 +764,7 @@ impl Library {
             cx,
         ));
         let scaling = self.scaling_settings(cx);
+        let custom_mpv = self.custom_mpv_settings(cx);
         let mut section_card = |name, body| self.settings_section(name, body, cx);
         section_stack()
             .child(section_card("Playback", playback))
@@ -679,6 +773,7 @@ impl Library {
                 "mpv scaling quality",
                 scaling,
             ))
+            .child(section_card("Custom mpv settings", custom_mpv))
             .map(|stack| {
                 #[cfg(windows)]
                 let stack = stack.child(section_card("Video output", video_output));

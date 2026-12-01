@@ -1,7 +1,8 @@
+use super::mpv_config::{MpvConfig, value};
 use crate::jellyfin::PlayRequest;
-use crate::preferences::MpvSettings;
 #[cfg(target_os = "linux")]
 use crate::preferences::Channels;
+use crate::preferences::MpvSettings;
 use anyhow::{Context, Result};
 pub use rustyfin_mpv::{Metric, ShaderStatus};
 use rustyfin_mpv::{Mpv as Client, OutputOptions};
@@ -16,6 +17,8 @@ pub struct Mpv {
     // libmpv requires the render context to be freed before the client.
     #[cfg(target_os = "linux")]
     video: Option<video::Video>,
+    #[cfg(target_os = "linux")]
+    native_context: Option<&'static str>,
     client: Client,
 }
 
@@ -34,9 +37,10 @@ impl std::ops::DerefMut for Mpv {
 impl Mpv {
     pub fn open(
         #[cfg(windows)] hwnd: windows::Win32::Foundation::HWND,
-        #[cfg(target_os = "linux")] _: (),
+        #[cfg(target_os = "linux")] window: &gpui::Window,
         request: &PlayRequest,
         settings: &MpvSettings,
+        custom: &MpvConfig,
         endpoint: Option<&str>,
         buffer_seconds: Option<u32>,
         #[cfg(target_os = "linux")] wake: async_channel::Sender<()>,
@@ -48,10 +52,84 @@ impl Mpv {
         #[cfg(target_os = "linux")]
         let path = "libmpv.so.2";
 
+        let overrides = if request.audio_only {
+            Vec::new()
+        } else {
+            custom.options()?
+        };
+        let display_sync = value(&overrides, "video-sync").unwrap_or_default();
+        let resamples_audio =
+            display_sync.starts_with("display-resample") || display_sync == "display-tempo";
+        let mut settings = settings.clone();
+        if overrides.iter().any(|(key, _)| {
+            matches!(
+                key.as_str(),
+                "scale"
+                    | "cscale"
+                    | "dscale"
+                    | "scale-antiring"
+                    | "cscale-antiring"
+                    | "dscale-antiring"
+            )
+        }) {
+            settings.scaling = crate::preferences::ScalingQuality::Standard;
+        }
         #[cfg(windows)]
-        let renderer_options = windows_options(request, hwnd);
+        let mut renderer_options = windows_options(request, hwnd);
         #[cfg(target_os = "linux")]
-        let mut renderer_options = if request.audio_only {
+        let native_context = match value(&overrides, "gpu-context") {
+            Some("waylandvk") => Some("waylandvk"),
+            Some("wayland") => Some("wayland"),
+            _ if value(&overrides, "vo").is_some() => Some("wayland"),
+            _ => None,
+        };
+        #[cfg(target_os = "linux")]
+        {
+            use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+            anyhow::ensure!(
+                native_context.is_none()
+                    || window.display_handle().is_ok_and(|handle| matches!(
+                        handle.as_raw(),
+                        RawDisplayHandle::Wayland(_)
+                    )),
+                "The selected custom mpv output requires a Wayland session. Edit Custom mpv settings to change it."
+            );
+            anyhow::ensure!(
+                !display_sync.starts_with("display-") || native_context.is_some(),
+                "Display-synced mpv playback on Linux requires a native Wayland output."
+            );
+            anyhow::ensure!(
+                native_context == Some("waylandvk")
+                    || !overrides.iter().any(|(key, _)| key.starts_with("vulkan-")),
+                "The custom Vulkan options require gpu-context=waylandvk."
+            );
+            anyhow::ensure!(
+                native_context.is_some()
+                    || !overrides.iter().any(|(key, _)| key.starts_with("wayland-")),
+                "The custom Wayland options require a native Wayland output."
+            );
+        }
+        #[cfg(target_os = "linux")]
+        let mut renderer_options = if let Some(context) = native_context {
+            [
+                ("vo", "gpu-next"),
+                ("gpu-context", context),
+                ("hwdec", "auto-safe"),
+                ("audio-fallback-to-null", "yes"),
+                ("input-vo-keyboard", "yes"),
+                ("osc", "yes"),
+                ("idle", "yes"),
+                ("drag-and-drop", "no"),
+                ("autofit-larger", "90%"),
+                (
+                    "fullscreen",
+                    if window.is_fullscreen() { "yes" } else { "no" },
+                ),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect()
+        } else if request.audio_only {
             vec![("vo".into(), "null".into())]
         } else {
             vec![
@@ -72,8 +150,7 @@ impl Mpv {
             ]);
         }
         #[cfg(target_os = "linux")]
-        let (settings, allow_passthrough) = {
-            let mut settings = settings.clone();
+        let allow_passthrough = {
             let stereo = settings.channels == Channels::Stereo;
             if stereo {
                 // Keep the native channel layout until mpv's output mixer can downmix it.
@@ -82,19 +159,16 @@ impl Mpv {
                     ("audio-normalize-downmix".into(), "yes".into()),
                 ]);
                 if settings.center {
-                    renderer_options.push((
-                        "audio-swresample-o".into(),
-                        "center_mix_level=1".into(),
-                    ));
+                    renderer_options
+                        .push(("audio-swresample-o".into(), "center_mix_level=1".into()));
                     settings.center = false;
                 }
             }
-            (settings, request.allow_passthrough && !stereo)
+            request.allow_passthrough && !stereo && !resamples_audio
         };
-        #[cfg(target_os = "linux")]
-        let settings = &settings;
         #[cfg(windows)]
-        let allow_passthrough = request.allow_passthrough;
+        let allow_passthrough = request.allow_passthrough && !resamples_audio;
+        renderer_options.extend(overrides);
         let output = OutputOptions {
             renderer_options,
             shader_directory: exe.with_file_name("shaders"),
@@ -110,12 +184,16 @@ impl Mpv {
             Client::initialize_hardware_video(
                 libloading::Library::new(path).context("Opening libmpv")?,
                 &request.original,
-                settings,
+                &settings,
                 output,
             )?
         };
         #[cfg(target_os = "linux")]
-        let video = if request.audio_only {
+        if native_context.is_some() {
+            client.enable_native_window(request.start_paused)?;
+        }
+        #[cfg(target_os = "linux")]
+        let video = if request.audio_only || native_context.is_some() {
             None
         } else {
             let (ctx, lib) = client.render_context_inputs();
@@ -124,11 +202,14 @@ impl Mpv {
         #[cfg(windows)]
         client.load()?;
         #[cfg(target_os = "linux")]
-        client
-            .load_with_shader_support(video.as_ref().is_some_and(video::Video::supports_shaders))?;
+        client.load_with_shader_support(
+            native_context.is_some() || video.as_ref().is_some_and(video::Video::supports_shaders),
+        )?;
         Ok(Self {
             #[cfg(target_os = "linux")]
             video,
+            #[cfg(target_os = "linux")]
+            native_context,
             client,
         })
     }
@@ -137,6 +218,14 @@ impl Mpv {
     }
     #[cfg(target_os = "linux")]
     pub fn renderer_label(&self) -> String {
+        if let Some(context) = self.native_context {
+            return if context == "waylandvk" {
+                "mpv · Wayland Vulkan"
+            } else {
+                "mpv · Wayland EGL"
+            }
+            .into();
+        }
         self.video
             .as_ref()
             .map_or_else(|| "mpv".into(), video::Video::label)
@@ -157,9 +246,13 @@ impl Mpv {
         #[cfg(windows)]
         return true;
         #[cfg(target_os = "linux")]
-        self.video
-            .as_ref()
-            .is_some_and(video::Video::supports_shaders)
+        {
+            self.native_context.is_some()
+                || self
+                    .video
+                    .as_ref()
+                    .is_some_and(video::Video::supports_shaders)
+        }
     }
     #[cfg(target_os = "linux")]
     pub fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
@@ -172,6 +265,11 @@ impl Mpv {
     #[cfg(target_os = "linux")]
     pub(super) fn render_update(&mut self) -> bool {
         self.video.as_mut().is_some_and(video::Video::render_update)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn mpv_owns_presentation(&self) -> bool {
+        self.native_context.is_some()
     }
 }
 

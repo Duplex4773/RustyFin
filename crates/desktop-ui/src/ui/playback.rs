@@ -407,6 +407,19 @@ impl Library {
                 self.message = format!("Could not read playback preferences. {e}");
             }
         }
+        self.custom_mpv_editor = None;
+        self.custom_mpv = match self
+            .server
+            .as_ref()
+            .map(|server| preferences::load(&server.profile_path()?.join("mpv-overrides.json")))
+            .transpose()
+        {
+            Ok(settings) => settings.unwrap_or_default(),
+            Err(error) => {
+                self.message = format!("Could not read custom mpv settings. {error}");
+                Default::default()
+            }
+        };
         self.recent_searches = self
             .server
             .as_ref()
