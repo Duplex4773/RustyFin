@@ -139,13 +139,16 @@ fn reveal_panel(view: Div, id: impl Into<ElementId>, offset: Point<Pixels>) -> A
         )
         .into_any_element()
 }
-fn tip(button: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
-    let text = text.into();
-    accessibility::button(button, text.clone(), None, false)
+fn named_button(button: Stateful<Div>, name: impl Into<SharedString>) -> Stateful<Div> {
+    accessibility::button(button, name, None, false)
         .focusable()
         .tab_stop(true)
         .focus(|d| d.border_1().border_color(rgb(TEXT)))
-        .tooltip(move |w, cx| Tooltip::new(text.clone()).build(w, cx))
+}
+
+fn tip(button: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
+    let text = text.into();
+    named_button(button, text.clone()).tooltip(move |w, cx| Tooltip::new(text.clone()).build(w, cx))
 }
 fn glyph_button(id: &'static str, code: &'static str) -> Stateful<Div> {
     icon_button(id, icon(code, 17.))
@@ -610,9 +613,6 @@ impl Library {
                 .bg(rgba((SURFACE << 8) | 0xed))
                 .focusable()
                 .tab_stop(true)
-                .when(self.popup_menu.is_none(), |d| {
-                    d.tooltip(|w, cx| Tooltip::new("More actions").build(w, cx))
-                })
                 .focus(|d| d.opacity(1.).border_1().border_color(rgb(FOCUS)));
             picture = picture.child(
                 self.popup_trigger(
@@ -623,6 +623,7 @@ impl Library {
                         None,
                         false,
                     ),
+                    Some("More actions"),
                     discover::continue_menu(item.clone()),
                     cx,
                 )

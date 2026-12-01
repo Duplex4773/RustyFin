@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.40 - 2026-12-01
+
+- Clear the Discover ellipsis tooltips while a popup is open so each menu command stays readable.
+
 ## 0.1.39 - 2026-12-01
 
 - Use Linux system CA roots and explicitly configured CA bundles for Jellyfin HTTPS connections alongside the bundled public roots.

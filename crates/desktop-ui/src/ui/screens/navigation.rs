@@ -316,6 +316,7 @@ impl Library {
             .child(self.popup_trigger(
                 more,
                 more_button,
+                None,
                 move |mut menu, owner| {
                     menu = menu.min_w(px(195.));
                     for link in &overflow {

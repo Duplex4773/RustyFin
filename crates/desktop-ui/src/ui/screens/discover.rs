@@ -454,6 +454,7 @@ impl Library {
         let target = item.clone();
         let details = item.clone();
         let summary = hero_summary(item);
+        let actions = "Featured title actions";
         let copy = div()
             .flex_none()
             .w(px(text_width))
@@ -513,7 +514,11 @@ impl Library {
                     .child(
                         self.popup_trigger(
                             "featured-actions".into(),
-                            artwork_control(glyph_button("Featured title actions", MORE)),
+                            artwork_control(named_button(
+                                icon_button_surface(actions, icon(MORE, 17.)),
+                                actions,
+                            )),
+                            Some(actions),
                             featured_menu(
                                 item.clone(),
                                 self.prefs

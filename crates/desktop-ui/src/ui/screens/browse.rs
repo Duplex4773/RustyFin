@@ -58,6 +58,7 @@ impl Library {
         self.popup_trigger(
             id.into(),
             trigger.child(icon("\u{e70d}", 9.)),
+            None,
             move |mut menu, owner| {
                 for (value, label) in options.clone() {
                     let owner = owner.clone();
@@ -81,6 +82,7 @@ impl Library {
         &self,
         id: ElementId,
         trigger: Stateful<Div>,
+        hint: Option<&'static str>,
         build: impl Fn(PopupMenu, WeakEntity<Library>) -> PopupMenu + Clone + 'static,
         cx: &Context<Self>,
     ) -> Div {
@@ -97,7 +99,12 @@ impl Library {
         // The menu confirms on key-down and returns focus to this button.
         // Handling activation on key-down also prevents key-up from reopening it.
         let key_toggle = toggle.clone();
+        // Removing the builder clears any visible or pending tooltip before it can cover the menu.
+        let hint = hint.filter(|_| self.popup_menu.is_none());
         let button = trigger
+            .when_some(hint, |d, hint| {
+                d.tooltip(move |w, cx| Tooltip::new(hint).build(w, cx))
+            })
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space")
                     && !event.keystroke.modifiers.modified()
