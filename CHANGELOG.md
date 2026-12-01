@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.38 - 2026-12-01
+
+- Center icons inside desktop buttons, including the three-dot menus on Discover and title details, navigation icons, Settings controls and the player dock.
+
 ## 0.1.37 - 2026-12-01
 
 - Accept copied Jellyfin web client addresses in the shared connection code, including HTTPS addresses served under a reverse-proxy base path.

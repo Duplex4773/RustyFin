@@ -617,7 +617,7 @@ impl Library {
                 .child(
                     div()
                         .absolute()
-                        .top(px(2.))
+                        .top(px(3.))
                         .left(px(arrow_left))
                         .child(icon(
                             if forward { "\u{e76c}" } else { "\u{e76b}" },

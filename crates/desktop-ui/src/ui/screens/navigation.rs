@@ -305,7 +305,8 @@ impl Library {
         let more_button = nav_button(more.clone(), 76., active)
             .when(open, |d| d.bg(rgb(SELECTED)))
             .text_size(px(14.))
-            .child("More ▾");
+            .child("More")
+            .child(icon("\u{e70d}", 10.));
         let more_button = accessibility::keyboard_focus(
             accessibility::button(more_button, "More navigation", None, false),
             cx,

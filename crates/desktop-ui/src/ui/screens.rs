@@ -58,6 +58,7 @@ const REFRESH: &str = "\u{e72c}";
 const FILTER: &str = "\u{e71c}";
 const SORT: &str = "\u{e8cb}";
 const VIDEO: &str = "\u{e714}";
+const MORE: &str = "\u{e712}";
 
 impl ViewState {
     pub(super) fn reveal_row(&self, index: usize) {
@@ -94,9 +95,14 @@ impl ViewState {
 pub(super) fn icon(code: &'static str, size: f32) -> Div {
     div()
         .flex_none()
+        .size(px(size))
         .font_family(ICON_FONT)
+        .font_weight(FontWeight::NORMAL)
+        .not_italic()
+        .letter_spacing(0.)
         .text_size(px(size))
-        .line_height(px(size + 2.))
+        .line_height(px(size))
+        .text_center()
         .child(code)
 }
 fn label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
@@ -156,7 +162,7 @@ fn icon_button(id: &'static str, glyph: Div) -> Stateful<Div> {
     tip(icon_button_surface(id, glyph), id)
 }
 
-fn icon_button_surface(id: &'static str, glyph: Div) -> Stateful<Div> {
+fn icon_button_surface(id: impl Into<ElementId>, glyph: Div) -> Stateful<Div> {
     div()
         .id(id)
         .size(px(36.))
@@ -599,22 +605,14 @@ impl Library {
             .child(poster_edge(div().absolute().inset_0(), selected, px(8.)))
             .children(self.card_format_strip(item, id, format_width, cx));
         if continued {
-            let button = div()
-                .id("continue-actions")
+            let button = icon_button_surface("continue-actions", icon(MORE, 16.))
                 .size(px(28.))
-                .rounded_full()
                 .bg(rgba((SURFACE << 8) | 0xed))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .child(icon("\u{e712}", 16.))
                 .focusable()
                 .tab_stop(true)
                 .when(self.popup_menu.is_none(), |d| {
                     d.tooltip(|w, cx| Tooltip::new("More actions").build(w, cx))
                 })
-                .hover(|d| d.bg(rgb(ACTIVE)))
                 .focus(|d| d.opacity(1.).border_1().border_color(rgb(FOCUS)));
             picture = picture.child(
                 self.popup_trigger(

@@ -221,39 +221,48 @@ mod tests {
     use gpui::{RenderGlyphParams, font, point, px};
     use std::borrow::Cow;
 
+    fn desktop_icons() -> impl Iterator<Item = char> {
+        include_str!("../../assets/fonts/glyphs.txt")
+            .lines()
+            .map(|line| {
+                let code = line.split_whitespace().next().unwrap();
+                char::from_u32(u32::from_str_radix(code, 16).unwrap()).unwrap()
+            })
+    }
+
     #[test]
-    fn playback_icons_center_their_ink_in_the_em_square() {
+    fn desktop_icons_center_their_ink_in_the_em_square() {
         let text = gpui_platform::current_platform(cfg!(target_os = "linux")).text_system();
         text.add_fonts(vec![Cow::Borrowed(ICON_FONT_BYTES)])
             .unwrap();
         let font_id = text.font_id(&font(ICON_FONT)).unwrap();
-        let scale_factor = 1.25;
-        let center = OSD_ICON * scale_factor / 2.;
-        for ch in [
-            '\u{e769}', '\u{f5b0}', '\u{e892}', '\u{e893}', '\u{e767}', '\u{e74f}', '\u{e7f0}',
-            '\u{e8d6}', '\u{e8fd}', '\u{e9e9}', '\u{e73f}', '\u{e740}', '\u{e72b}', '\u{e76b}',
-            '\u{e76c}',
-        ] {
-            let bounds = text
-                .glyph_raster_bounds(&RenderGlyphParams {
-                    font_id,
-                    glyph_id: text.glyph_for_char(font_id, ch).unwrap(),
-                    font_size: px(OSD_ICON),
-                    subpixel_variant: point(0, 0),
-                    scale_factor,
-                    is_emoji: false,
-                    subpixel_rendering: false,
-                    dilation: 0,
-                    hinted: false,
-                })
-                .unwrap();
-            let x = bounds.origin.x.0 as f32 + bounds.size.width.0 as f32 / 2.;
-            let y = bounds.origin.y.0 as f32 + bounds.size.height.0 as f32 / 2.;
-            assert!(
-                (x - center).abs() <= 1. && (y + center).abs() <= 1.,
-                "{ch:?} has ink centered at ({x}, {y}), expected ({center}, {})",
-                -center
-            );
+        for glyph in desktop_icons() {
+            let glyph_id = text.glyph_for_char(font_id, glyph).unwrap();
+            for font_size in [9., 13., 16., 17., OSD_ICON] {
+                for scale_factor in [1., 1.25, 1.5, 2.] {
+                    let bounds = text
+                        .glyph_raster_bounds(&RenderGlyphParams {
+                            font_id,
+                            glyph_id,
+                            font_size: px(font_size),
+                            subpixel_variant: point(0, 0),
+                            scale_factor,
+                            is_emoji: false,
+                            subpixel_rendering: false,
+                            dilation: 0,
+                            hinted: false,
+                        })
+                        .unwrap();
+                    let center = font_size * scale_factor / 2.;
+                    let x = bounds.origin.x.0 as f32 + bounds.size.width.0 as f32 / 2.;
+                    let y = bounds.origin.y.0 as f32 + bounds.size.height.0 as f32 / 2.;
+                    assert!(
+                        (x - center).abs() <= 1. && (y + center).abs() <= 1.,
+                        "{glyph:?} at {font_size}px × {scale_factor} has ink centered at ({x}, {y}), expected ({center}, {})",
+                        -center
+                    );
+                }
+            }
         }
     }
 
@@ -268,14 +277,7 @@ mod tests {
         ])
         .unwrap();
         let fallback = text.font_id(&font(COLLISION)).unwrap();
-        let icons: String = include_str!("../../assets/fonts/glyphs.txt")
-            .lines()
-            .map(|line| {
-                let code =
-                    u32::from_str_radix(line.split_whitespace().next().unwrap(), 16).unwrap();
-                char::from_u32(code).unwrap()
-            })
-            .collect();
+        let icons: String = desktop_icons().collect();
         assert!(
             icons
                 .chars()

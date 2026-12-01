@@ -165,17 +165,7 @@ fn circle(
     size: f32,
 ) -> Stateful<Div> {
     artwork_control(tip(
-        div()
-            .id(id)
-            .size(px(size))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .hover(|d| d.bg(rgb(ACTIVE)))
-            .child(icon(code, 13.)),
+        icon_button_surface(id, icon(code, 13.)).size(px(size)),
         name,
     ))
 }
@@ -523,7 +513,7 @@ impl Library {
                     .child(
                         self.popup_trigger(
                             "featured-actions".into(),
-                            artwork_control(glyph_button("Featured title actions", "\u{e712}")),
+                            artwork_control(glyph_button("Featured title actions", MORE)),
                             featured_menu(
                                 item.clone(),
                                 self.prefs

@@ -85,7 +85,7 @@ impl Library {
                 .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(true, w, cx))),
             )
             .child(
-                pill("detail-more", "More", Some("\u{e712}"), PillStyle::Glass)
+                pill("detail-more", "More", Some(MORE), PillStyle::Glass)
                     .track_focus(&self.more_focus)
                     .on_click(
                         cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),

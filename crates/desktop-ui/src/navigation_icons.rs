@@ -86,7 +86,7 @@ const ICONS: &[(&str, &str)] = &[
     (
         "nav/movies",
         glyph!(
-            r#"<path d="M2 7.2V5a2 2 0 0 1 2-2h1.5l2 3H10L8 3h3.3l2 3h2.5l-2-3h3.3l2 3h2.4L20 3a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>"#
+            r#"<path transform="translate(0 .5)" d="M2 7.2V5a2 2 0 0 1 2-2h1.5l2 3H10L8 3h3.3l2 3h2.5l-2-3h3.3l2 3h2.4L20 3a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/>"#
         ),
     ),
     (
@@ -104,7 +104,7 @@ const ICONS: &[(&str, &str)] = &[
     (
         "nav/music",
         glyph!(
-            r#"<path d="M10 5.3 21 3v13.2a3.7 3.7 0 1 1-2.8-3.5V7.3l-5.5 1.1v10A3.7 3.7 0 1 1 10 15z"/>"#
+            r#"<path transform="translate(-1.15 -.65)" d="M10 5.3 21 3v13.2a3.7 3.7 0 1 1-2.8-3.5V7.3l-5.5 1.1v10A3.7 3.7 0 1 1 10 15z"/>"#
         ),
     ),
     (
@@ -116,7 +116,7 @@ const ICONS: &[(&str, &str)] = &[
     (
         "nav/downloads",
         glyph!(
-            r#"<path fill="none" stroke="black" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v11m-4.2-4 4.2 4.2 4.2-4.2M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>"#
+            r#"<path transform="translate(0 .5)" fill="none" stroke="black" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v11m-4.2-4 4.2 4.2 4.2-4.2M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>"#
         ),
     ),
     (
@@ -140,7 +140,7 @@ const ICONS: &[(&str, &str)] = &[
     (
         "nav/live",
         glyph!(
-            r#"<path fill-rule="evenodd" d="m7 1 5 4.2L17 1l1.4 1.6L15 5.5h5a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2h5L5.6 2.6zm3 8.1v7.8l6-3.9z"/>"#
+            r#"<path transform="translate(0 1.25)" fill-rule="evenodd" d="m7 1 5 4.2L17 1l1.4 1.6L15 5.5h5a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2h5L5.6 2.6zm3 8.1v7.8l6-3.9z"/>"#
         ),
     ),
 ];
@@ -159,5 +159,49 @@ impl AssetSource for NavigationIcons {
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| (*name).into())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::SvgRenderer;
+
+    #[test]
+    fn button_artwork_is_centered_in_its_svg_viewbox() {
+        let renderer = SvgRenderer::new(Arc::new(NavigationIcons));
+        for (name, svg) in ICONS.iter().filter(|(name, _)| {
+            name.starts_with("nav/")
+                || name.starts_with("window/")
+                || *name == "icons/chevron-right.svg"
+        }) {
+            // Oversample the paths so subpixel coverage at the normal icon size
+            // does not hide an offset in the underlying artwork.
+            let image = renderer.render_single_frame(svg.as_bytes(), 5.).unwrap();
+            let width = image.size(0).width.0 as usize;
+            let height = image.size(0).height.0 as usize;
+            let mut left = width;
+            let mut top = height;
+            let mut right = 0;
+            let mut bottom = 0;
+            for (index, pixel) in image.as_bytes(0).unwrap().chunks_exact(4).enumerate() {
+                if pixel[3] >= 128 {
+                    let (x, y) = (index % width, index / width);
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                }
+            }
+            assert!(
+                left < right && top < bottom,
+                "{name} has no visible artwork"
+            );
+            assert!(
+                (left + right).abs_diff(width) <= width / 30
+                    && (top + bottom).abs_diff(height) <= height / 30,
+                "{name} has off-center ink at ({left}, {top})–({right}, {bottom}) in {width} × {height}"
+            );
+        }
     }
 }
