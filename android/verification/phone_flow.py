@@ -106,7 +106,8 @@ class JellyfinRequest(http.server.BaseHTTPRequestHandler):
         size = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(size)) if size else {}
         if path in ("Videos/film/stream.mkv", "Videos/film/stream.mp4"):
-            if query.get("api_key") != [TOKEN] or query.get("static") != ["true"]:
+            # Accept either spelling while the Android bridge adopts the new core revision.
+            if query.get("ApiKey", query.get("api_key")) != [TOKEN] or query.get("static") != ["true"]:
                 return self.send_json({"error": "original authentication missing"}, 401)
             edition = query.get("mediaSourceId", [""])[0]
             key = query.get("playSessionId", [""])[0]

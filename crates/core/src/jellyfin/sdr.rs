@@ -343,7 +343,7 @@ fn sdr_url(
         .filter(|(key, _)| {
             ![
                 "api_key",
-                "ApiKey",
+                MEDIA_AUTH_QUERY,
                 "AllowVideoStreamCopy",
                 "AllowAudioStreamCopy",
                 "VideoCodec",
@@ -363,7 +363,7 @@ fn sdr_url(
             ("AllowAudioStreamCopy", "false"),
             ("MediaSourceId", edition),
             ("PlaySessionId", session),
-            ("api_key", token),
+            (MEDIA_AUTH_QUERY, token),
         ]);
     Ok(url)
 }
@@ -474,14 +474,14 @@ mod tests {
             assert!(resolved.path().starts_with("/jellyfin/videos/"));
             let query: HashMap<_, _> = resolved.query_pairs().into_owned().collect();
             assert_eq!(
-                query.get("api_key").map(String::as_str),
+                query.get(MEDIA_AUTH_QUERY).map(String::as_str),
                 Some("fixture-secret")
             );
             assert_eq!(
                 query.get("AllowVideoStreamCopy").map(String::as_str),
                 Some("false")
             );
-            assert!(!query.contains_key("ApiKey"));
+            assert!(!query.contains_key("api_key"));
         }
         assert!(resolve(item, &format!("https://other.example/jellyfin{path}")).is_err());
         assert!(resolve("a-different-title", path).is_err());

@@ -47,6 +47,9 @@ pub use catalog::{
 };
 pub use media::{Chapter, ExtraKind, Lyric, MediaChoice, Segment, SelectableTrack, SubtitleChoice};
 
+// Jellyfin accepts `ApiKey` even when legacy query authentication is disabled.
+const MEDIA_AUTH_QUERY: &str = "ApiKey";
+
 /// Identity and durable per-installation storage supplied by the host.
 #[derive(Clone)]
 pub struct ClientConfig {
@@ -806,7 +809,7 @@ impl Server {
             ("mediaSourceId", &source.id),
             ("playSessionId", &session),
             ("deviceId", &self.config.installation_id),
-            ("api_key", &account.token),
+            (MEDIA_AUTH_QUERY, &account.token),
         ]);
         if let Some(id) = &source.live_stream_id {
             url.query_pairs_mut().append_pair("liveStreamId", id);

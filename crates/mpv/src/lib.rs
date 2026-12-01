@@ -28,6 +28,7 @@ pub mod diagnostics;
 mod hardware_startup;
 mod metrics;
 mod observed;
+mod open_failure;
 mod rtx;
 mod scaling;
 use diagnostics::RenderPasses;
@@ -188,6 +189,7 @@ const FORMAT_NODE: c_int = 6;
 const FORMAT_NODE_ARRAY: c_int = 7;
 const FORMAT_NODE_MAP: c_int = 8;
 const OPTION_NOT_FOUND: c_int = -5;
+const LOADING_FAILED_ERROR: c_int = -13;
 const NOTHING_TO_PLAY_ERROR: c_int = -16;
 const GENERIC_ERROR: c_int = -20;
 const SHADER_PROBE_REPLY: u64 = 1;
@@ -261,6 +263,7 @@ pub struct Mpv {
     free_node: unsafe extern "C" fn(*mut Node),
     event: unsafe extern "C" fn(Handle, f64) -> *const Event,
     loaded: bool,
+    transcode_http_error: Option<u16>,
     observed: Option<ObservedPlayback>,
     video_presented: bool,
     hardware_video_required: bool,
@@ -406,6 +409,7 @@ impl Mpv {
                 free_node,
                 event,
                 loaded: false,
+                transcode_http_error: None,
                 observed: None,
                 video_presented: false,
                 hardware_video_required,
@@ -945,6 +949,12 @@ impl Mpv {
                         let log = &*e.data.cast::<LogMessage>();
                         let message = std::ffi::CStr::from_ptr(log.text).to_string_lossy();
                         let prefix = CStr::from_ptr(log.prefix).to_bytes();
+                        if !self.loaded
+                            && self.source.is_server_sdr()
+                            && let Some(status) = open_failure::http_status(prefix, &message)
+                        {
+                            self.transcode_http_error = Some(status);
+                        }
                         if prefix == b"vd" {
                             if self.hardware_video_required && !self.hardware_video_seen {
                                 self.hardware_startup.decoder_log(&message, Instant::now());
@@ -1082,6 +1092,11 @@ impl Mpv {
             bail!(HardwareVideoDecoderUnavailable);
         }
         if let Some((action, code)) = file_error {
+            if !self.loaded && code == LOADING_FAILED_ERROR && self.source.is_server_sdr() {
+                bail!(open_failure::TranscodeOpenFailure(
+                    self.transcode_http_error
+                ));
+            }
             bail!("mpv could not {action} this file (error {code}).");
         }
         if !ended

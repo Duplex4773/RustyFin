@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.33 - 2026-12-01
+
+- Authenticate Jellyfin transcodes, original streams and external subtitles with `ApiKey` so playback works when the server disables legacy authorization.
+- Show the HTTP status, when available, if Jellyfin's transcoded stream fails to open. The message omits the stream URL and credentials.
+
 ## 0.1.32 - 2026-12-01
 
 - Restore embedded playback on Linux Wayland after frame drops persisted with the mpv-owned window.

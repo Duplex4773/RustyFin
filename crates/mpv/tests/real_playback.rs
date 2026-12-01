@@ -151,12 +151,17 @@ fn decoder_exhaustion_is_distinct_from_an_http_failure() -> Result<()> {
             ..Default::default()
         }),
     )?;
-    for (disable_all_decoders, missing_hardware, missing_file) in [
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
+    for (disable_all_decoders, missing_hardware, missing_file, transcode) in [
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, false, true, true),
     ] {
-        let mut request = media.request.clone();
+        let mut request = if transcode {
+            media.request.request_server_sdr()?.into_renderer_input()
+        } else {
+            media.request.clone()
+        };
         let mut renderer_options = vec![("vo".into(), "null".into()), ("ao".into(), "null".into())];
         if disable_all_decoders {
             // Make libmpv exhaust its video decoder list while the media itself stays valid.
@@ -215,6 +220,14 @@ fn decoder_exhaustion_is_distinct_from_an_http_failure() -> Result<()> {
             missing_hardware,
             "{failure:#}"
         );
+        if transcode {
+            let summary = failure.to_string();
+            assert!(
+                summary.contains("Jellyfin transcode") && summary.contains("HTTP 404"),
+                "{summary}"
+            );
+            assert!(!summary.contains("api_key"));
+        }
         if missing_hardware {
             let fallback = request.request_server_sdr()?.into_renderer_input();
             assert_eq!(fallback.audio_index, Some(fixture_media::SPANISH_AUDIO));

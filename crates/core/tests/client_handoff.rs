@@ -65,7 +65,7 @@ fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()>
     assert!(
         sdr.url
             .query_pairs()
-            .any(|(k, v)| k == "api_key" && v == "secret-west")
+            .any(|(k, v)| k == "ApiKey" && v == "secret-west")
     );
     assert!(
         sdr.external_subtitle
@@ -255,7 +255,7 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
     assert!(
         sdr.url
             .query_pairs()
-            .any(|(key, value)| key == "api_key" && value == "secret-west")
+            .any(|(key, value)| key == "ApiKey" && value == "secret-west")
     );
     assert!(fixture.reports().is_empty());
 
@@ -601,7 +601,7 @@ fn original_file_and_reports_follow_the_selected_account() -> Result<()> {
         assert!(
             file.url
                 .query_pairs()
-                .any(|(k, v)| k == "api_key" && v == format!("secret-{prefix}"))
+                .any(|(k, v)| k == "ApiKey" && v == format!("secret-{prefix}"))
         );
         let export = path.join("export.json");
         Preferences::default().export(&export)?;

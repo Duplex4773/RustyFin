@@ -195,7 +195,7 @@ fn serve(
     let public = route.starts_with("QuickConnect/")
         || route.starts_with("Users/Authenticate")
         || route == "System/Info/Public";
-    if !public && params("Token") != secret && query("api_key").as_deref() != Some(&secret) {
+    if !public && params("Token") != secret && query("ApiKey").as_deref() != Some(&secret) {
         return json_response(req, 401, Value::Null);
     }
 

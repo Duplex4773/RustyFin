@@ -332,7 +332,7 @@ impl Server {
             .pop_if_empty()
             .extend(self.subtitle_path(item, source, &index, &format!("Stream.{format}")));
         url.query_pairs_mut().append_pair(
-            "api_key",
+            MEDIA_AUTH_QUERY,
             &self.account.as_ref().context("Sign in first.")?.token,
         );
         Ok(url)
