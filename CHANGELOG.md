@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.42 - 2026-12-01
+
+- Drive Linux embedded video draws from mpv frame updates. Keep playback polling and reporting active while skipping idle redraws and showing seekbar changes with the next available video frame.
+
 ## 0.1.41 - 2026-12-01
 
 - Add a Linux timing override that disables backdrop blur on the playback dock alone for a matched comparison.

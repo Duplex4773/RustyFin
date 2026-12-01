@@ -103,6 +103,8 @@ const CONTROLS_REVEAL: Duration = Duration::from_millis(150);
 const CONTROLS_FADE: Duration = Duration::from_millis(180);
 
 struct ControlsVisibility {
+    #[cfg(target_os = "linux")]
+    pinned: bool,
     last_activity: Instant,
     fade_start: Option<Instant>,
     reveal: Option<(Instant, f32)>,
@@ -119,6 +121,10 @@ impl ControlsVisibility {
     }
 
     fn opacity(&mut self, now: Instant, pinned: bool, animate: bool) -> f32 {
+        #[cfg(target_os = "linux")]
+        {
+            self.pinned = pinned;
+        }
         if pinned {
             self.wake(now);
         }
@@ -158,6 +164,8 @@ mod tests {
     fn controls_fade_from_the_first_idle_frame_and_wake_on_input() {
         let now = Instant::now();
         let mut controls = ControlsVisibility {
+            #[cfg(target_os = "linux")]
+            pinned: false,
             last_activity: now,
             fade_start: None,
             reveal: None,
@@ -260,6 +268,8 @@ pub struct Player {
     pub performance: performance::Performance,
     #[cfg(target_os = "linux")]
     frame_error: Option<anyhow::Error>,
+    #[cfg(target_os = "linux")]
+    pub(crate) last_video_frame: Option<Instant>,
     pub local_file: bool,
     buffered_local_file: bool,
     pub status: Status,
@@ -433,6 +443,8 @@ impl Player {
             route_notice,
             #[cfg(target_os = "linux")]
             frame_error: None,
+            #[cfg(target_os = "linux")]
+            last_video_frame: None,
             local_file: !online,
             buffered_local_file: !online && buffer_seconds.is_none(),
             performance,
@@ -446,6 +458,8 @@ impl Player {
             opened: Instant::now(),
             last_pointer: window.mouse_position(),
             controls: ControlsVisibility {
+                #[cfg(target_os = "linux")]
+                pinned: false,
                 last_activity: Instant::now(),
                 fade_start: None,
                 reveal: None,
@@ -479,11 +493,9 @@ impl Player {
             .round()
             .max(1.) as u32;
         let Engine::Mpv(mpv) = &mut self.engine;
-        if !self.status.paused || !self.status.video_presented {
-            window.request_animation_frame();
-        }
         match mpv.frame(width, height) {
             Ok(frame) => frame.map(|frame| {
+                self.last_video_frame = Some(Instant::now());
                 std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(frame)]))
             }),
             Err(error) => {
@@ -525,6 +537,20 @@ impl Player {
             self.keyboard_controls || self.controls.last_activity.elapsed() >= CONTROLS_IDLE;
         self.use_pointer_controls();
         repaint
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn dock_visible(&self) -> bool {
+        self.controls.visible > 0.
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn dock_transition_due(&self, now: Instant) -> bool {
+        (!self.dock_visible() && self.controls.reveal.is_some())
+            || (self.dock_visible()
+                && !self.controls.pinned
+                && self.controls.fade_start.is_none()
+                && now.saturating_duration_since(self.controls.last_activity) >= CONTROLS_IDLE)
     }
 
     pub fn controls_opacity(&mut self, interacting: bool, animate: bool, window: &Window) -> f32 {

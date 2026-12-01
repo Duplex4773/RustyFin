@@ -375,13 +375,13 @@ impl Video {
         wake: async_channel::Sender<()>,
         dolby: DolbyRendering,
     ) -> Result<Self> {
-        match GlVideo::new(handle, library, wake, dolby) {
+        match GlVideo::new(handle, library, wake.clone(), dolby) {
             Ok(video) => Ok(Self(Renderer::Gl(video))),
             Err(_) if dolby != DolbyRendering::None => Err(NeedsSdrStream.into()),
             Err(error) => {
                 eprintln!("RustyFin video uses software rendering: {error}");
                 Ok(Self(Renderer::Software(SoftwareVideo::new(
-                    handle, library,
+                    handle, library, wake,
                 )?)))
             }
         }
@@ -420,7 +420,7 @@ impl Video {
     pub(super) fn render_update(&mut self) -> bool {
         match &mut self.0 {
             Renderer::Gl(video) => video.render_update(),
-            Renderer::Software(_) => false,
+            Renderer::Software(video) => video.render_update(),
         }
     }
 }

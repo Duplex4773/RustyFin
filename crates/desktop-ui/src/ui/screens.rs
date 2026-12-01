@@ -34,6 +34,8 @@ pub(super) use settings::SettingsPage;
 pub(super) use settings_navigation::SettingsNavigation;
 mod player_chrome;
 pub(super) use player_chrome::PREVIEW_WIDTH;
+#[cfg(target_os = "linux")]
+pub(super) use player_chrome::PollRedraw;
 mod player_menu;
 use super::artwork::background;
 use super::theme::*;

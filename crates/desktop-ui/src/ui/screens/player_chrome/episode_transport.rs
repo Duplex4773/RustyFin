@@ -64,7 +64,7 @@ impl Library {
             .on_click(cx.listener(move |s, _, w, cx| s.navigate_episode(direction, w, cx)))
     }
 
-    pub(super) fn episode_preview(&self, width: f32) -> Option<Div> {
+    pub(super) fn active_episode_preview(&self) -> Option<(EpisodeDirection, &Item)> {
         let (direction, since) = self
             .controls
             .episode_focus
@@ -72,7 +72,11 @@ impl Library {
         if since.elapsed() < Duration::from_millis(1200) || self.busy {
             return None;
         }
-        let item = self.episode_target(direction)?;
+        Some((direction, self.episode_target(direction)?))
+    }
+
+    pub(super) fn episode_preview(&self, width: f32) -> Option<Div> {
+        let (direction, item) = self.active_episode_preview()?;
         let image = self.artwork.get(item.landscape()).map(img).or_else(|| {
             self.downloads.playing.as_ref()?;
             let profile = self.downloads.profile.as_ref()?;

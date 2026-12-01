@@ -48,6 +48,8 @@ Linux uses XDG data and cache directories, Secret Service through `secret-tool`,
 
 When Audio passthrough is enabled, embedded mpv keeps encoded audio on outputs that accept it. If output setup rejects that bitstream, mpv retries the same selected track as PCM in the current playback session. The volume control returns when a PCM output opens. The Stereo preset still starts in PCM.
 
+On Linux, libmpv signals when the embedded renderer has a frame to draw, including on the software rendering path. RustyFin continues polling playback and reporting progress independently. Captions, notices and control changes can redraw the overlay while the clock and seekbar normally update with the next video frame.
+
 ### Isolate playback dock blur on Linux
 
 Launch RustyFin with `RUSTYFIN_DOCK_BLUR=off` to omit the dock's backdrop blur. The dock keeps its fill, border, geometry and controls. The playback title and other overlays keep their own effects. Launch again with the variable unset to restore blur. For a timing comparison, keep the dock visible in both runs and use separate `GPUI_FRAME_STATS` files alongside the same mpv timing capture.

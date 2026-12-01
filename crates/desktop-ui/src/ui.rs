@@ -1608,6 +1608,8 @@ impl Library {
         let mut playback_display = window.display(cx).map(|d| d.id());
         self.playback_poll = Some(cx.spawn_in(window, async move |view, cx| {
             let mut request = request;
+            #[cfg(target_os = "linux")]
+            let mut poll_redraw = screens::PollRedraw::default();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
@@ -1815,7 +1817,16 @@ impl Library {
                                     cx,
                                 );
                             }
+                            #[cfg(target_os = "windows")]
                             cx.notify();
+                            #[cfg(target_os = "linux")]
+                            if this
+                                .player
+                                .as_ref()
+                                .is_some_and(|p| poll_redraw.update(this, p, window))
+                            {
+                                cx.notify();
+                            }
                             return true;
                         }
                     }

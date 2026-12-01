@@ -103,6 +103,25 @@ impl RenderContext {
         }
     }
 
+    /// Create a software renderer and signal the host when it must service an update.
+    ///
+    /// # Safety
+    /// The initialized client and its library must outlive the returned context.
+    /// The handler must only signal the host. It must never panic, block or call mpv.
+    pub unsafe fn software_with_updates(
+        handle: Pointer,
+        library: &Library,
+        handler: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
+        unsafe {
+            let register =
+                *library.get::<SetUpdateHandler>(b"mpv_render_context_set_update_callback\0")?;
+            let mut context = Self::software(handle, library)?;
+            context.register_updates(register, UpdateHandler(Box::new(handler)));
+            Ok(context)
+        }
+    }
+
     /// # Safety
     /// The initialized client and library must outlive the returned context.
     /// The caller must make the same GL context current for creation, rendering and destruction.
@@ -191,7 +210,7 @@ impl RenderContext {
                 }
             }
             params.push(Param::end());
-            let register = if advanced != 0 {
+            let register = if handler.is_some() {
                 Some(
                     *library
                         .get::<SetUpdateHandler>(b"mpv_render_context_set_update_callback\0")?,
@@ -206,16 +225,22 @@ impl RenderContext {
                 "Could not initialize libmpv's OpenGL renderer.",
             )?;
             if let (Some(register), Some(handler)) = (register, handler) {
-                let mut handler = Box::new(handler);
-                register(
-                    context.context.as_ptr(),
-                    notify_update,
-                    ptr::from_mut(handler.as_mut()).cast(),
-                );
-                context.update_handler = Some(handler);
+                context.register_updates(register, handler);
             }
             Ok(context)
         }
+    }
+
+    unsafe fn register_updates(&mut self, register: SetUpdateHandler, handler: UpdateHandler) {
+        let mut handler = Box::new(handler);
+        unsafe {
+            register(
+                self.context.as_ptr(),
+                notify_update,
+                ptr::from_mut(handler.as_mut()).cast(),
+            );
+        }
+        self.update_handler = Some(handler);
     }
 
     unsafe fn create(

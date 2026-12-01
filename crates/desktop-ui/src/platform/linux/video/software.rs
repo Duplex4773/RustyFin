@@ -12,19 +12,29 @@ pub(super) struct SoftwareVideo {
     size: (u32, u32),
     pixels: Vec<PixelBlock>,
     mpv: RenderContext,
+    frame_pending: bool,
 }
 
 impl SoftwareVideo {
-    pub(super) fn new(handle: Pointer, library: &Library) -> Result<Self> {
+    pub(super) fn new(
+        handle: Pointer,
+        library: &Library,
+        wake: async_channel::Sender<()>,
+    ) -> Result<Self> {
         Ok(Self {
             size: (0, 0),
             pixels: Vec::new(),
-            mpv: unsafe { RenderContext::software(handle, library)? },
+            mpv: unsafe {
+                RenderContext::software_with_updates(handle, library, move || {
+                    let _ = wake.try_send(());
+                })?
+            },
+            frame_pending: false,
         })
     }
 
     pub(super) fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
-        let changed = self.mpv.frame_changed();
+        let changed = std::mem::take(&mut self.frame_pending);
         if self.size == (width, height) && !changed {
             return Ok(None);
         }
@@ -52,5 +62,10 @@ impl SoftwareVideo {
             pixel[3] = 255;
         }
         Ok(image::RgbaImage::from_raw(width, height, frame))
+    }
+
+    pub(super) fn render_update(&mut self) -> bool {
+        self.frame_pending |= self.mpv.frame_changed();
+        self.frame_pending
     }
 }

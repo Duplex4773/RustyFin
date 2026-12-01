@@ -2,6 +2,10 @@ use super::*;
 use crate::ui::playback::{EpisodeDirection, PlayerMenu};
 mod episode_transport;
 mod performance_overlay;
+#[cfg(target_os = "linux")]
+mod poll_redraw;
+#[cfg(target_os = "linux")]
+pub(in crate::ui) use poll_redraw::PollRedraw;
 
 pub(super) const PANEL: u32 = SURFACE;
 const EDGE: f32 = 14.;
@@ -831,12 +835,11 @@ impl Library {
             .child(row)
     }
 
-    fn segment_skip_button(
+    fn active_skip_segment(
         &self,
         p: &Player,
         show_bar: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<(&crate::jellyfin::Segment, f64)> {
         if !p.status.ready || !p.seekable || p.audio_only || p.panel_open || self.scrub.is_some() {
             return None;
         }
@@ -849,10 +852,17 @@ impl Library {
         })?;
         let end =
             rustyfin_core::timeline::seconds_from_ticks(segment.end_ticks).min(p.status.duration);
+        (end > p.status.position).then_some((segment, end))
+    }
+
+    fn segment_skip_button(
+        &self,
+        p: &Player,
+        show_bar: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (segment, end) = self.active_skip_segment(p, show_bar)?;
         let start = segment.start_ticks;
-        if end <= p.status.position {
-            return None;
-        }
         let label = match segment.kind.as_str() {
             "Intro" => "Skip intro".to_owned(),
             "Outro" => "Skip credits".to_owned(),
@@ -876,6 +886,43 @@ impl Library {
         )
     }
 
+    fn credits_heading(&self, p: &Player) -> String {
+        let time = p.status.position;
+        let duration = p.status.duration;
+        let auto = self.prefs.autoplay
+            || self.controls.queue.is_some()
+            || self.downloads.playing.is_some();
+        let left = ((duration - time).max(0.) / self.controls.speed.max(0.25)).ceil() as u64;
+        if !p.status.paused
+            && let Some((_, at)) = self.controls.session.outro_deadline()
+            && at > time
+            && at < duration
+        {
+            format!(
+                "Skipping credits in {}s",
+                ((at - time) / self.controls.speed.max(0.25)).ceil() as u64
+            )
+        } else if auto && !p.status.paused && left <= 30 {
+            format!("Up next in {left}s")
+        } else {
+            "Up next".into()
+        }
+    }
+
+    fn active_caption(&self, p: &Player) -> String {
+        self.controls.captions.active(
+            p.status.position - self.controls.subtitle_delay,
+            |index, at| p.text_at(index, at),
+        )
+    }
+
+    fn active_profile_notice(&self, now: Instant) -> Option<&'static str> {
+        self.controls
+            .profile_notice
+            .filter(|(_, shown)| now.saturating_duration_since(*shown) < Duration::from_secs(5))
+            .map(|(text, _)| text)
+    }
+
     pub(super) fn playback_screen(
         &self,
         root: Div,
@@ -888,8 +935,6 @@ impl Library {
         let width = f32::from(view.width);
         let height = f32::from(view.height - titlebar::height(w));
         let show_bar = chrome_opacity > 0.;
-        let duration = p.status.duration;
-        let time = p.status.position;
         let view = cx.weak_entity();
         let performance_paints = p.performance.enabled.then(|| p.performance.paints.clone());
         let mut root = root.relative().child(
@@ -954,10 +999,7 @@ impl Library {
             );
 
             if p.caption_height > 0. {
-                let text = self.controls.captions.active(
-                    p.status.position - self.controls.subtitle_delay,
-                    |index, at| p.text_at(index, at),
-                );
+                let text = self.active_caption(p);
                 if !text.is_empty() {
                     let cw = (width * 0.88).min(1140.);
                     let y = height - if show_bar { CONTROLS_HEIGHT } else { 0. } - p.caption_height;
@@ -1002,9 +1044,7 @@ impl Library {
                 );
             }
         }
-        if let Some((message, shown)) = self.controls.profile_notice
-            && shown.elapsed() < Duration::from_secs(5)
-        {
+        if let Some(message) = self.active_profile_notice(Instant::now()) {
             let (heading, detail) = message
                 .split_once('\n')
                 .map_or((message, None), |(a, b)| (a, Some(b)));
@@ -1101,24 +1141,7 @@ impl Library {
             )));
         } else if let Some(next) = credits {
             let bottom = CONTROLS_HEIGHT + p.caption_height + EDGE;
-            let auto = self.prefs.autoplay
-                || self.controls.queue.is_some()
-                || self.downloads.playing.is_some();
-            let left = ((duration - time).max(0.) / self.controls.speed.max(0.25)).ceil() as u64;
-            let heading = if !p.status.paused
-                && let Some((_, at)) = self.controls.session.outro_deadline()
-                && at > time
-                && at < duration
-            {
-                format!(
-                    "Skipping credits in {}s",
-                    ((at - time) / self.controls.speed.max(0.25)).ceil() as u64
-                )
-            } else if auto && !p.status.paused && left <= 30 {
-                format!("Up next in {left}s")
-            } else {
-                "Up next".into()
-            };
+            let heading = self.credits_heading(p);
             let mut info = div()
                 .flex_1()
                 .min_w_0()

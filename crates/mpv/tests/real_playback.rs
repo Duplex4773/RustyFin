@@ -456,9 +456,14 @@ fn embedded_renderer_stays_responsive_and_finishes_without_an_audio_device() -> 
             },
         )?
     };
+    let (wake, updates) = std::sync::mpsc::sync_channel(1);
     let mut render = {
         let (handle, library) = player.render_context_inputs();
-        unsafe { RenderContext::software(handle, library)? }
+        unsafe {
+            RenderContext::software_with_updates(handle, library, move || {
+                let _ = wake.try_send(());
+            })?
+        }
     };
     player.load_with_shader_support(false)?;
     const WIDTH: usize = 640;
@@ -476,7 +481,7 @@ fn embedded_renderer_stays_responsive_and_finishes_without_an_audio_device() -> 
         let mut rendered = false;
         loop {
             let status = player.poll(false)?;
-            if render.frame_changed() {
+            if updates.try_recv().is_ok() && render.frame_changed() {
                 unsafe {
                     render.render_software(
                         [WIDTH as i32, HEIGHT as i32],
