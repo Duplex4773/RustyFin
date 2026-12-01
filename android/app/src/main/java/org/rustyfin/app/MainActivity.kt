@@ -201,7 +201,7 @@ private fun SignInScreen(model: PhoneModel) {
             Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("RustyFin", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = Coral)
+            RustyFinWordmark(Modifier.width(168.dp).height(44.dp))
             if (model.addingAccount) {
                 TextButton(onClick = { model.addAccount(false) }) { Text("‹ Back") }
             }
@@ -359,6 +359,7 @@ internal fun Poster(
 private fun DetailsScreen(model: PhoneModel, details: Details) {
     val title = details.title
     var native by rememberSaveable { mutableStateOf(false) }
+    val allowNative = BuildConfig.NATIVE_HDR_PROTOTYPE && model.videoDecodeMode == VideoDecodeMode.HARDWARE
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TextButton(onClick = model::closeDetails, enabled = !model.busy) { Text("‹ Back") }
         if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -391,15 +392,15 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                 val audio = edition?.tracks.orEmpty().filter { it.kind == "Audio" }
                 val subtitles = edition?.tracks.orEmpty().filter { it.kind == "Subtitle" }
                 val resume = details.resumeSeconds > 0.0
-                if (BuildConfig.NATIVE_HDR_PROTOTYPE) {
+                if (allowNative) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Native MediaCodec", Modifier.weight(1f))
                         Switch(checked = native, onCheckedChange = { native = it }, enabled = !model.busy)
                     }
                 }
                 LightButton(if (resume) "Resume at ${clock(details.resumeSeconds)}" else "Play",
-                    enabled = !model.busy) { model.play(false, native) }
-                if (resume) OutlinedButton(onClick = { model.play(true, native) }, enabled = !model.busy) {
+                    enabled = !model.busy) { model.play(false, native && allowNative) }
+                if (resume) OutlinedButton(onClick = { model.play(true, native && allowNative) }, enabled = !model.busy) {
                     Text("Play from beginning")
                 }
                 if (edition != null && details.editions.size > 1) {
