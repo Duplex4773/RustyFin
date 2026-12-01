@@ -10,6 +10,7 @@ use jni::{
 };
 use libloading::{Library, Symbol};
 use rustyfin_core::{
+    buffering::range_to_duration,
     downloads::Coordinator,
     jellyfin::{Chapter, MediaChoice, OriginalPlayback, Segment, hdr::VideoFacts},
     preferences::{self, MpvSettings, Shader},
@@ -34,6 +35,7 @@ use std::{
 type Handle = *mut c_void;
 
 const MPV_FORMAT_STRING: c_int = 1;
+const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
 static SURFACES: OnceLock<Mutex<HashMap<u64, GlobalRef>>> = OnceLock::new();
@@ -387,11 +389,18 @@ pub struct PlaybackMetrics {
 }
 
 #[derive(uniffi::Record)]
+pub struct PlaybackBufferRange {
+    pub start: f64,
+    pub end: f64,
+}
+
+#[derive(uniffi::Record)]
 pub struct PlayerStatus {
     pub position: f64,
     pub duration: f64,
     pub paused: bool,
     pub playing: bool,
+    pub buffering: bool,
     pub ended: bool,
     pub next: Option<Title>,
     pub offer_next: bool,
@@ -405,7 +414,7 @@ pub struct PlayerStatus {
     pub track_warning: Option<String>,
     pub options: PlaybackOptions,
     pub queue: Vec<Title>,
-    pub buffered_end: f64,
+    pub buffered_ranges: Vec<PlaybackBufferRange>,
     pub metrics: Option<PlaybackMetrics>,
 }
 
@@ -449,7 +458,6 @@ struct Session {
     subtitle_position: f64,
     position: f64,
     duration: f64,
-    buffered_end: f64,
 }
 
 impl Session {
@@ -662,7 +670,6 @@ impl Prepared {
             user_paused: false,
             subtitle_position: 80.0,
             duration: 0.0,
-            buffered_end: 0.0,
         })))
     }
 }
@@ -1008,6 +1015,8 @@ impl Player {
         let mut session = self.0.lock().unwrap();
         let inspect_shader = session.options.shader != PlayerShader::Off;
         let performance = session.options.performance;
+        let mut buffering = false;
+        let mut buffered_ranges = Vec::new();
         if !session.ended
             && session.surfaces.is_some()
             && let Some(renderer) = &mut session.renderer
@@ -1019,10 +1028,12 @@ impl Player {
                 renderer.0.poll(inspect_shader),
                 "libmpv could not play this original file or its selected tracks.",
             )?;
+            buffering = renderer
+                .read::<c_int>(c"paused-for-cache", MPV_FORMAT_FLAG)
+                .is_some_and(|flag| flag != 0);
             if let Some(warning) = renderer.0.track_warning.take() {
                 session.track_warning = Some(warning);
             }
-            session.buffered_end = frame.buffered_end;
             if frame.ready && !session.renderer_ready {
                 session.renderer_ready = true;
                 action(session.apply_pause(), "Could not start playback.")?;
@@ -1031,6 +1042,20 @@ impl Player {
             if frame.duration.is_finite() && frame.duration > 0.0 {
                 session.duration = frame.duration;
             }
+            // Older mpv builds can report only the end of the current read-ahead window.
+            let fallback = frame
+                .buffered_ranges
+                .is_empty()
+                .then_some((frame.position, frame.buffered_end));
+            buffered_ranges.extend(
+                frame
+                    .buffered_ranges
+                    .iter()
+                    .copied()
+                    .chain(fallback)
+                    .filter_map(|(start, end)| range_to_duration(start, end, session.duration))
+                    .map(|(start, end)| PlaybackBufferRange { start, end }),
+            );
             if frame.ended {
                 let advance = session.options.autoplay && session.next.is_some();
                 let queued = !session.queue.is_empty();
@@ -1059,6 +1084,7 @@ impl Player {
             duration: session.duration,
             paused: session.paused(),
             playing: session.rendered,
+            buffering,
             ended: session.ended,
             next: session.advance_to.clone(),
             offer_next: session.offer_next(),
@@ -1088,7 +1114,7 @@ impl Player {
             track_warning,
             options: session.options,
             queue: session.queue.iter().cloned().collect(),
-            buffered_end: session.buffered_end,
+            buffered_ranges,
             metrics: renderer.filter(|_| performance).map(|renderer| {
                 let metric = |key| renderer.0.metric(key).map(str::to_owned);
                 PlaybackMetrics {

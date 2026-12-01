@@ -16,7 +16,9 @@ Settings apply to the browsed profile. They include playback defaults, poster de
 
 ## Landscape playback controls
 
-The transport groups play, pause and skips on the left, with audio, captions, episodes and settings on the right. Each icon has an accessibility label, including the selected audio or subtitle track. Compact windows keep the track controls available and place episode skips in the Episodes panel. The seek bar shows played and buffered progress and keeps a 48 dp touch target.
+The transport groups play, pause and skips on the left, with audio, captions, chapters, episodes and settings on the right. Each icon has an accessibility label, including the selected audio or subtitle track. Compact windows can move the shortcuts to a second row. **Episodes** also provides previous and next actions.
+
+The timeline shows played progress, cached ranges and chapter marks with a 48 dp touch target. Tap to seek, or drag to preview the timestamp and chapter before releasing. Left and right on a connected keyboard or D-pad skip ten seconds when the timeline has focus. **Chapters** opens the chapter list and highlights the current chapter.
 
 Open **Settings** during playback for speed, framing, audio and subtitle sync, volume, the sleep timer, original-file details and playback metrics. The GPU renderer supports the bundled Sharpen and Soften shaders. The native MediaCodec route keeps its surface-based framing. Opening or dismissing the sheet preserves the current pause state. Tap the picture to hide or reveal the controls. When touch lock is on, tap the picture to reveal **Unlock controls**.
 
@@ -72,6 +74,12 @@ With the same fixture running, the landscape probe exercises speed, sync, Back, 
 
 ```powershell
 python -B android/verification/player_settings.py --adb adb --serial emulator-5554 --images android/app/build/verification/player-settings
+```
+
+The timeline probe adds chapter marks to the fixture and checks tap and drag seeking, keyboard focus and skips, paused Surface recreation, and reopening at the reported checkpoint.
+
+```powershell
+python -B android/verification/player_timeline.py --adb adb --serial emulator-5554 --images android/app/build/verification/player-timeline
 ```
 
 The destinations probe uses the two-account fixture plus local search, collection and Seerr responses. It exercises decoded Discover resume, account-scoped search and collection navigation, Home settings, profile switching and portable settings on a test emulator. Use an emulator reserved for the East and West fixture accounts.

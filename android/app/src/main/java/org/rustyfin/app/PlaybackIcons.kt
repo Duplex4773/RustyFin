@@ -22,6 +22,7 @@ internal object PlaybackIcons {
             "M8 12H10V17H8.5V13.5H8Z M11 12H15.5V17H11Z M12.5 13.5V15.5H14V13.5Z",
     )
     val Audio = glyph("Audio", "M9 4V14.5A3.5 3.5 0 1 0 11 17.5V8H17V4Z")
+    val Chapters = glyph("Chapters", "M5 5H19V20L12 16L5 20Z M7 7V16.5L12 13.7L17 16.5V7Z")
     val Captions = glyph(
         "Captions",
         "M2 5H22V19H2Z M4 7V17H20V7Z " +
