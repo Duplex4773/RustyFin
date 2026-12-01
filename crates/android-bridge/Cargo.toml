@@ -20,7 +20,7 @@ bindings = ["uniffi/cli"]
 [dependencies]
 anyhow = "1"
 chrono = "0.4"
-rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "c0f8f64716595de9385340348f98fd5d7b90457a" }
+rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "817bdcb770350c80b822194f86d01caa35fa608f" }
 tempfile = "3"
 thiserror = "2"
 uniffi = "0.29.4"
@@ -28,4 +28,4 @@ uniffi = "0.29.4"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
 libloading = "0.8"
-rustyfin-mpv = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "c0f8f64716595de9385340348f98fd5d7b90457a" }
+rustyfin-mpv = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "817bdcb770350c80b822194f86d01caa35fa608f" }
