@@ -9,8 +9,9 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         let choice = self.state.choice.clone();
+        let codec = self.prefs.download_transcode_codec;
         if item.kind == "Audio" || !self.owns_download_scope(&item) {
-            self.enqueue_download(item, choice, DownloadQuality::Original, w, cx);
+            self.enqueue_download(item, choice, DownloadQuality::Original, codec, w, cx);
             return;
         }
         let Some(source) = item.detail_source(choice.source.as_deref()) else {
@@ -22,19 +23,21 @@ impl Library {
             .into_iter()
             .filter(|quality| quality.is_available_for(&item, &choice))
             .map(|quality| {
-                let size = quality.estimate_bytes(&item, source).map_or_else(
-                    || "Size unavailable".into(),
-                    |bytes| {
-                        let (value, unit) = if bytes >= 1 << 30 {
-                            (bytes as f64 / (1u64 << 30) as f64, "GiB")
-                        } else {
-                            (bytes as f64 / (1u64 << 20) as f64, "MiB")
-                        };
-                        let estimated =
-                            quality != DownloadQuality::Original || source.size.is_none();
-                        format!("{}{value:.1} {unit}", if estimated { "~ " } else { "" })
-                    },
-                );
+                let size = quality
+                    .estimate_bytes_with_codec(&item, source, codec)
+                    .map_or_else(
+                        || "Size unavailable".into(),
+                        |bytes| {
+                            let (value, unit) = if bytes >= 1 << 30 {
+                                (bytes as f64 / (1u64 << 30) as f64, "GiB")
+                            } else {
+                                (bytes as f64 / (1u64 << 20) as f64, "MiB")
+                            };
+                            let estimated =
+                                quality != DownloadQuality::Original || source.size.is_none();
+                            format!("{}{value:.1} {unit}", if estimated { "~ " } else { "" })
+                        },
+                    );
                 (quality, size)
             })
             .collect();
@@ -47,11 +50,16 @@ impl Library {
                 let mut choices = div().flex().flex_col().gap_2();
                 for (index, (quality, size)) in qualities.iter().enumerate() {
                     let (quality, target, choice, owner) = (*quality, item.clone(), choice.clone(), owner.clone());
+                    let name = if quality == DownloadQuality::Original {
+                        format!("{} · {size}", quality.label())
+                    } else {
+                        format!("{} · {} · {size}", quality.label(), codec.label())
+                    };
                     choices = choices.child(
-                        pill(("download-quality", index), format!("{} · {size}", quality.label()), None, false)
+                        pill(("download-quality", index), name, None, false)
                             .on_click(move |_, w, cx| {
                                 w.close_dialog(cx);
-                                let _ = owner.update(cx, |s, cx| s.enqueue_download(target.clone(), choice.clone(), quality, w, cx));
+                                let _ = owner.update(cx, |s, cx| s.enqueue_download(target.clone(), choice.clone(), quality, codec, w, cx));
                             })
                     );
                 }
@@ -155,8 +163,12 @@ impl Library {
                                     .items_center()
                                     .gap_2()
                                     .child(title(d.item.name.clone(), 16.).truncate())
-                                    .when(d.quality != DownloadQuality::Original, |row| {
-                                        row.child(label(d.quality.label(), 13., MUTED))
+                                    .when_some(d.transcode_codec(), |row, codec| {
+                                        row.child(label(
+                                            format!("{} · {}", d.quality.label(), codec.label()),
+                                            13.,
+                                            MUTED,
+                                        ))
                                     })
                                     .when(d.quality == DownloadQuality::Original, |row| {
                                         row.children(super::format_strip::strip(

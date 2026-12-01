@@ -420,7 +420,46 @@ impl Library {
                 "View saved media and manage downloads",
                 arrow(),
             )
-            .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)))]);
+            .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)))])
+        .child(
+            div()
+                .px(px(13.))
+                .py_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(section_heading("Download codec", 15.))
+                .child(label(
+                    "Video format Jellyfin uses for new 1080p and 720p downloads",
+                    13.,
+                    MUTED,
+                ))
+                .child(
+                    div().flex().flex_wrap().gap_2().children(
+                        [
+                            crate::jellyfin::TranscodeCodec::H265,
+                            crate::jellyfin::TranscodeCodec::H264,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, codec)| {
+                            self.settings_choice(
+                                cx,
+                                ("download-codec", index),
+                                codec.label(),
+                                self.prefs.download_transcode_codec == codec,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.prefs.download_transcode_codec = codec;
+                                    s.save_preferences(cx);
+                                },
+                            ))
+                        }),
+                    ),
+                ),
+        );
+
         let controls =
             rows([self.category(Shortcuts, "\u{e765}", "Customize keyboard shortcuts", cx)]);
         let advanced = rows([

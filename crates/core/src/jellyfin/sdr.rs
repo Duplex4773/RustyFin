@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 
 const HLS_SEGMENT_CONTAINER: &str = "ts";
 
-/// Video codec requested for a Jellyfin SDR transcode.
+/// Video codec requested for a Jellyfin transcode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TranscodeCodec {
     #[default]
@@ -19,7 +19,7 @@ impl TranscodeCodec {
         }
     }
 
-    fn jellyfin_name(self) -> &'static str {
+    pub(super) fn jellyfin_name(self) -> &'static str {
         match self {
             Self::H264 => "h264",
             Self::H265 => "hevc",

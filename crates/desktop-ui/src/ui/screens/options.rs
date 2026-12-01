@@ -378,7 +378,7 @@ impl Library {
         }
         panel
     }
-    fn settings_choice(
+    pub(super) fn settings_choice(
         &self,
         cx: &App,
         id: impl Into<ElementId>,

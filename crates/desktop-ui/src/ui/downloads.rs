@@ -53,6 +53,7 @@ impl Library {
         item: Item,
         choice: MediaChoice,
         quality: DownloadQuality,
+        codec: crate::jellyfin::TranscodeCodec,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -67,7 +68,7 @@ impl Library {
         self.retryable_work(
             w,
             cx,
-            move || server.add_download_with_quality(&item, &choice, quality),
+            move || server.add_download_with_codec(&item, &choice, quality, codec),
             |s, record, w, cx| {
                 if !s
                     .downloads

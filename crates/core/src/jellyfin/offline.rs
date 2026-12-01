@@ -30,16 +30,30 @@ impl DownloadQuality {
         }
     }
 
-    fn video_limits(self) -> Option<(u32, u32, u32)> {
-        match self {
-            Self::Original => None,
-            Self::P1080 => Some((1920, 1080, 8_000_000)),
-            Self::P720 => Some((1280, 720, 3_000_000)),
+    /// Default for new optimized downloads. Legacy records default to H.264.
+    pub const DEFAULT_CODEC: TranscodeCodec = TranscodeCodec::H265;
+
+    fn video_limits(self, codec: TranscodeCodec) -> Option<(u32, u32, u32)> {
+        match (self, codec) {
+            (Self::Original, _) => None,
+            (Self::P1080, TranscodeCodec::H264) => Some((1920, 1080, 8_000_000)),
+            (Self::P720, TranscodeCodec::H264) => Some((1280, 720, 3_000_000)),
+            (Self::P1080, TranscodeCodec::H265) => Some((1920, 1080, 5_000_000)),
+            (Self::P720, TranscodeCodec::H265) => Some((1280, 720, 2_000_000)),
         }
     }
 
     pub fn estimate_bytes(self, item: &Item, source: &Source) -> Option<u64> {
-        let rate = match self.video_limits() {
+        self.estimate_bytes_with_codec(item, source, Self::DEFAULT_CODEC)
+    }
+
+    pub fn estimate_bytes_with_codec(
+        self,
+        item: &Item,
+        source: &Source,
+        codec: TranscodeCodec,
+    ) -> Option<u64> {
+        let rate = match self.video_limits(codec) {
             Some((_, _, video)) => {
                 u64::from(video)
                     + u64::from(AUDIO_BITRATE)
@@ -65,11 +79,12 @@ impl DownloadQuality {
                 || matches!(item.kind.as_str(), "Movie" | "Episode" | "Video"))
     }
 
-    fn storage_key(self, source_id: &str) -> String {
+    fn storage_key(self, source_id: &str, codec: TranscodeCodec) -> String {
         let key = preferences::item_key(source_id);
-        match self {
-            Self::Original => key,
-            _ => format!("{key}-{}", self.label()),
+        match (self, codec) {
+            (Self::Original, _) => key,
+            (_, TranscodeCodec::H264) => format!("{key}-{}", self.label()),
+            (_, TranscodeCodec::H265) => format!("{key}-{}-hevc", self.label()),
         }
     }
 }
@@ -86,6 +101,8 @@ pub struct Download {
     pub queued: u64,
     #[serde(default)]
     pub quality: DownloadQuality,
+    #[serde(default)]
+    codec: TranscodeCodec,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct PartialFile {
@@ -119,7 +136,11 @@ fn expected_bytes(received: u64, response_total: Option<u64>, source_size: Optio
 
 impl Download {
     pub fn storage_key(&self) -> String {
-        self.quality.storage_key(&self.source.id)
+        self.quality.storage_key(&self.source.id, self.codec)
+    }
+
+    pub fn transcode_codec(&self) -> Option<TranscodeCodec> {
+        (self.quality != DownloadQuality::Original).then_some(self.codec)
     }
     pub fn dir(&self, profile: &Path) -> PathBuf {
         profile.join("downloads").join(self.storage_key())
@@ -128,7 +149,7 @@ impl Download {
     fn progress_dir(&self, profile: &Path) -> PathBuf {
         profile
             .join("downloads")
-            .join(DownloadQuality::Original.storage_key(&self.source.id))
+            .join(DownloadQuality::Original.storage_key(&self.source.id, TranscodeCodec::default()))
     }
 
     pub fn has_pending_progress(&self, profile: &Path) -> bool {
@@ -183,12 +204,12 @@ impl Download {
     }
 
     fn local_source(&self) -> Source {
-        let Some((_, _, bitrate)) = self.quality.video_limits() else {
+        let Some((_, _, bitrate)) = self.quality.video_limits(self.codec) else {
             return self.source.clone();
         };
         let mut streams = vec![Stream {
             kind: "Video".into(),
-            codec: Some("h264".into()),
+            codec: Some(self.codec.jellyfin_name().into()),
             average_frame_rate: self.source.frame_rate(),
             bit_depth: Some(8),
             ..Default::default()
@@ -475,6 +496,16 @@ impl Server {
         choice: &MediaChoice,
         quality: DownloadQuality,
     ) -> Result<Download> {
+        self.add_download_with_codec(item, choice, quality, DownloadQuality::DEFAULT_CODEC)
+    }
+
+    pub fn add_download_with_codec(
+        &self,
+        item: &Item,
+        choice: &MediaChoice,
+        quality: DownloadQuality,
+        codec: TranscodeCodec,
+    ) -> Result<Download> {
         let profile = self.profile_path()?;
         self.ensure_origin(item)?;
         let mut item = self.item(&item.id)?;
@@ -486,7 +517,7 @@ impl Server {
 
         let folder = profile
             .join("downloads")
-            .join(quality.storage_key(&source.id));
+            .join(quality.storage_key(&source.id, codec));
         let path = folder.join("metadata.json");
         if path.is_file() {
             let mut record: Download = serde_json::from_reader(File::open(path)?)?;
@@ -521,11 +552,12 @@ impl Server {
         item.media_sources = Some(vec![source.clone()]);
         let format = match quality {
             DownloadQuality::Original => format,
-            _ if audio.is_some() => "MP4 · H.264 · AAC".into(),
-            _ => "MP4 · H.264".into(),
+            _ if audio.is_some() => format!("MP4 · {} · AAC", codec.label()),
+            _ => format!("MP4 · {}", codec.label()),
         };
         let download = Download {
             quality,
+            codec,
             item,
             source,
             subtitle,
@@ -540,7 +572,7 @@ impl Server {
     }
 
     fn download_request(&self, download: &Download) -> RequestBuilder {
-        let Some((width, height, bitrate)) = download.quality.video_limits() else {
+        let Some((width, height, bitrate)) = download.quality.video_limits(download.codec) else {
             return self.get(&["Items", &download.source.id, "Download"]);
         };
         // Jellyfin keys the progressive output file by device and play session.
@@ -553,7 +585,7 @@ impl Server {
                 ("deviceId", self.config.installation_id.as_str()),
                 ("playSessionId", session.as_str()),
                 ("static", "false"),
-                ("videoCodec", "h264"),
+                ("videoCodec", download.codec.jellyfin_name()),
                 ("audioCodec", "aac"),
                 ("enableAutoStreamCopy", "false"),
                 ("allowVideoStreamCopy", "false"),
@@ -583,6 +615,16 @@ impl Server {
     }
 
     pub fn transfer(&self, d: &Download, state: &Transfer) -> Result<()> {
+        self.transfer_download(d, state).with_context(|| {
+            if let Some(codec) = d.transcode_codec() {
+                format!("Could not save the {} {} download. For a conversion error, check the Jellyfin transcode log or choose the other codec in Settings and queue a new download from Details.", d.quality.label(), codec.label())
+            } else {
+                "Could not save the original download.".into()
+            }
+        })
+    }
+
+    fn transfer_download(&self, d: &Download, state: &Transfer) -> Result<()> {
         let profile = self.profile_path()?;
         self.ensure_origin(&d.item)?;
         let dir = d.dir(&profile);
@@ -797,8 +839,25 @@ mod download_tests {
         }))?;
         assert_eq!(download.quality, DownloadQuality::Original);
         let original = download.clone();
+        let legacy_preferences: preferences::Preferences = serde_json::from_value(json!({}))?;
+        assert_eq!(
+            legacy_preferences.download_transcode_codec,
+            TranscodeCodec::H265
+        );
+        assert_eq!(legacy_preferences.transcode_codec, TranscodeCodec::H264);
         download.quality = DownloadQuality::P1080;
         let high = server.download_request(&download).build()?;
+        let h264 = download.clone();
+        download.codec = TranscodeCodec::H265;
+        let hevc = server.download_request(&download).build()?;
+        assert_eq!(
+            download.local_source().media_streams.unwrap()[0]
+                .codec
+                .as_deref(),
+            Some("hevc")
+        );
+        assert_eq!(h264.transcode_codec(), Some(TranscodeCodec::H264));
+        assert_ne!(h264.storage_key(), download.storage_key());
         download.quality = DownloadQuality::P720;
         let medium = server.download_request(&download).build()?;
         let query = |r: &reqwest::blocking::Request| {
@@ -812,6 +871,9 @@ mod download_tests {
         assert_eq!(high["mediaSourceId"], "selected-cut");
         assert_eq!(high["audioStreamIndex"], "3");
         assert_eq!(high["maxHeight"], "1080");
+        assert_eq!(high["videoCodec"], "h264");
+        assert_eq!(query(&hevc)["videoCodec"], "hevc");
+        assert_eq!(medium["videoBitRate"], "2000000");
         assert_eq!(medium["maxHeight"], "720");
         assert_ne!(high["playSessionId"], medium["playSessionId"]);
         assert_eq!(original.expected_size(), Some(123_456));

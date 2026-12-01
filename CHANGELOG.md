@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.50 - 2026-12-01
+
+- Add an independent download codec setting. New 1080p and 720p downloads request H.265 by default, with H.264 available in Settings. Existing queued downloads and saved files keep their codec.
+
 ## 0.1.49 - 2026-12-01
 
 - Choose Original, 1080p, or 720p for individual movie and episode downloads and see the estimated file size. Optimized copies use Jellyfin H.264/AAC conversion and share offline progress with the original edition.
