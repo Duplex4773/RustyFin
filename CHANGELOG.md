@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.47 - 2026-12-01
+
+- Restore the translucent Playback Settings panel and submenus on Windows HDR displays while keeping the border subdued.
+
 ## 0.1.46 - 2026-12-01
 
 - Restore transparency to the Windows HDR playback dock with a darker tint behind the transport controls and a subdued border.
