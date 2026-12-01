@@ -77,6 +77,34 @@ impl Library {
             },
         );
     }
+    pub(super) fn remove_download(
+        &mut self,
+        download: Download,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.downloads.profile.clone() else {
+            return;
+        };
+        self.retryable_work(
+            w,
+            cx,
+            move || {
+                download.remove_local(&profile).with_context(|| {
+                    format!(
+                        "Could not remove the download for “{}”.",
+                        download.item.name
+                    )
+                })
+            },
+            |_, (), w, cx| {
+                use gpui_component::{WindowExt as _, notification::Notification};
+                w.push_notification(Notification::success("Download removed."), cx);
+                Ok(())
+            },
+        );
+    }
+
     pub(super) fn toggle_download(
         &mut self,
         d: &Download,

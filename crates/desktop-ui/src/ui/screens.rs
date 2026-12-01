@@ -39,7 +39,7 @@ use super::artwork::background;
 use super::theme::*;
 use super::*;
 use crate::{jellyfin::ArtKind, preferences::PosterSize};
-use gpui_component::tooltip::Tooltip;
+use gpui_component::{WindowExt as _, tooltip::Tooltip};
 
 const NAV_HEIGHT: f32 = 48.;
 const NAV_TOP_INSET: f32 = 9.;
@@ -153,6 +153,51 @@ fn tip(button: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {
 fn glyph_button(id: &'static str, code: &'static str) -> Stateful<Div> {
     icon_button(id, icon(code, 17.))
 }
+fn confirm_destructive(
+    title: String,
+    detail: String,
+    confirm: &'static str,
+    window: &mut Window,
+    cx: &mut Context<Library>,
+    action: impl Fn(&mut Library, &mut Window, &mut Context<Library>) + Clone + 'static,
+) {
+    let owner = cx.weak_entity();
+    // Let an initiating popup dismiss and restore its launcher focus first.
+    window.defer(cx, move |window, cx| {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let action = action.clone();
+            dialog
+                .centered()
+                .overlay_closable(false)
+                .close_button(false)
+                .bg(rgb(SURFACE))
+                .title(title.clone())
+                .child(label(detail.clone(), 14., BODY))
+                .footer(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            pill("cancel-destructive", "Cancel", None, false)
+                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                        )
+                        .child(
+                            pill("confirm-destructive", confirm, None, PillStyle::Primary)
+                                .on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    let _ = owner.update(cx, |s, cx| action(s, w, cx));
+                                }),
+                        ),
+                )
+        });
+    });
+}
+
 fn artwork_control(button: Stateful<Div>) -> Stateful<Div> {
     button
         .bg(rgba(ART_CONTROL_BG))
@@ -1768,8 +1813,13 @@ impl Render for Library {
             r.child(self.mini_player(p, cx))
         })
         .when(!self.message.is_empty(), |d| {
+            let failed = self
+                .failed_action
+                .as_ref()
+                .filter(|action| action.applies_to(&self.message));
             d.child(
                 div()
+                    .relative()
                     .bg(rgb(0x30292c))
                     .px_4()
                     .py_2()
@@ -1777,9 +1827,10 @@ impl Render for Library {
                     .items_center()
                     .gap_2()
                     .child(label(self.message.clone(), 14., 0xffdfdb).flex_1())
+                    .children(accessibility::status(&self.message))
                     .when(
                         crate::player::PLAYBACK_CAPS.display_controls
-                            && self.failure.as_ref().is_some_and(|f| f.dolby),
+                            && failed.is_some_and(|action| action.offer_display_settings),
                         |d| {
                             d.child(
                                 pill(
@@ -1792,26 +1843,16 @@ impl Render for Library {
                             )
                         },
                     )
-                    .when(self.server.is_some(), |d| {
-                        d.child(glyph_button("Retry", REFRESH).on_click(cx.listener(
-                            |s, _, w, cx| {
-                                if let Some(retry) =
-                                    s.flag_retry.take().filter(|r| r.message == s.message)
-                                {
-                                    s.message.clear();
-                                    s.update_title_feedback(retry.item, retry.change, w, cx);
-                                    cx.notify();
-                                } else {
-                                    s.retry_playback(w, cx);
-                                }
-                            },
-                        )))
+                    .when(failed.is_some() && !self.busy, |d| {
+                        d.child(
+                            pill("retry-action", "Retry", Some(REFRESH), false)
+                                .on_click(cx.listener(|s, _, w, cx| s.retry_notice(w, cx))),
+                        )
                     })
                     .child(glyph_button("Dismiss", "\u{e711}").on_click(cx.listener(
                         |s, _, _, cx| {
                             s.message.clear();
-                            s.failure = None;
-                            s.flag_retry = None;
+                            s.failed_action = None;
                             cx.notify();
                         },
                     ))),

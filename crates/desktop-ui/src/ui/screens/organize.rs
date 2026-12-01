@@ -103,23 +103,25 @@ impl Library {
         };
         let item = panel.item.clone();
         let add = !panel.later;
-        self.work(
+        self.retryable_work(
             w,
             cx,
             move || server.set_title_watch_later(&item, add),
-            move |s, _, _, _| {
+            move |s, _, w, cx| {
                 s.state.organizer = None;
                 for state in std::iter::once(&mut s.state).chain(s.history.iter_mut()) {
                     if matches!(&state.screen,Screen::Library(_,q) if q.filters.watch_later) {
                         state.wall.invalidate();
                     }
                 }
-                s.message = if add {
-                    "Added to Watch Later"
-                } else {
-                    "Removed from Watch Later"
-                }
-                .into();
+                w.push_notification(
+                    gpui_component::notification::Notification::success(if add {
+                        "Added to Watch Later"
+                    } else {
+                        "Removed from Watch Later"
+                    }),
+                    cx,
+                );
                 Ok(())
             },
         );
@@ -140,9 +142,12 @@ impl Library {
             w,
             cx,
             move || server.add_to_playlist(list.as_deref(), &name, &item),
-            |s, _, _, _| {
+            |s, _, w, cx| {
                 s.state.organizer = None;
-                s.message = "Added to playlist.".into();
+                w.push_notification(
+                    gpui_component::notification::Notification::success("Added to playlist."),
+                    cx,
+                );
                 Ok(())
             },
         );

@@ -2,6 +2,12 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.41 - 2026-12-01
+
+- Add a Linux timing override that disables backdrop blur on the playback dock alone for a matched comparison.
+- Ask before deleting a download or saved view, replacing an existing saved view, or cancelling a recording or series rule.
+- Bind Retry to the failed operation and its original selection when it is safe to repeat. Confirm successful saves and removals with a toast.
+
 ## 0.1.40 - 2026-12-01
 
 - Clear the Discover ellipsis tooltips while a popup is open so each menu command stays readable.

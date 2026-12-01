@@ -41,8 +41,25 @@ fn transport_button(id: &'static str, code: &'static str) -> Stateful<Div> {
 }
 
 fn osd_glass(panel: Div) -> Div {
+    osd_surface(panel.backdrop_blur(px(8.)))
+}
+
+fn dock_backdrop_blur() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| {
+            std::env::var_os("RUSTYFIN_DOCK_BLUR").as_deref() != Some(std::ffi::OsStr::new("off"))
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+fn osd_surface(panel: Div) -> Div {
     panel
-        .backdrop_blur(px(8.))
         .rounded(px(OSD_RADIUS))
         .bg(rgba(OSD_GLASS))
         .border_1()
@@ -796,7 +813,8 @@ impl Library {
             .justify_between()
             .child(playback)
             .child(utility);
-        osd_glass(div().occlude())
+        osd_surface(div().occlude())
+            .when(dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)))
             .bg(rgba(DOCK_GLASS))
             .border_color(rgba(0xffffff30))
             .flex_none()

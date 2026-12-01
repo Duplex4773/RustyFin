@@ -527,6 +527,47 @@ fn filter_summary(q: &CatalogQuery) -> String {
 }
 
 impl Library {
+    fn update_saved_view(
+        &mut self,
+        name: String,
+        query: Option<CatalogQuery>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut updated = self.prefs.clone();
+        updated.rotate = self.rotate;
+        let message = if let Some(query) = &query {
+            updated.saved_views.insert(name.clone(), query.clone());
+            format!("Saved view “{name}”.")
+        } else {
+            updated.saved_views.remove(&name);
+            format!("Deleted saved view “{name}”.")
+        };
+        let result = self
+            .server
+            .as_ref()
+            .context("Jellyfin is signed out.")
+            .and_then(|server| server.profile_path())
+            .and_then(|profile| preferences::save(&profile.join("preferences.json"), &updated));
+        match result {
+            Ok(()) => {
+                self.prefs = updated;
+                self.message.clear();
+                self.failed_action = None;
+                w.push_notification(
+                    gpui_component::notification::Notification::success(message),
+                    cx,
+                );
+            }
+            Err(error) => self.failed_notice(
+                format!("Could not update saved view “{name}”. {error:#}"),
+                false,
+                Box::new(move |s, w, cx| s.update_saved_view(name, query, w, cx)),
+            ),
+        }
+        cx.notify();
+    }
+
     fn advanced_filters(&self, q: &CatalogQuery, cx: &Context<Self>) -> Div {
         let f = &q.filters;
         let years = std::iter::once((None, "Any year".to_owned()))
@@ -634,7 +675,7 @@ impl Library {
             )
             .child(div().w(px(148.)).child(Input::new(&self.view_name)))
             .child(
-                tool("save-view", "Save view", None, false).on_click(cx.listener(|s, _, _, cx| {
+                tool("save-view", "Save view", None, false).on_click(cx.listener(|s, _, w, cx| {
                     let name = s.view_name.read(cx).value().trim().to_string();
                     if name.is_empty() {
                         s.message = "Enter a name for this view.".into();
@@ -642,9 +683,19 @@ impl Library {
                         return;
                     }
                     if let Screen::Library(_, q) = &s.state.screen {
-                        s.prefs.saved_views.insert(name.clone(), q.clone());
-                        s.message = format!("Saved view “{name}”.");
-                        s.save_preferences(cx);
+                        let query = q.clone();
+                        if s.prefs.saved_views.contains_key(&name) {
+                            confirm_destructive(
+                                "Replace this saved view?".into(),
+                                format!("Replace the filters and sorting saved in “{name}” with the current view."),
+                                "Replace",
+                                w,
+                                cx,
+                                move |s, w, cx| s.update_saved_view(name.clone(), Some(query.clone()), w, cx),
+                            );
+                        } else {
+                            s.update_saved_view(name, Some(query), w, cx);
+                        }
                     }
                 })),
             );
@@ -659,10 +710,16 @@ impl Library {
                         .keys()
                         .map(|n| (Some(n.clone()), n.clone()))
                         .collect::<Vec<_>>(),
-                    |s, name, _, cx| {
-                        if let Some(n) = name {
-                            s.prefs.saved_views.remove(&n);
-                            s.save_preferences(cx);
+                    |_, name, w, cx| {
+                        if let Some(name) = name {
+                            confirm_destructive(
+                                "Delete this saved view?".into(),
+                                format!("Remove “{name}” from Saved views. Your media stays in the library."),
+                                "Delete view",
+                                w,
+                                cx,
+                                move |s, w, cx| s.update_saved_view(name.clone(), None, w, cx),
+                            );
                         }
                     },
                     cx,

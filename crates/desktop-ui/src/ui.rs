@@ -158,10 +158,18 @@ struct ViewState {
     catalog_cover: Option<screens::CatalogCover>,
 }
 
-struct FlagRetry {
-    item: Item,
-    change: TitleFeedback,
+type RetryAction = Box<dyn FnOnce(&mut Library, &mut Window, &mut Context<Library>)>;
+
+struct FailedAction {
     message: String,
+    retry: RetryAction,
+    offer_display_settings: bool,
+}
+
+impl FailedAction {
+    fn applies_to(&self, message: &str) -> bool {
+        self.message == message
+    }
 }
 
 impl ViewState {
@@ -231,7 +239,7 @@ pub struct Library {
     job: Option<Task<()>>,
     playback_poll: Option<Task<()>>,
     flag_job: Option<Task<()>>,
-    flag_retry: Option<FlagRetry>,
+    failed_action: Option<FailedAction>,
     home: home::Home,
     home_dirty: bool,
     home_undo: Option<preferences::HomeEdit>,
@@ -297,7 +305,6 @@ pub struct Library {
     #[cfg(target_os = "linux")]
     playback_cursor_hidden: bool,
     fullscreen_before_video: Option<bool>,
-    failure: Option<playback::Retry>,
     generation: u64,
 }
 
@@ -428,7 +435,7 @@ impl Library {
             job: None,
             playback_poll: None,
             flag_job: None,
-            flag_retry: None,
+            failed_action: None,
             home: Default::default(),
             home_dirty: false,
             home_undo: None,
@@ -494,7 +501,6 @@ impl Library {
             #[cfg(target_os = "linux")]
             playback_cursor_hidden: false,
             fullscreen_before_video: None,
-            failure: None,
             generation: 0,
         };
         #[cfg(target_os = "windows")]
@@ -551,8 +557,6 @@ impl Library {
         view
     }
 
-    // Keep just the current foreground operation. Replacing its task cancels
-    // delivery of stale results after navigation or an account change.
     fn work<T: Send + 'static>(
         &mut self,
         window: &Window,
@@ -560,16 +564,50 @@ impl Library {
         work: impl FnOnce() -> Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) -> Result<()> + 'static,
     ) {
+        self.start_work(window, cx, work, done, None);
+    }
+
+    // Opt in for operations that are safe to repeat with the same arguments.
+    fn retryable_work<T: Send + 'static>(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T> + Clone + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) -> Result<()> + Clone + 'static,
+    ) {
+        let repeat_work = work.clone();
+        let repeat_done = done.clone();
+        let retry = Box::new(
+            move |s: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                s.retryable_work(w, cx, repeat_work, repeat_done);
+            },
+        );
+        self.start_work(window, cx, work, done, Some(retry));
+    }
+
+    // Keep just the current foreground operation. Replacing its task cancels
+    // delivery of stale results after navigation or an account change.
+    fn start_work<T: Send + 'static>(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) -> Result<()> + 'static,
+        retry: Option<RetryAction>,
+    ) {
         self.message.clear();
-        self.failure = None;
-        self.flag_retry = None;
+        self.failed_action = None;
         self.busy = true;
         let worker = cx.background_executor().spawn(async move { work() });
         self.job = Some(cx.spawn_in(window, async move |view, cx| {
             let result = worker.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                if let Err(e) = result.and_then(|v| done(this, v, window, cx)) {
+                let (result, retry) = match result {
+                    Ok(value) => (done(this, value, window, cx), None),
+                    Err(error) => (Err(error), retry),
+                };
+                if let Err(e) = result {
                     if let Some(p) = this.player.as_mut().filter(|_| !this.controls.mini) {
                         this.controls.warning = format!("{e:#}");
                         p.panel_open = true;
@@ -578,13 +616,38 @@ impl Library {
                         this.controls.menu = PlayerMenu::Settings;
                         p.wake_controls();
                     } else {
-                        this.message = format!("{e:#}");
+                        let message = format!("{e:#}");
+                        if let Some(retry) = retry {
+                            this.failed_notice(message, false, retry);
+                        } else {
+                            this.message = message;
+                        }
                     }
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    fn failed_notice(&mut self, message: String, offer_display_settings: bool, retry: RetryAction) {
+        self.failed_action = Some(FailedAction {
+            message: message.clone(),
+            retry,
+            offer_display_settings,
+        });
+        self.message = message;
+    }
+
+    fn retry_notice(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy
+            && let Some(action) = self.failed_action.take()
+            && action.applies_to(&self.message)
+        {
+            self.message.clear();
+            (action.retry)(self, w, cx);
+            cx.notify();
+        }
     }
 
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -789,7 +852,7 @@ impl Library {
         self.extras_jobs = Default::default();
         self.return_fade = None;
         self.stop();
-        self.failure = None;
+        self.failed_action = None;
         self.rebind = None;
         self.server = None;
         self.explore = Explore::new(window, cx);
@@ -798,7 +861,6 @@ impl Library {
         self.controls = Default::default();
         self.load_preferences();
         self.flag_job = None;
-        self.flag_retry = None;
         self.reset_home_cache();
         self.history.clear();
         self.libraries.clear();
@@ -864,8 +926,7 @@ impl Library {
         self.job = None;
         self.busy = false;
         self.message.clear();
-        self.failure = None;
-        self.flag_retry = None;
+        self.failed_action = None;
         self.rebind = None;
         self.filters_open = false;
         self.popup_menu = None;
@@ -1056,7 +1117,7 @@ impl Library {
             Screen::AnimeTitle(id) => self.load_anime_title(id, window, cx),
             Screen::Live(favorites) => {
                 let servers = self.browse_servers();
-                self.work(
+                self.retryable_work(
                     window,
                     cx,
                     move || {
@@ -1069,7 +1130,7 @@ impl Library {
             }
             Screen::Guide(channel) => {
                 if let Some(server) = self.source_server(channel.origin.as_deref()) {
-                    self.work(
+                    self.retryable_work(
                         window,
                         cx,
                         move || server.schedule(&channel.id, offset),
@@ -1077,7 +1138,7 @@ impl Library {
                     );
                 }
             }
-            Screen::Timers(series) => self.work(
+            Screen::Timers(series) => self.retryable_work(
                 window,
                 cx,
                 move || server.timers(series),
@@ -1094,7 +1155,7 @@ impl Library {
                     cx.notify();
                     return;
                 };
-                self.work(
+                self.retryable_work(
                     window,
                     cx,
                     move || {
@@ -1138,7 +1199,7 @@ impl Library {
                         .find(|ep| ep.series_id.as_ref() == Some(&item.id) && ep.origin == origin)
                         .cloned()
                 });
-                self.work(
+                self.retryable_work(
                     window,
                     cx,
                     move || {
@@ -1486,7 +1547,7 @@ impl Library {
         }
         self.artwork.trickplay.clear(window, cx);
         self.message.clear();
-        self.failure = None;
+        self.failed_action = None;
         let item = self.playing.as_ref().context("Missing title")?;
         let server = self
             .source_server(item.origin.as_deref())
@@ -1892,7 +1953,7 @@ impl Library {
                 self.message = format!("{e:#}");
             }
         } else {
-            self.failure = self.playing.as_ref().map(|item| playback::Retry {
+            let retry = self.playing.as_ref().map(|item| playback::Retry {
                 item: item.clone(),
                 choice: MediaChoice {
                     source: (item.kind != "TvChannel").then(|| request.source.id.clone()),
@@ -1905,10 +1966,18 @@ impl Library {
                     request.start_paused,
                 ),
                 offline: self.downloads.playing.clone(),
-                dolby: request.route.native_profile().is_some(),
                 bitrate_limit: request.manual_bitrate_limit,
             });
-            self.message = format!("{} · {error:#}", request.format);
+            let message = format!("{} · {error:#}", request.format);
+            if let Some(retry) = retry {
+                self.failed_notice(
+                    message,
+                    request.route.native_profile().is_some(),
+                    Box::new(move |s, w, cx| s.retry_playback(retry, w, cx)),
+                );
+            } else {
+                self.message = message;
+            }
         }
         cx.notify();
     }
@@ -2033,8 +2102,10 @@ impl Library {
         item.origin.clone_from(&origin);
         let from_home = matches!(self.state.screen, Screen::Discover);
         let profile = self.state.profile.clone();
-        if let Some(retry) = self.flag_retry.take()
-            && self.message == retry.message
+        if self
+            .failed_action
+            .take()
+            .is_some_and(|failed| failed.applies_to(&self.message))
         {
             self.message.clear();
         }
@@ -2086,13 +2157,16 @@ impl Library {
                             matches!(&s.state.screen, Screen::Detail(i, _) if i.id == id && i.origin.as_ref().or(s.state.profile.as_ref()) == origin.as_ref())
                         };
                         if same_view && s.state.profile == profile {
-                            s.failure = None;
-                            s.message = if matches!(change, TitleFeedback::Thumb(_)) {
+                            let message = if matches!(change, TitleFeedback::Thumb(_)) {
                                 format!("Could not save your rating. {e:#}")
                             } else {
                                 format!("Could not update this title. {e:#}")
                             };
-                            s.flag_retry = Some(FlagRetry { item, change, message: s.message.clone() });
+                            s.failed_notice(
+                                message,
+                                false,
+                                Box::new(move |s, w, cx| s.update_title_feedback(item, change, w, cx)),
+                            );
                         }
                     }
                 }

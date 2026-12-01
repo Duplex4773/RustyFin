@@ -170,12 +170,12 @@ pub(super) enum EpisodeDirection {
     Previous,
     Next,
 }
+#[derive(Clone)]
 pub(super) struct Retry {
     pub item: Item,
     pub choice: MediaChoice,
     pub resume: rustyfin_core::session::ResumeState,
     pub offline: Option<crate::jellyfin::offline::Download>,
-    pub dolby: bool,
     pub bitrate_limit: Option<NonZeroU32>,
 }
 pub(super) struct Prepared {
@@ -510,9 +510,8 @@ impl Library {
         let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
         let choice = (item.showcase_source.is_some() && self.state.choice.source.is_some()
             && matches!(&self.state.screen, Screen::Detail(i, _) if i.id == item.id && i.origin == item.origin))
-            .then(|| crate::jellyfin::PlaybackSelection::Saved(self.state.choice.clone()))
-            .unwrap_or_default();
-        self.work(
+            .then(|| self.state.choice.clone());
+        self.retryable_work(
             w,
             cx,
             move || {
@@ -521,7 +520,9 @@ impl Library {
                     item,
                     position,
                     prefs,
-                    choice,
+                    choice
+                        .map(crate::jellyfin::PlaybackSelection::Saved)
+                        .unwrap_or_default(),
                     sdr,
                     PLAYBACK_POLICY,
                     display_limit,
@@ -551,12 +552,12 @@ impl Library {
         let prefs = self.prefs.clone();
         let sdr = crate::player::sdr_output(w);
         let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
-        let choice = crate::jellyfin::PlaybackSelection::Saved(MediaChoice {
+        let choice = MediaChoice {
             source: Some(download.source.id.clone()),
             audio: download.audio,
             subtitle: Some(download.subtitle.unwrap_or(-1)),
-        });
-        self.work(
+        };
+        self.retryable_work(
             w,
             cx,
             move || {
@@ -566,7 +567,7 @@ impl Library {
                     item,
                     None,
                     prefs,
-                    choice,
+                    crate::jellyfin::PlaybackSelection::Saved(choice),
                     sdr,
                     PLAYBACK_POLICY,
                     display_limit,
@@ -999,11 +1000,7 @@ impl Library {
             &self.controls.warning
         }
     }
-    pub(super) fn retry_playback(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(retry) = self.failure.take() else {
-            self.refresh(w, cx);
-            return;
-        };
+    pub(super) fn retry_playback(&mut self, retry: Retry, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(download) = retry.offline {
             self.play_download(download, w, cx);
             return;
@@ -1014,7 +1011,7 @@ impl Library {
         let prefs = self.prefs.clone();
         let sdr = crate::player::sdr_output(w);
         let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
-        self.work(
+        self.retryable_work(
             w,
             cx,
             move || {

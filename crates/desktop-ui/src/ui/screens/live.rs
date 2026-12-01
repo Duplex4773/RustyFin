@@ -63,6 +63,26 @@ impl Library {
             let series = *series;
             for (i, timer) in self.state.timers.iter().enumerate() {
                 let id = timer.id.clone();
+                let recording_name =
+                    timer
+                        .name
+                        .as_deref()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(if series {
+                            "this series"
+                        } else {
+                            "this programme"
+                        });
+                let description = if series {
+                    format!("Stop future automatic recordings for “{recording_name}”.")
+                } else {
+                    format!("Remove the scheduled recording for “{recording_name}”.")
+                };
+                let cancel = if series {
+                    "Cancel series rule"
+                } else {
+                    "Cancel recording"
+                };
                 list = list.child(
                     div()
                         .flex()
@@ -86,28 +106,42 @@ impl Library {
                         .child(
                             pill(
                                 ("cancel-record", i),
-                                if series {
-                                    "Cancel series rule"
-                                } else {
-                                    "Cancel recording"
-                                },
+                                cancel,
                                 None,
                                 false,
                             )
                             .on_click(cx.listener(
                                 move |s, _, w, cx| {
-                                    if let Some(server) = s.server.clone() {
-                                        let id = id.clone();
-                                        s.work(
-                                            w,
-                                            cx,
-                                            move || server.cancel_timer(&id, series),
-                                            |s, _, w, cx| {
-                                                s.load(w, cx);
-                                                Ok(())
-                                            },
-                                        );
-                                    }
+                                    let Some(server) = s.server.clone() else {
+                                        return;
+                                    };
+                                    let id = id.clone();
+                                    confirm_destructive(
+                                        format!("{cancel}?"),
+                                        description.clone(),
+                                        cancel,
+                                        w,
+                                        cx,
+                                        move |s, w, cx| {
+                                            let server = server.clone();
+                                            let id = id.clone();
+                                            s.retryable_work(
+                                                w,
+                                                cx,
+                                                move || server.cancel_timer(&id, series).context(cancel),
+                                                move |s, (), w, cx| {
+                                                    w.push_notification(
+                                                        gpui_component::notification::Notification::success(
+                                                            if series { "Series rule cancelled." } else { "Recording cancelled." },
+                                                        ),
+                                                        cx,
+                                                    );
+                                                    s.load(w, cx);
+                                                    Ok(())
+                                                },
+                                            );
+                                        },
+                                    );
                                 },
                             )),
                         ),

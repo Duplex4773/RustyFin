@@ -279,7 +279,7 @@ impl Library {
             return;
         }
         let server = group.server.clone();
-        self.work(
+        self.retryable_work(
             w,
             cx,
             move || kind.search_page(&server, &term, start),

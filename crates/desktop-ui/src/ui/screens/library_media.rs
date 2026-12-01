@@ -155,13 +155,19 @@ impl Library {
                     let target = d.clone();
                     row = row.child(
                         pill(("remove-local", i), "Remove download", None, false).on_click(
-                            cx.listener(move |s, _, _, cx| {
-                                if let Some(p) = &s.downloads.profile
-                                    && let Err(e) = target.remove_local(p)
-                                {
-                                    s.downloads.notice = e.to_string();
-                                }
-                                cx.notify();
+                            cx.listener(move |_, _, w, cx| {
+                                let target = target.clone();
+                                confirm_destructive(
+                                    "Remove this download?".into(),
+                                    format!(
+                                        "Remove the local copy of “{}” and any partial data. The title stays in your Jellyfin library.",
+                                        target.item.name
+                                    ),
+                                    "Remove download",
+                                    w,
+                                    cx,
+                                    move |s, w, cx| s.remove_download(target.clone(), w, cx),
+                                );
                             }),
                         ),
                     );
