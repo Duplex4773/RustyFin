@@ -83,22 +83,34 @@ impl Library {
         self.theme_media = Default::default();
     }
 
+    fn theme_media_title(&self) -> Option<&Item> {
+        #[cfg(target_os = "linux")]
+        if self.closing {
+            return None;
+        }
+        // The last played item can remain available after the player has closed.
+        // A real player or an in-progress foreground operation owns the window.
+        if self.player.is_some() || self.busy || self.adding_connection.is_some() {
+            return None;
+        }
+        match &self.state.screen {
+            Screen::Detail(item, _)
+                if (self.prefs.detail_theme_songs || self.prefs.detail_theme_backdrops)
+                    && matches!(item.kind.as_str(), "Movie" | "Series") =>
+            {
+                Some(item)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn sync_theme_media(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let songs = self.prefs.detail_theme_songs;
-        let backdrops = self.prefs.detail_theme_backdrops;
-        let Screen::Detail(item, _) = &self.state.screen else {
+        let Some(item) = self.theme_media_title() else {
             self.stop_theme_media(w, cx);
             return;
         };
-        if !(songs || backdrops)
-            || !matches!(item.kind.as_str(), "Movie" | "Series")
-            || self.playing.is_some()
-            || self.player.is_some()
-            || self.adding_connection.is_some()
-        {
-            self.stop_theme_media(w, cx);
-            return;
-        }
+        let songs = self.prefs.detail_theme_songs;
+        let backdrops = self.prefs.detail_theme_backdrops;
         let Some(server) = self.detail_server() else {
             return;
         };
@@ -106,10 +118,10 @@ impl Library {
             return;
         };
         let title = (account.key(), item.id.clone());
-        if self.theme_media.title.as_ref() == Some(&title) || self.busy {
+        if self.theme_media.title.as_ref() == Some(&title) {
             return;
         }
-        let item = item.as_ref().clone();
+        let item = item.clone();
         self.stop_theme_media(w, cx);
         self.theme_media.title = Some(title.clone());
         let result = cx
@@ -118,10 +130,12 @@ impl Library {
         self.theme_media.task = Some(cx.spawn_in(w, async move |view, cx| {
             let Ok(media) = result.await else { return };
             let started = view.update_in(cx, |s, _, _| {
-                if s.theme_media.title.as_ref() != Some(&title)
-                    || s.player.is_some()
-                    || s.playing.is_some()
-                {
+                if s.theme_media.title.as_ref() != Some(&title) {
+                    return false;
+                }
+                if s.theme_media_title().is_none() {
+                    // The response may arrive before the next render invalidates it.
+                    s.theme_media.title = None;
                     return false;
                 }
                 s.theme_media.song = media.song.and_then(|song| ThemePlayer::open(&song).ok());

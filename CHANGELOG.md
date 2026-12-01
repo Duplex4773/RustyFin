@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.51 - 2026-12-01
+
+- Restart enabled theme songs and video backdrops when returning to Details after playback. Keep ambient media stopped while playback opens.
+
 ## 0.1.50 - 2026-12-01
 
 - Add an independent download codec setting. New 1080p and 720p downloads request H.265 by default, with H.264 available in Settings. Existing queued downloads and saved files keep their codec.
