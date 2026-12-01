@@ -58,8 +58,20 @@ pub(super) fn tabular_font() -> Font {
     .clone()
 }
 pub(super) const OSD_GLASS: u32 = (BG << 8) | 0xc7;
-pub(super) const HDR_DOCK_TOP: u32 = 0x1a1c20;
-pub(super) const HDR_DOCK_BOTTOM: u32 = 0x0c0d10;
+const HDR_DOCK_TOP: u32 = 0x15171b;
+const HDR_DOCK_BOTTOM: u32 = 0x0c0d10;
+
+pub(super) fn hdr_dock_material() -> (Background, Rgba) {
+    // Leave the picture visible through the seekbar and transport area. Keep
+    // the thin edge separate so it stays subdued on bright video.
+    let background = linear_gradient(
+        180.,
+        linear_color_stop(rgb(HDR_DOCK_TOP).alpha(0.44), 0.),
+        linear_color_stop(rgb(HDR_DOCK_BOTTOM).alpha(0.56), 1.),
+    );
+    let (_, edge) = video_overlay_colors((HDR_DOCK_TOP << 8) | 0xff, 0xffffff30, true);
+    (background, rgba(edge))
+}
 
 // Native HDR highlights can overwhelm a translucent SDR overlay. Anchor its
 // fill and edge in SDR, and composite the authored stroke over that fill.
@@ -237,7 +249,7 @@ pub(crate) fn apply(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        DOCK_GLASS, HDR_DOCK_TOP, ICON_FONT, ICON_FONT_BYTES, OSD_ICON, video_overlay_colors,
+        DOCK_GLASS, ICON_FONT, ICON_FONT_BYTES, OSD_ICON, hdr_dock_material, video_overlay_colors,
     };
 
     #[test]
@@ -247,14 +259,26 @@ mod tests {
             video_overlay_colors(DOCK_GLASS, edge, false),
             (DOCK_GLASS, edge)
         );
-        let (fill, stroke) = video_overlay_colors((HDR_DOCK_TOP << 8) | 0xff, edge, true);
-        assert_eq!(fill, 0x1a1c20ff);
-        assert_eq!(stroke, 0x45474aff);
         assert_eq!(
             video_overlay_colors(0x101419df, 0xffffff32, true).0,
             0x101419ff,
         );
     }
+    #[test]
+    fn hdr_dock_keeps_both_gradient_stops_translucent() {
+        use gpui::{linear_color_stop, linear_gradient, rgb, rgba};
+        let (background, edge) = hdr_dock_material();
+        assert_eq!(
+            background,
+            linear_gradient(
+                180.,
+                linear_color_stop(rgba(0x15171bff).alpha(0.44), 0.),
+                linear_color_stop(rgba(0x0c0d10ff).alpha(0.56), 1.),
+            ),
+        );
+        assert_eq!(edge, rgb(0x414346));
+    }
+
     #[cfg(target_os = "linux")]
     use gpui::{FontFallbacks, FontRun};
     use gpui::{RenderGlyphParams, font, point, px};
