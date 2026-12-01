@@ -168,7 +168,10 @@ internal fun SettingsScreen(model: PhoneModel) {
                             Text("Applies when you start playback.", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                                 color = Secondary, style = MaterialTheme.typography.bodySmall)
                         }
-                        if (prefs != null) PlaybackSettings(prefs, destination)
+                        if (prefs != null) {
+                            PlaybackSettings(prefs, destination)
+                            DetailThemeSettings(prefs, destination)
+                        }
                         CodecCompatibility()
                     }
                     SettingsPage.HOME -> if (prefs != null) HomeSettings(prefs, destination)
@@ -287,6 +290,19 @@ private fun PlaybackSettings(prefs: PhoneSettings, destination: DestinationModel
                     onClick = { destination.save(SettingsChange.SubtitleSize(size)) },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun DetailThemeSettings(prefs: PhoneSettings, destination: DestinationModel) {
+    val enabled = !destination.settingsBusy
+    SettingsGroup("Title details") {
+        SettingsSwitch("Play theme songs", prefs.detailThemeSongs, enabled) {
+            destination.save(SettingsChange.DetailThemeSongs(it))
+        }
+        SettingsSwitch("Show theme backdrops", prefs.detailThemeBackdrops, enabled) {
+            destination.save(SettingsChange.DetailThemeBackdrops(it))
         }
     }
 }

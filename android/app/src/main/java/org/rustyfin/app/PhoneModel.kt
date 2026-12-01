@@ -55,7 +55,9 @@ import org.rustyfin.bridge.Prepared
 import org.rustyfin.bridge.Profile
 import org.rustyfin.bridge.SavedDownload
 import org.rustyfin.bridge.Selection
+import org.rustyfin.bridge.ThemePlayback
 import org.rustyfin.bridge.Title
+import org.rustyfin.bridge.TitleKey
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -92,6 +94,9 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     @Volatile private var player: Player? = null
     private var output: Output? = null
     private var subtitleOutput: Output? = null
+    @Volatile private var detailTheme: ThemePlayback? = null
+    private var detailThemeGeneration = 0
+    private var detailThemeHasSong = false
     private var active = false
     private var hasAudioFocus = false
     private val audio = app.getSystemService(AudioManager::class.java)
@@ -180,6 +185,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     var nativePlayback by mutableStateOf(false)
         private set
     var videoDecodeMode by mutableStateOf(VideoDecodeMode.read(playbackPreferences))
+        private set
+    var detailBackdropGeneration by mutableStateOf<Int?>(null)
         private set
     var playbackTracks by mutableStateOf(PlaybackTracks(emptyList(), emptyList()))
         private set
@@ -447,6 +454,79 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         if (previous == null) details = null else showDetails(previous)
     }
 
+    suspend fun showDetailTheme(key: TitleKey) {
+        val generation = ++detailThemeGeneration
+        val theme = try {
+            withContext(io) { client.prepareDetailTheme(key) } ?: return
+        } catch (_: BridgeException) {
+            return
+        }
+        try {
+            if (generation != detailThemeGeneration || details?.title?.key != key) return
+            detailTheme = theme
+            detailThemeHasSong = theme.hasSong()
+            if (detailThemeHasSong) requestPlaybackFocus()
+            if (theme.hasBackdrop()) detailBackdropGeneration = generation
+            while (detailTheme === theme) {
+                val videoActive = active && player == null
+                val songActive = videoActive && hasAudioFocus
+                val backdropAvailable = withContext(playerIo) {
+                    if (detailTheme !== theme || !NativeSurface.configure(app)) false
+                    else {
+                        theme.poll(videoActive, songActive)
+                        theme.hasBackdrop()
+                    }
+                }
+                if (!backdropAvailable && detailBackdropGeneration == generation) detailBackdropGeneration = null
+                delay(250)
+            }
+        } finally {
+            if (detailTheme === theme) clearDetailTheme()
+            withContext(NonCancellable + playerIo) { theme.close() }
+        }
+    }
+
+    fun attachDetailBackdrop(generation: Int, value: Output) {
+        val theme = detailTheme ?: return
+        if (detailBackdropGeneration != generation) return
+        val hardware = videoDecodeMode == VideoDecodeMode.HARDWARE
+        viewModelScope.launch {
+            try {
+                withContext(playerIo) {
+                    if (detailTheme === theme && NativeSurface.configure(app)) {
+                        theme.attachBackdrop(value.token.toULong(), value.width.toUInt(), value.height.toUInt(), hardware)
+                    }
+                }
+            } catch (_: BridgeException) {
+                if (detailBackdropGeneration == generation) detailBackdropGeneration = null
+            }
+        }
+    }
+
+    fun detachDetailBackdrop(generation: Int, token: Long) {
+        val theme = detailTheme ?: return
+        if (detailBackdropGeneration != generation) return
+        viewModelScope.launch {
+            withContext(playerIo) {
+                if (detailTheme === theme) theme.detachBackdrop(token.toULong())
+            }
+        }
+    }
+
+    private fun clearDetailTheme() {
+        detailTheme = null
+        detailBackdropGeneration = null
+        if (detailThemeHasSong && player == null) abandonPlaybackFocus()
+        detailThemeHasSong = false
+    }
+
+    private suspend fun stopDetailTheme() {
+        ++detailThemeGeneration
+        val theme = detailTheme ?: return
+        withContext(playerIo) { theme.stop() }
+        if (detailTheme === theme) clearDetailTheme()
+    }
+
     fun choose(value: Selection) {
         selection = value
     }
@@ -504,6 +584,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         prepared: Prepared, title: Title, native: Boolean, offline: Boolean,
         transition: PlayerStatus? = null,
     ) {
+        stopDetailTheme()
         val expected = player
         val hardware = videoDecodeMode == VideoDecodeMode.HARDWARE
         val (current, info, tracks) = try {
@@ -629,7 +710,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         active = value
         if (value) {
             if (sleepDeadline > 0L && SystemClock.elapsedRealtime() >= sleepDeadline) stop()
-            if (player != null) requestPlaybackFocus()
+            if (player != null || detailThemeHasSong) requestPlaybackFocus()
             scheduleDownloads()
         } else {
             abandonPlaybackFocus()

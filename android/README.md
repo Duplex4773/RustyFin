@@ -14,6 +14,8 @@ Discover shows featured artwork and shelves from the shared Home feeds, includin
 
 Profile settings include autoplay, subtitle size, poster density, Discover shelves and search scope. **External services** validates Seerr, AniList and MDBList connections and saves their credentials with Android Keystore encryption. **Export settings** and **Import settings** use Android's document picker and the version 1 RustyFin preferences format. Account and service credentials stay in the device's private storage.
 
+**Settings → Video playback → Title details** enables theme songs and theme backdrops separately for the selected profile. Details uses assigned theme media from the title's owning library. The backdrop plays muted, and the song observes Android audio focus. Theme media stops when the Details view closes or playback starts and creates no watch-progress reports.
+
 ## Landscape playback controls
 
 The transport groups play, pause and skips on the left, with audio, captions, chapters, episodes and settings on the right. Each icon has an accessibility label, including the selected audio or subtitle track. Compact windows can move the shortcuts to a second row. **Episodes** also provides previous and next actions.
