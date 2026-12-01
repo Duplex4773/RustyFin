@@ -195,6 +195,15 @@ fn speed_label(speed: f64) -> String {
     }
 }
 
+fn playback_menu_colors(page: PlayerMenu, stable_edge: bool) -> (u32, u32) {
+    if page.episode_drawer() {
+        return video_overlay_colors((SURFACE << 8) | 0xe8, HOVER_EDGE, stable_edge);
+    }
+    // Keep the settings tint translucent even when native HDR needs a fixed stroke.
+    let (_, edge) = video_overlay_colors(PANEL_GLASS, HOVER_EDGE, stable_edge);
+    (PANEL_GLASS, edge)
+}
+
 fn playback_quality(
     local_file: bool,
     transcoding: bool,
@@ -1179,13 +1188,12 @@ impl Library {
                     .opacity(1. - 0.45 * offset);
             }
         }
-        let fill = if page.episode_drawer() {
-            (SURFACE << 8) | 0xe8
-        } else {
-            PANEL_GLASS
-        };
+        let (fill, edge) = playback_menu_colors(page, p.stabilize_video_overlays());
         (
-            super::player_chrome::video_overlay_surface(div(), p, fill, HOVER_EDGE)
+            div()
+                .bg(rgba(fill))
+                .border_1()
+                .border_color(rgba(edge))
                 .track_focus(&self.menu_focus.scope)
                 .tab_stop(false)
                 .size_full()
@@ -1209,7 +1217,21 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{playback_quality, quality_preference};
+    use super::{
+        Episodes, HOVER_EDGE, Info, PANEL_GLASS, Quality, Settings, playback_menu_colors,
+        playback_quality, quality_preference,
+    };
+
+    #[test]
+    fn playback_settings_stay_translucent_in_hdr() {
+        for page in [Settings, Quality, Info] {
+            assert_eq!(playback_menu_colors(page, false), (PANEL_GLASS, HOVER_EDGE));
+            let (fill, edge) = playback_menu_colors(page, true);
+            assert_eq!(fill & 0xff, 0xbf);
+            assert_eq!(edge & 0xff, 0xff);
+        }
+        assert_eq!(playback_menu_colors(Episodes, true).0 & 0xff, 0xff);
+    }
 
     #[test]
     fn quality_readout_distinguishes_the_transcode_from_the_original() {
