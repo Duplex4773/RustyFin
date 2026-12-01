@@ -4,6 +4,7 @@ use rustyfin_mpv::NumericProperty;
 #[path = "../platform/linux/platform.rs"]
 mod linux;
 pub(crate) mod reporting;
+pub(crate) mod software_video;
 
 /// Host integrations available to both the full Settings screen and the player menu.
 pub(crate) struct PlaybackCapabilities {

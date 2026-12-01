@@ -1,6 +1,68 @@
 use super::*;
+use crate::jellyfin::offline::DownloadQuality;
 use std::sync::atomic::Ordering;
 impl Library {
+    pub(super) fn open_download_quality(
+        &mut self,
+        item: Item,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let choice = self.state.choice.clone();
+        if item.kind == "Audio" || !self.owns_download_scope(&item) {
+            self.enqueue_download(item, choice, DownloadQuality::Original, w, cx);
+            return;
+        }
+        let Some(source) = item.detail_source(choice.source.as_deref()) else {
+            self.message = "The selected edition is unavailable.".into();
+            cx.notify();
+            return;
+        };
+        let qualities: Vec<_> = DownloadQuality::ALL
+            .into_iter()
+            .filter(|quality| quality.is_available_for(&item, &choice))
+            .map(|quality| {
+                let size = quality.estimate_bytes(&item, source).map_or_else(
+                    || "Size unavailable".into(),
+                    |bytes| {
+                        let (value, unit) = if bytes >= 1 << 30 {
+                            (bytes as f64 / (1u64 << 30) as f64, "GiB")
+                        } else {
+                            (bytes as f64 / (1u64 << 20) as f64, "MiB")
+                        };
+                        let estimated =
+                            quality != DownloadQuality::Original || source.size.is_none();
+                        format!("{}{value:.1} {unit}", if estimated { "~ " } else { "" })
+                    },
+                );
+                (quality, size)
+            })
+            .collect();
+        let owner = cx.weak_entity();
+        w.defer(cx, move |w, cx| {
+            if w.has_active_dialog(cx) {
+                return;
+            }
+            w.open_dialog(cx, move |dialog, _, _| {
+                let mut choices = div().flex().flex_col().gap_2();
+                for (index, (quality, size)) in qualities.iter().enumerate() {
+                    let (quality, target, choice, owner) = (*quality, item.clone(), choice.clone(), owner.clone());
+                    choices = choices.child(
+                        pill(("download-quality", index), format!("{} · {size}", quality.label()), None, false)
+                            .on_click(move |_, w, cx| {
+                                w.close_dialog(cx);
+                                let _ = owner.update(cx, |s, cx| s.enqueue_download(target.clone(), choice.clone(), quality, w, cx));
+                            })
+                    );
+                }
+                dialog.centered().bg(rgb(SURFACE)).title("Download quality")
+                    .child(label(item.name.clone(), 15., TEXT))
+                    .child(choices)
+                    .child(label("1080p and 720p use a Jellyfin conversion. Paused conversions restart when resumed.", 13., MUTED))
+            });
+        });
+    }
+
     pub(super) fn download_view(&self, cx: &mut Context<Self>) -> Div {
         let mut body = div()
             .id("download-list")
@@ -41,7 +103,7 @@ impl Library {
                     .downloads
                     .active
                     .as_ref()
-                    .filter(|(id, _)| *id == d.source.id);
+                    .filter(|(id, _)| *id == d.storage_key());
                 let ready = d.ready(profile);
                 let paused = d.paused(profile);
                 let status = if ready {
@@ -93,13 +155,21 @@ impl Library {
                                     .items_center()
                                     .gap_2()
                                     .child(title(d.item.name.clone(), 16.).truncate())
-                                    .children(super::format_strip::strip(
-                                        &crate::jellyfin::formats::Formats::from_streams(
-                                            d.source.media_streams.as_deref().unwrap_or_default(),
-                                            d.item.kind == "Audio",
-                                        ),
-                                        true,
-                                    )),
+                                    .when(d.quality != DownloadQuality::Original, |row| {
+                                        row.child(label(d.quality.label(), 13., MUTED))
+                                    })
+                                    .when(d.quality == DownloadQuality::Original, |row| {
+                                        row.children(super::format_strip::strip(
+                                            &crate::jellyfin::formats::Formats::from_streams(
+                                                d.source
+                                                    .media_streams
+                                                    .as_deref()
+                                                    .unwrap_or_default(),
+                                                d.item.kind == "Audio",
+                                            ),
+                                            true,
+                                        ))
+                                    }),
                             )
                             .child(label(status, 13., MUTED)),
                     );
@@ -175,8 +245,7 @@ impl Library {
                 body = body.child(row);
             }
             if !any {
-                body = body
-                    .child(self.empty("Choose Download original on a title to watch it offline."));
+                body = body.child(self.empty("Choose Download on a title to watch it offline."));
             }
         }
         div().flex_1().min_w_0().min_h_0().child(body)

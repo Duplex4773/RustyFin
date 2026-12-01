@@ -1,14 +1,14 @@
-use super::Pointer;
 use anyhow::Result;
 use libloading::Library;
 use rustyfin_mpv::render::RenderContext;
+use std::ffi::c_void;
 
 // Align both the buffer and the start of each row for libmpv's software scaler.
 #[repr(C, align(64))]
 #[derive(Clone, Copy)]
 struct PixelBlock([u8; 64]);
 
-pub(super) struct SoftwareVideo {
+pub(crate) struct SoftwareVideo {
     size: (u32, u32),
     pixels: Vec<PixelBlock>,
     mpv: RenderContext,
@@ -16,8 +16,8 @@ pub(super) struct SoftwareVideo {
 }
 
 impl SoftwareVideo {
-    pub(super) fn new(
-        handle: Pointer,
+    pub(crate) fn new(
+        handle: *mut c_void,
         library: &Library,
         wake: async_channel::Sender<()>,
     ) -> Result<Self> {
@@ -33,7 +33,7 @@ impl SoftwareVideo {
         })
     }
 
-    pub(super) fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
+    pub(crate) fn frame(&mut self, width: u32, height: u32) -> Result<Option<image::RgbaImage>> {
         let changed = std::mem::take(&mut self.frame_pending);
         if self.size == (width, height) && !changed {
             return Ok(None);
@@ -64,7 +64,7 @@ impl SoftwareVideo {
         Ok(image::RgbaImage::from_raw(width, height, frame))
     }
 
-    pub(super) fn render_update(&mut self) -> bool {
+    pub(crate) fn render_update(&mut self) -> bool {
         self.frame_pending |= self.mpv.frame_changed();
         self.frame_pending
     }

@@ -359,6 +359,32 @@ impl Library {
                     s.save_preferences(cx);
                 })),
             );
+        let theme_media = rows([
+            self.settings_row(
+                cx,
+                "detail-theme-songs",
+                "\u{e8d6}",
+                "Theme songs",
+                "Play theme music supplied by Jellyfin on movie and series details",
+                toggle(self.prefs.detail_theme_songs),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.prefs.detail_theme_songs = !s.prefs.detail_theme_songs;
+                s.save_preferences(cx);
+            })),
+            self.settings_row(
+                cx,
+                "detail-theme-backdrops",
+                "\u{e714}",
+                "Video backdrops",
+                "Play silent theme videos supplied by Jellyfin on movie and series details",
+                toggle(self.prefs.detail_theme_backdrops),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.prefs.detail_theme_backdrops = !s.prefs.detail_theme_backdrops;
+                s.save_preferences(cx);
+            })),
+        ]);
         let connections = rows([
             self.category(Services, REFRESH, "Seerr, AniList, MDBList and Discord", cx),
             self.settings_row(
@@ -421,6 +447,7 @@ impl Library {
             wide,
             section_stack()
                 .child(self.settings_section("Playback and appearance", experience, cx))
+                .child(self.settings_section("Details theme media", theme_media, cx))
                 .child(self.settings_section("Controls", controls, cx))
                 .child(self.settings_section("Downloads", downloads, cx)),
             section_stack()

@@ -22,6 +22,7 @@ mod home;
 mod scrolling;
 mod services;
 pub(crate) mod theme;
+mod theme_media;
 pub(crate) mod titlebar;
 mod trickplay;
 use downloads::Downloads;
@@ -264,6 +265,7 @@ pub struct Library {
     libraries: Vec<Item>,
     library_list_job: Option<Task<()>>,
     similar_job: Option<Task<()>>,
+    theme_media: theme_media::ThemeMedia,
     extras_jobs: [Option<Task<()>>; 2],
     featured: Vec<Item>,
     hero: usize,
@@ -336,6 +338,7 @@ impl Library {
         self.closing = true;
         self.job = None;
         crate::window_placement::linux::forget(window);
+        self.stop_theme_media(window, cx);
         self.stop();
         window
             .spawn(cx, async move |cx| {
@@ -468,6 +471,7 @@ impl Library {
             libraries: vec![],
             library_list_job: None,
             similar_job: None,
+            theme_media: Default::default(),
             extras_jobs: Default::default(),
             featured: vec![],
             hero: 0,
@@ -949,6 +953,7 @@ impl Library {
     }
 
     fn clear_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_theme_media(window, cx);
         self.series_target_job = None;
         self.similar_job = None;
         self.extras_jobs = Default::default();
@@ -1006,7 +1011,8 @@ impl Library {
         );
     }
 
-    fn leave_view(&mut self, window: &Window, cx: &App) {
+    fn leave_view(&mut self, window: &mut Window, cx: &mut App) {
+        self.stop_theme_media(window, cx);
         if self.series_target_job.take().is_some() {
             self.state.reload_series_target = true;
         }
@@ -1659,6 +1665,7 @@ impl Library {
         {
             self.controls.profile_notice = None;
         }
+        self.stop_theme_media(window, cx);
         self.artwork.trickplay.clear(window, cx);
         self.message.clear();
         self.failed_action = None;

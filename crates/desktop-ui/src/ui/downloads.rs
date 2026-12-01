@@ -1,5 +1,5 @@
 use super::*;
-use crate::jellyfin::offline::{Download, Transfer};
+use crate::jellyfin::offline::{Download, DownloadQuality, Transfer};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
@@ -48,7 +48,14 @@ impl Library {
             self.downloads.profile = Some(path);
         }
     }
-    pub(super) fn enqueue_download(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn enqueue_download(
+        &mut self,
+        item: Item,
+        choice: MediaChoice,
+        quality: DownloadQuality,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.owns_download_scope(&item) {
             self.message = "Switch to this title’s Jellyfin profile to download it.".into();
             cx.notify();
@@ -57,17 +64,16 @@ impl Library {
         let Some(server) = self.server.clone() else {
             return;
         };
-        let choice = self.state.choice.clone();
-        self.work(
+        self.retryable_work(
             w,
             cx,
-            move || server.add_download(&item, &choice),
+            move || server.add_download_with_quality(&item, &choice, quality),
             |s, record, w, cx| {
                 if !s
                     .downloads
                     .records
                     .iter()
-                    .any(|r| r.source.id == record.source.id)
+                    .any(|r| r.storage_key() == record.storage_key())
                 {
                     s.downloads.records.push(record);
                 }
@@ -121,7 +127,7 @@ impl Library {
         }
         if paused
             && let Some((id, transfer)) = &self.downloads.active
-            && id == &d.source.id
+            && id == &d.storage_key()
         {
             transfer.pause.store(true, Ordering::Release);
         }
@@ -239,7 +245,7 @@ impl Library {
             return;
         };
         let state = Arc::new(Transfer::default());
-        self.downloads.active = Some((d.source.id.clone(), state.clone()));
+        self.downloads.active = Some((d.storage_key(), state.clone()));
         let target = d.clone();
         let work = cx
             .background_executor()

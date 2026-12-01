@@ -51,6 +51,11 @@ Pass `sdr.into_renderer_input()` to `rustyfin_mpv::Mpv::initialize` when using t
 
 If the host identifies an unrecoverable codec or display incompatibility after preparing an original, check `OriginalPlayback::can_request_server_sdr()` and call `request_server_sdr()`. It uses the request's owner and edition. Set `resume` to the current position first if playback progressed. An unavailable video decoder reported by shared libmpv is a compatibility failure. HTTP and general playback errors retain their original recovery path. Create `SessionReports` for the stream that opens and observe it only once it is ready. If the original already started, finish its reporting session before starting reports for the transcode. The [two-account fixture](tests/client_handoff.rs) exercises both preparation paths.
 
+## Download renditions and theme media
+
+- Keep using `Server::add_download` for original-file downloads. For an individual video, use `DownloadQuality::ALL`, `is_available_for`, and `estimate_bytes` with the selected media source. Queue the selection with `Server::add_download_with_quality`. The existing `transfer` and `Download::local` methods handle both kinds. Use `Download::storage_key` to distinguish copies in the transfer list. Renditions of the same edition share the offline progress journal. A paused Original can resume by byte range when Jellyfin supplies a validator. A paused conversion restarts.
+- Call `Server::detail_theme_media` with the item and separate song and backdrop preferences. Open the returned media in an ambient player that is scoped to the Details view. The requests carry no reporter. Stop the ambient player on navigation or before starting regular playback, and keep authenticated renderer URLs out of UI, logs, and persisted settings.
+
 ## Shared policies
 
 | Area | API |

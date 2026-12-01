@@ -101,7 +101,7 @@ impl Item {
 pub fn pending(records: &[Download], profile: &Path) -> Vec<Download> {
     records
         .iter()
-        .filter(|d| d.dir(profile).join("pending.json").exists())
+        .filter(|d| d.has_pending_progress(profile))
         .cloned()
         .collect()
 }

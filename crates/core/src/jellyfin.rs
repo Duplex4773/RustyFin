@@ -30,6 +30,8 @@ pub mod lineup;
 pub mod live;
 mod media;
 pub mod offline;
+mod theme_media;
+pub use theme_media::DetailThemeMedia;
 pub mod playlists;
 mod preparation;
 pub use preparation::{

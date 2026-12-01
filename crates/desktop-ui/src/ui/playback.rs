@@ -503,6 +503,7 @@ impl Library {
             cx.notify();
             return;
         };
+        self.stop_theme_media(w, cx);
         self.downloads.playing = None;
         self.reset_episode_transition();
         let prefs = self.prefs.clone();

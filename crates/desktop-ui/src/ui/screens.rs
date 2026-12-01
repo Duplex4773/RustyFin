@@ -1100,8 +1100,8 @@ impl Library {
         }
         if item.playable() && item.can_download != Some(false) {
             let target = item.clone();
-            actions = actions.child(detail_tool(item, "Download original", "\u{e896}").on_click(
-                cx.listener(move |s, _, w, cx| s.enqueue_download(target.clone(), w, cx)),
+            actions = actions.child(detail_tool(item, "Download", "\u{e896}").on_click(
+                cx.listener(move |s, _, w, cx| s.open_download_quality(target.clone(), w, cx)),
             ));
         }
         if self.player.as_ref().is_some_and(|p| p.audio_only) && item.playable() {
@@ -1593,6 +1593,7 @@ impl Library {
 
 impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_theme_media(w, cx);
         if matches!(self.state.screen, Screen::Settings(SettingsPage::Playback))
             && self.custom_mpv.enabled
             && self.custom_mpv_editor.is_none()

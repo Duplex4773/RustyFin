@@ -8,6 +8,74 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+/// The saved rendition of a particular Jellyfin media source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DownloadQuality {
+    #[default]
+    Original,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+}
+
+impl DownloadQuality {
+    pub const ALL: [Self; 3] = [Self::Original, Self::P1080, Self::P720];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+        }
+    }
+
+    fn video_limits(self) -> Option<(u32, u32, u32)> {
+        match self {
+            Self::Original => None,
+            Self::P1080 => Some((1920, 1080, 8_000_000)),
+            Self::P720 => Some((1280, 720, 3_000_000)),
+        }
+    }
+
+    pub fn estimate_bytes(self, item: &Item, source: &Source) -> Option<u64> {
+        let rate = match self.video_limits() {
+            Some((_, _, video)) => {
+                u64::from(video)
+                    + u64::from(AUDIO_BITRATE)
+                        * u64::from(source.selected_audio(None).ok().flatten().is_some())
+            }
+            None => {
+                if let Some(size) = source.size.filter(|size| *size != 0) {
+                    return Some(size);
+                }
+                source.bitrate.filter(|rate| *rate != 0)?
+            }
+        };
+        let ticks = source
+            .run_time_ticks
+            .or(item.run_time_ticks)
+            .filter(|ticks| *ticks > 0)?;
+        u64::try_from(u128::from(rate) * u128::from(ticks) / 80_000_000).ok()
+    }
+
+    pub fn is_available_for(self, item: &Item, choice: &MediaChoice) -> bool {
+        downloadable_source(item, choice).is_ok()
+            && (self == Self::Original
+                || matches!(item.kind.as_str(), "Movie" | "Episode" | "Video"))
+    }
+
+    fn storage_key(self, source_id: &str) -> String {
+        let key = preferences::item_key(source_id);
+        match self {
+            Self::Original => key,
+            _ => format!("{key}-{}", self.label()),
+        }
+    }
+}
+
+const AUDIO_BITRATE: u32 = 160_000;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Download {
     pub item: Item,
@@ -16,6 +84,8 @@ pub struct Download {
     pub audio: Option<i32>,
     pub format: String,
     pub queued: u64,
+    #[serde(default)]
+    pub quality: DownloadQuality,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct PartialFile {
@@ -48,11 +118,23 @@ fn expected_bytes(received: u64, response_total: Option<u64>, source_size: Optio
 }
 
 impl Download {
+    pub fn storage_key(&self) -> String {
+        self.quality.storage_key(&self.source.id)
+    }
     pub fn dir(&self, profile: &Path) -> PathBuf {
+        profile.join("downloads").join(self.storage_key())
+    }
+    // All renditions of an edition share the original progress journal.
+    fn progress_dir(&self, profile: &Path) -> PathBuf {
         profile
             .join("downloads")
-            .join(preferences::item_key(&self.source.id))
+            .join(DownloadQuality::Original.storage_key(&self.source.id))
     }
+
+    pub fn has_pending_progress(&self, profile: &Path) -> bool {
+        self.progress_dir(profile).join("pending.json").is_file()
+    }
+
     pub fn ready(&self, profile: &Path) -> bool {
         self.dir(profile).join("original").is_file()
     }
@@ -66,7 +148,7 @@ impl Download {
             Err(err) => return Err(err.into()),
         };
         let bytes = meta.len();
-        Ok(if expected_bytes(bytes, None, self.source.size) {
+        Ok(if expected_bytes(bytes, None, self.expected_size()) {
             LocalIntegrity::Ready { bytes }
         } else {
             LocalIntegrity::SizeMismatch {
@@ -74,6 +156,73 @@ impl Download {
                 expected: self.source.size,
             }
         })
+    }
+
+    fn expected_size(&self) -> Option<u64> {
+        (self.quality == DownloadQuality::Original)
+            .then_some(self.source.size)
+            .flatten()
+    }
+
+    fn subtitle_track(&self) -> Option<&Stream> {
+        self.source
+            .media_streams
+            .iter()
+            .flatten()
+            .find(|s| s.kind == "Subtitle" && s.index == self.subtitle && s.index.is_some())
+    }
+
+    fn uses_sidecar(&self) -> bool {
+        self.subtitle_track().is_some_and(|track| {
+            if self.quality == DownloadQuality::Original {
+                track.is_external
+            } else {
+                !track.bitmap_subtitle()
+            }
+        })
+    }
+
+    fn local_source(&self) -> Source {
+        let Some((_, _, bitrate)) = self.quality.video_limits() else {
+            return self.source.clone();
+        };
+        let mut streams = vec![Stream {
+            kind: "Video".into(),
+            codec: Some("h264".into()),
+            average_frame_rate: self.source.frame_rate(),
+            bit_depth: Some(8),
+            ..Default::default()
+        }];
+        if let Some(audio) = self
+            .source
+            .media_streams
+            .iter()
+            .flatten()
+            .find(|s| s.kind == "Audio" && s.index == self.audio)
+        {
+            streams.push(Stream {
+                kind: "Audio".into(),
+                codec: Some("aac".into()),
+                language: audio.language.clone(),
+                ..Default::default()
+            });
+        }
+        if self.uses_sidecar()
+            && let Some(track) = self.subtitle_track()
+        {
+            streams.push(Stream {
+                is_external: true,
+                ..track.clone()
+            });
+        }
+        Source {
+            id: self.source.id.clone(),
+            container: Some("mp4".into()),
+            media_streams: Some(streams),
+            run_time_ticks: self.source.run_time_ticks,
+            bitrate: Some(u64::from(bitrate)),
+            ..Default::default()
+        }
     }
 
     /// Legacy metadata omitted the account. Resolve it from the load directory.
@@ -149,7 +298,8 @@ impl Download {
         Ok(all)
     }
     pub fn item_with_progress(&self, profile: &Path) -> Result<Item> {
-        let dir = self.dir(profile);
+        let dir = self.progress_dir(profile);
+        fs::create_dir_all(&dir)?;
         let mut item = self.item.clone();
         let _lock = progress_lock(&dir)?;
         let pending = dir.join("pending.json");
@@ -178,37 +328,37 @@ impl Download {
         } else {
             String::new()
         };
-        let external = self
-            .source
-            .media_streams
-            .iter()
-            .flatten()
-            .any(|s| s.index == self.subtitle && s.is_external && s.kind == "Subtitle");
+        let external = self.uses_sidecar();
         let local_url = |path: &Path| {
             Url::from_file_path(path).map_err(|_| anyhow::anyhow!("Invalid download path."))
         };
-        let mut source = self.source.clone();
+        let mut source = self.local_source();
         source.path = Some(file.to_string_lossy().into_owned());
         let req = OriginalPlayback {
             remote_bitrate_limit: None,
             seekable: true,
             frame_rate: self.source.frame_rate(),
             url: local_url(&file)?,
-            source,
-            session: uuid::Uuid::new_v4().to_string(),
-            item: item.id.clone(),
-            audio_index: self.audio,
-            subtitle_track: self
-                .source
+            subtitle_track: source
                 .media_streams
                 .iter()
                 .flatten()
                 .find(|s| s.kind == "Subtitle" && s.index == self.subtitle)
                 .cloned(),
-            subtitle_index: if external && vtt.is_empty() {
-                None
+            source,
+            session: uuid::Uuid::new_v4().to_string(),
+            item: item.id.clone(),
+            audio_index: if self.quality == DownloadQuality::Original {
+                self.audio
             } else {
+                None
+            },
+            subtitle_index: if external {
+                (!vtt.is_empty()).then_some(self.subtitle).flatten()
+            } else if self.quality == DownloadQuality::Original {
                 self.subtitle
+            } else {
+                None
             },
             external_subtitle: if external && !vtt.is_empty() {
                 Some(local_url(&sub)?)
@@ -224,7 +374,8 @@ impl Download {
         Ok((item, req, vtt))
     }
     pub fn progress(&self, profile: &Path, ticks: u64, played: bool) -> Result<()> {
-        let dir = self.dir(profile);
+        let dir = self.progress_dir(profile);
+        fs::create_dir_all(&dir)?;
         let _lock = progress_lock(&dir)?;
         let saved: Progress = preferences::load(&dir.join("progress.json"))?;
         let pending: Progress = preferences::load(&dir.join("pending.json"))?;
@@ -236,6 +387,46 @@ impl Download {
         preferences::save(&dir.join("pending.json"), &data)?;
         preferences::save(&dir.join("progress.json"), &data)
     }
+}
+
+// A progressive transcode can lack Content-Length. Reject partial MP4 boxes and
+// responses that contain no initialized video file or media payload.
+fn validate_mp4(path: &Path, length: u64) -> Result<()> {
+    use std::io::{Seek, SeekFrom};
+
+    let mut file = File::open(path)?;
+    let mut movie = false;
+    let mut media = false;
+    let mut offset = 0;
+    while offset < length {
+        let mut header = [0; 8];
+        file.read_exact(&mut header)
+            .context("Incomplete MP4 download")?;
+        let mut size = u64::from(u32::from_be_bytes(header[..4].try_into()?));
+        let mut header_size = 8;
+        if size == 1 {
+            let mut large_size = [0; 8];
+            file.read_exact(&mut large_size)
+                .context("Incomplete MP4 download")?;
+            size = u64::from_be_bytes(large_size);
+            header_size = 16;
+        } else if size == 0 {
+            size = length - offset;
+        }
+        ensure!(
+            size >= header_size && size <= length - offset,
+            "Incomplete MP4 download."
+        );
+        movie |= &header[4..] == b"moov" && size > header_size;
+        media |= &header[4..] == b"mdat" && size > header_size;
+        offset += size;
+        file.seek(SeekFrom::Start(offset))?;
+    }
+    ensure!(
+        movie && media,
+        "Jellyfin did not return a playable MP4 download."
+    );
+    Ok(())
 }
 
 fn progress_lock(dir: &Path) -> Result<File> {
@@ -275,13 +466,27 @@ fn downloadable_source<'a>(item: &'a Item, choice: &MediaChoice) -> Result<&'a S
 
 impl Server {
     pub fn add_download(&self, item: &Item, choice: &MediaChoice) -> Result<Download> {
+        self.add_download_with_quality(item, choice, DownloadQuality::Original)
+    }
+
+    pub fn add_download_with_quality(
+        &self,
+        item: &Item,
+        choice: &MediaChoice,
+        quality: DownloadQuality,
+    ) -> Result<Download> {
         let profile = self.profile_path()?;
         self.ensure_origin(item)?;
         let mut item = self.item(&item.id)?;
         let mut source = downloadable_source(&item, choice)?.clone();
+        ensure!(
+            quality.is_available_for(&item, choice),
+            "This title has no optimized download."
+        );
+
         let folder = profile
             .join("downloads")
-            .join(preferences::item_key(&source.id));
+            .join(quality.storage_key(&source.id));
         let path = folder.join("metadata.json");
         if path.is_file() {
             let mut record: Download = serde_json::from_reader(File::open(path)?)?;
@@ -314,7 +519,13 @@ impl Server {
             .and_then(|index| source.subtitle_track(index))
             .and_then(|track| track.index);
         item.media_sources = Some(vec![source.clone()]);
+        let format = match quality {
+            DownloadQuality::Original => format,
+            _ if audio.is_some() => "MP4 · H.264 · AAC".into(),
+            _ => "MP4 · H.264".into(),
+        };
         let download = Download {
+            quality,
             item,
             source,
             subtitle,
@@ -326,6 +537,49 @@ impl Server {
         };
         preferences::save(&path, &download)?;
         Ok(download)
+    }
+
+    fn download_request(&self, download: &Download) -> RequestBuilder {
+        let Some((width, height, bitrate)) = download.quality.video_limits() else {
+            return self.get(&["Items", &download.source.id, "Download"]);
+        };
+        // Jellyfin keys the progressive output file by device and play session.
+        // Give every conversion its own session so a prior rendition cannot be reused.
+        let session = uuid::Uuid::new_v4().to_string();
+        let mut request = self
+            .get(&["Videos", &download.item.id, "stream.mp4"])
+            .query(&[
+                ("mediaSourceId", download.source.id.as_str()),
+                ("deviceId", self.config.installation_id.as_str()),
+                ("playSessionId", session.as_str()),
+                ("static", "false"),
+                ("videoCodec", "h264"),
+                ("audioCodec", "aac"),
+                ("enableAutoStreamCopy", "false"),
+                ("allowVideoStreamCopy", "false"),
+                ("allowAudioStreamCopy", "false"),
+            ])
+            .query(&[
+                ("maxWidth", width),
+                ("maxHeight", height),
+                ("videoBitRate", bitrate),
+                ("audioBitRate", AUDIO_BITRATE),
+                ("maxAudioChannels", 2),
+                ("maxVideoBitDepth", 8),
+            ]);
+        if let Some(index) = download.audio {
+            request = request.query(&[("audioStreamIndex", index)]);
+        }
+        if let Some(index) = download
+            .subtitle_track()
+            .filter(|track| track.bitmap_subtitle())
+            .and_then(|track| track.index)
+        {
+            request = request
+                .query(&[("subtitleStreamIndex", index)])
+                .query(&[("subtitleMethod", "Encode")]);
+        }
+        request
     }
 
     pub fn transfer(&self, d: &Download, state: &Transfer) -> Result<()> {
@@ -348,12 +602,13 @@ impl Server {
         let prior: PartialFile = preferences::load(&meta)?;
         let existing = fs::metadata(&part).map_or(0, |m| m.len());
         let get = || {
-            self.get(&["Items", &d.source.id, "Download"])
+            self.download_request(d)
                 .timeout(Duration::from_secs(24 * 3600))
                 .header(ACCEPT_ENCODING, "identity")
         };
         let mut req = get();
-        let resume = existing > 0 && prior.validator.is_some();
+        let resume =
+            d.quality == DownloadQuality::Original && existing > 0 && prior.validator.is_some();
         if let Some(tag) = prior.validator.as_ref().filter(|_| resume) {
             req = req
                 .header(RANGE, format!("bytes={existing}-"))
@@ -403,12 +658,20 @@ impl Server {
                 "The server returned a partial file to a full download request."
             );
         }
-        let mut response = response.error_for_status().map_err(|e| e.without_url())?;
+        let mut response = response
+            .error_for_status()
+            .map_err(|e| e.without_url())
+            .with_context(|| {
+                format!(
+                    "Jellyfin could not deliver the {} download.",
+                    d.quality.label()
+                )
+            })?;
         let partial = ranged_total.is_some();
         let offset = if partial { existing } else { 0 };
         let total = ranged_total
             .or_else(|| response.content_length())
-            .or(d.source.size);
+            .or(d.expected_size());
         let validator = validator(&response);
         state.total.store(total.unwrap_or(0), Ordering::Relaxed);
         let mut file = OpenOptions::new()
@@ -436,23 +699,22 @@ impl Server {
             return Ok(());
         }
         ensure!(
-            expected_bytes(received, total, d.source.size),
+            expected_bytes(received, total, d.expected_size()),
             "Download is incomplete or its size differs from the selected file."
         );
+        if d.quality != DownloadQuality::Original {
+            validate_mp4(&part, received)?;
+        }
         if let Some(index) = d.subtitle
-            && let Some(track) = d
-                .source
-                .media_streams
-                .iter()
-                .flatten()
-                .find(|s| s.index == Some(index) && s.kind == "Subtitle")
-            && track.is_text_subtitle_stream != Some(false)
-            && (track.is_external
-                || d.source
-                    .media_streams
-                    .iter()
-                    .flatten()
-                    .any(|s| s.kind == "Video" && s.is_dolby_vision()))
+            && d.subtitle_track().is_some_and(|track| {
+                !track.bitmap_subtitle()
+                    && (d.uses_sidecar()
+                        || d.source
+                            .media_streams
+                            .iter()
+                            .flatten()
+                            .any(|s| s.kind == "Video" && s.is_dolby_vision()))
+            })
         {
             let captions = self.captions(&d.item.id, &d.source.id, index)?;
             fs::write(dir.join("subtitles.vtt"), captions)?;
@@ -476,7 +738,7 @@ impl Server {
         let profile = self.profile_path()?;
         for d in downloads {
             self.ensure_origin(&d.item)?;
-            let dir = d.dir(&profile);
+            let dir = d.progress_dir(&profile);
             let path = dir.join("pending.json");
             if !path.is_file() {
                 continue;
@@ -510,6 +772,58 @@ impl Server {
 #[cfg(test)]
 mod download_tests {
     use super::*;
+
+    #[test]
+    fn download_renditions_reuse_offline_progress_without_reusing_transcode_sessions() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let storage = preferences::StorageRoots {
+            data: temp.path().join("profile"),
+            cache: temp.path().join("cache"),
+        };
+        let server = Server::new(
+            "http://127.0.0.1:1/jellyfin",
+            ClientConfig {
+                device_name: "Test".into(),
+                installation_id: "test".into(),
+                app_version: "0.1.0".into(),
+                storage,
+            },
+        )?;
+        let mut download: Download = serde_json::from_value(json!({
+            "item": {"Id":"film","Name":"Film","Type":"Movie","RunTimeTicks":10_000_000},
+            "source": {"Id":"selected-cut","Size":123_456},
+            "audio":3, "format":"MKV", "queued":0
+        }))?;
+        assert_eq!(download.quality, DownloadQuality::Original);
+        let original = download.clone();
+        download.quality = DownloadQuality::P1080;
+        let high = server.download_request(&download).build()?;
+        download.quality = DownloadQuality::P720;
+        let medium = server.download_request(&download).build()?;
+        let query = |r: &reqwest::blocking::Request| {
+            r.url()
+                .query_pairs()
+                .into_owned()
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(high.url().path(), "/jellyfin/Videos/film/stream.mp4");
+        let (high, medium) = (query(&high), query(&medium));
+        assert_eq!(high["mediaSourceId"], "selected-cut");
+        assert_eq!(high["audioStreamIndex"], "3");
+        assert_eq!(high["maxHeight"], "1080");
+        assert_eq!(medium["maxHeight"], "720");
+        assert_ne!(high["playSessionId"], medium["playSessionId"]);
+        assert_eq!(original.expected_size(), Some(123_456));
+        assert_eq!(download.expected_size(), None);
+        assert_ne!(original.dir(temp.path()), download.dir(temp.path()));
+        download.progress(temp.path(), 5_000_000, false)?;
+        assert_eq!(
+            original.item_with_progress(temp.path())?.position(),
+            5_000_000
+        );
+        Ok(())
+    }
 
     #[test]
     fn original_download_obeys_permission_and_selected_edition_independently_of_direct_play() {

@@ -136,7 +136,8 @@ impl Library {
         }
         let width = f32::from(w.viewport_size().width);
         let height = (f32::from(w.viewport_size().height) * 0.54).clamp(280., 760.);
-        let has_backdrop = self.artwork.detail_has_backdrop(item, w);
+        let has_backdrop =
+            self.theme_backdrop().is_some() || self.artwork.detail_has_backdrop(item, w);
         let compact = !has_backdrop || height < 340.;
         let poster_width = if has_backdrop {
             (height * 0.32).clamp(78., 174.)
@@ -204,7 +205,8 @@ impl Library {
     pub(super) fn cinematic_header(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
         let width = f32::from(w.viewport_size().width);
         let height = (f32::from(w.viewport_size().height) * 0.54).clamp(280., 760.);
-        let has_backdrop = self.artwork.detail_has_backdrop(item, w);
+        let has_backdrop =
+            self.theme_backdrop().is_some() || self.artwork.detail_has_backdrop(item, w);
         let inset = CONTENT_GUTTER;
         let compact = !has_backdrop || height < 340.;
         let is_series = item.kind == "Series";
@@ -389,6 +391,13 @@ impl Library {
                 .overflow_hidden()
                 .bg(rgb(BG))
                 .child(self.marquee_backdrop(item, w, size(px(width), px(height + NAV_HEIGHT))))
+                .children(self.theme_backdrop().map(|image| {
+                    img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                }))
                 .child(hero_scrim())
                 .child(
                     div()

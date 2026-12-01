@@ -1,10 +1,9 @@
 use anyhow::{Result, ensure};
 
+use crate::player::software_video::SoftwareVideo;
 #[path = "video/software.rs"]
-mod software;
 use libloading::Library;
 use rustyfin_mpv::render::{Framebuffer, GlInit, OpenGlRenderer, RenderContext};
-use software::SoftwareVideo;
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     ptr,

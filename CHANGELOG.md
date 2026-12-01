@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.49 - 2026-12-01
+
+- Choose Original, 1080p, or 720p for individual movie and episode downloads and see the estimated file size. Optimized copies use Jellyfin H.264/AAC conversion and share offline progress with the original edition.
+- Add independent theme song and silent video backdrop settings for movie and series Details. Theme media plays only while browsing Details and does not change Jellyfin watch progress.
+
 ## 0.1.48 - 2026-12-01
 
 - Apply the Clear Smoke tint to the player dock, menus, previews, and messages in HDR and SDR. Keep a deeper translucent tint behind the Episodes drawer, Up next, and performance metrics.
