@@ -93,6 +93,24 @@ impl SavedAccounts {
 }
 
 pub struct DesktopCredentials;
+impl DesktopCredentials {
+    pub(crate) fn save_profile(&self, account: &Account) -> Result<()> {
+        self.store(account, false)
+    }
+
+    fn store(&self, account: &Account, activate: bool) -> Result<()> {
+        let _lock = SavedAccounts::lock()?;
+        let mut saved = SavedAccounts::read()?;
+        let key = account.key();
+        saved
+            .records
+            .insert(key.clone(), account.encode_for_vault()?);
+        if activate {
+            saved.active = Some(key);
+        }
+        write_secret(ACCOUNTS, &saved)
+    }
+}
 impl CredentialStore for DesktopCredentials {
     fn load(&self) -> Result<Option<Account>> {
         let saved = SavedAccounts::read()?;
@@ -105,14 +123,7 @@ impl CredentialStore for DesktopCredentials {
     }
 
     fn save(&self, account: &Account) -> Result<()> {
-        let _lock = SavedAccounts::lock()?;
-        let mut saved = SavedAccounts::read()?;
-        let key = account.key();
-        saved
-            .records
-            .insert(key.clone(), account.encode_for_vault()?);
-        saved.active = Some(key);
-        write_secret(ACCOUNTS, &saved)
+        self.store(account, true)
     }
 
     fn clear(&self) -> Result<()> {

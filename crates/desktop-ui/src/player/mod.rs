@@ -438,7 +438,7 @@ impl Player {
             label,
             opening_request: request.clone(),
             #[cfg(windows)]
-            route_notice: request.route.startup_notice(),
+            route_notice: request.startup_notice(),
             #[cfg(target_os = "linux")]
             route_notice,
             #[cfg(target_os = "linux")]

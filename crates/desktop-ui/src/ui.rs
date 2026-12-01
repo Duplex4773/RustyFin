@@ -41,7 +41,11 @@ use crate::{
 use anyhow::{Context as _, Result};
 use artwork::Artwork;
 use gpui::{prelude::*, *};
-use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_component::{
+    WindowExt,
+    input::{Input, InputEvent, InputState, TextareaState},
+    notification::Notification,
+};
 use screens::SettingsPage;
 use std::time::{Duration, Instant};
 
@@ -133,6 +137,7 @@ struct ViewState {
     choice: MediaChoice,
     info_open: bool,
     detail_panel: Option<DetailPanel>,
+    synopsis_expanded: bool,
     series_focus: SeriesFocus,
     season_scroll: ScrollHandle,
     series_rows: ScrollHandle,
@@ -191,6 +196,7 @@ impl ViewState {
             choice: Default::default(),
             info_open: false,
             detail_panel: None,
+            synopsis_expanded: false,
             series_focus: SeriesFocus::Hero,
             season_scroll: ScrollHandle::new(),
             series_rows: ScrollHandle::new(),
@@ -224,9 +230,11 @@ pub struct Library {
     _accessibility: Option<accessibility::Accessibility>,
     address: Entity<InputState>,
     password_sign_in: Option<PasswordSignIn>,
+    adding_connection: Option<AddConnection>,
     search: Entity<InputState>,
     focus: FocusHandle,
     more_focus: FocusHandle,
+    synopsis_focus: FocusHandle,
     feedback_focus: [FocusHandle; 3],
     edition_focus: FocusHandle,
     detail_panel_focus: FocusHandle,
@@ -306,6 +314,12 @@ pub struct Library {
     playback_cursor_hidden: bool,
     fullscreen_before_video: Option<bool>,
     generation: u64,
+}
+
+struct AddConnection {
+    scroll: ScrollHandle,
+    launcher: FocusHandle,
+    saving: bool,
 }
 
 struct PasswordSignIn {
@@ -420,12 +434,14 @@ impl Library {
             _accessibility: accessibility::Accessibility::attach(window, cx),
             focus: cx.focus_handle(),
             more_focus: cx.focus_handle(),
+            synopsis_focus: cx.focus_handle(),
             feedback_focus: std::array::from_fn(|_| cx.focus_handle()),
             edition_focus: cx.focus_handle(),
             detail_panel_focus: cx.focus_handle(),
             detail_current_focus: cx.focus_handle(),
             address,
             password_sign_in: None,
+            adding_connection: None,
             search,
             server,
             message,
@@ -650,8 +666,45 @@ impl Library {
         }
     }
 
+    fn add_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.adding_connection.is_some() {
+            return;
+        }
+        self.adding_connection = Some(AddConnection {
+            scroll: ScrollHandle::new(),
+            launcher: window.focused(cx).unwrap_or_else(|| self.focus.clone()),
+            saving: false,
+        });
+        self.nearby.clear();
+        self.message.clear();
+        self.failed_action = None;
+        self.address
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.address.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn end_add_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .adding_connection
+            .as_ref()
+            .is_some_and(|flow| flow.saving)
+        {
+            return;
+        }
+        if let Some(flow) = self.adding_connection.take() {
+            self.cancel_pairing(window, cx);
+            self.message.clear();
+            self.failed_action = None;
+            flow.launcher.focus(window, cx);
+        }
+    }
+
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.server.is_some() || self.code.is_some() {
+        if self.busy
+            || (self.server.is_some() && self.adding_connection.is_none())
+            || self.code.is_some()
+        {
             return;
         }
         let address = self.address.read(cx).value().to_string();
@@ -721,7 +774,7 @@ impl Library {
     }
 
     fn sign_in_with_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.server.is_some() {
+        if self.busy || (self.server.is_some() && self.adding_connection.is_none()) {
             return;
         }
         let Some(form) = &self.password_sign_in else {
@@ -781,6 +834,54 @@ impl Library {
             .accounts
             .iter()
             .any(|saved| saved.key() == account.key());
+        if let Some(flow) = &mut self.adding_connection {
+            anyhow::ensure!(
+                self.server
+                    .as_ref()
+                    .and_then(Server::identity)
+                    .is_none_or(|active| active.key != account.key()),
+                "This Jellyfin account is already active."
+            );
+            flow.saving = true;
+            self.work(
+                window,
+                cx,
+                move || {
+                    let result = (|| -> Result<()> {
+                        let server = crate::jellyfin::restore(account.clone())?;
+                        if server.needs_new_profile_defaults(known) {
+                            let mut defaults = Preferences::default();
+                            defaults.home.featured.modes =
+                                [preferences::FeaturedMode::ForYou].into();
+                            preferences::save(
+                                &server.profile_path()?.join("preferences.json"),
+                                &defaults,
+                            )?;
+                        }
+                        credentials::DesktopCredentials.save_profile(&account)
+                    })();
+                    Ok((account, result))
+                },
+                |s, (account, result), w, cx| {
+                    if let Some(flow) = &mut s.adding_connection {
+                        flow.saving = false;
+                    }
+                    result.context("Could not save the Jellyfin connection.")?;
+                    s.remember_account(account);
+                    if let Some(primary) = &s.server {
+                        s.connected =
+                            crate::jellyfin::federation::connections(primary, &s.accounts);
+                    }
+                    if s.prefs.all_servers {
+                        s.reset_home_cache();
+                    }
+                    s.end_add_connection(w, cx);
+                    w.push_notification(Notification::success("Jellyfin connection added."), cx);
+                    Ok(())
+                },
+            );
+            return Ok(());
+        }
         self.work(
             window,
             cx,
@@ -791,15 +892,7 @@ impl Library {
                 Ok((server, account, new_profile, saved))
             },
             |this, (server, account, new_profile, saved), window, cx| {
-                if let Some(old) = this
-                    .accounts
-                    .iter_mut()
-                    .find(|old| old.key() == account.key())
-                {
-                    *old = account;
-                } else {
-                    this.accounts.push(account);
-                }
+                this.remember_account(account);
                 this.password_sign_in = None;
                 this.server = Some(server);
                 this.focus.focus(window, cx);
@@ -818,6 +911,15 @@ impl Library {
             },
         );
         Ok(())
+    }
+
+    fn remember_account(&mut self, account: crate::jellyfin::Account) {
+        let key = account.key();
+        if let Some(old) = self.accounts.iter_mut().find(|old| old.key() == key) {
+            *old = account;
+        } else {
+            self.accounts.push(account);
+        }
     }
 
     fn cancel_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -855,6 +957,7 @@ impl Library {
         self.failed_action = None;
         self.rebind = None;
         self.server = None;
+        self.adding_connection = None;
         self.explore = Explore::new(window, cx);
         self.services = services::Services::new(window, cx);
         self.anime = anime::Anime::new(window, cx);
@@ -960,6 +1063,10 @@ impl Library {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.adding_connection.is_some() {
+            self.end_add_connection(window, cx);
+            return;
+        }
         if self.state.organizer.take().is_some() {
             self.focus.focus(window, cx);
             cx.notify();
@@ -1066,6 +1173,13 @@ impl Library {
             self.load(window, cx);
         }
         if self.state.search.restore_focus(window, cx) {
+            if let Some(row) = self
+                .state
+                .search
+                .focused_group_row(self.search_pending(), window)
+            {
+                self.state.scroll.scroll_to_item(row);
+            }
             cx.notify();
             return;
         }
@@ -1541,7 +1655,7 @@ impl Library {
         if self
             .controls
             .profile_notice
-            .is_some_and(|(text, _)| Some(text) != request.route.startup_notice())
+            .is_some_and(|(text, _)| Some(text) != request.startup_notice())
         {
             self.controls.profile_notice = None;
         }
@@ -2306,6 +2420,13 @@ impl Library {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if self.adding_connection.is_some() {
+            if key == "escape" {
+                self.end_add_connection(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if self.state.organizer.is_some() {
             if key == "escape" {
                 self.state.organizer = None;

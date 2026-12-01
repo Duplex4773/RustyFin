@@ -27,10 +27,21 @@ impl TranscodeCodec {
     }
 }
 
+/// The playback decision that caused a Jellyfin transcode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TranscodeReason {
+    SelectedBitrate,
+    RemoteBitrate,
+    DisplayResolution,
+    DirectPlayUnavailable,
+    DeviceCompatibility,
+}
+
 /// The server's SDR stream and reporting session for the same item and edition.
 /// Renderer URLs carry credentials and must stay out of logs and views.
 pub struct SdrPlayback {
     pub codec: TranscodeCodec,
+    pub reason: TranscodeReason,
     pub resolution_limit: Option<VideoResolution>,
     pub bitrate_limit: Option<NonZeroU32>,
     pub(super) remote_bitrate_limit: Option<NonZeroU32>,
@@ -246,6 +257,7 @@ impl Server {
         };
         Ok(SdrPlayback {
             codec,
+            reason: TranscodeReason::DeviceCompatibility,
             resolution_limit,
             bitrate_limit,
             remote_bitrate_limit: None,

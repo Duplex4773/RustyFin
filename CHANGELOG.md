@@ -2,6 +2,13 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.43 - 2026-12-01
+
+- Sort progressive Search sections by category and server, keep focus as late results arrive, and use compact server labels.
+- Keep the synopsis in the Movies and Shows details hero with a separate **Read more** control. Use **More** for title actions.
+- Add Jellyfin connections without ending the active session or clearing navigation history. Rename the all-server setting to cover Discover and Search.
+- Show the quality preference, active playback route, and transcode reason separately. Use a format-neutral Jellyfin transcode notice.
+
 ## 0.1.42 - 2026-12-01
 
 - Drive Linux embedded video draws from mpv frame updates. Keep playback polling and reporting active while skipping idle redraws and showing seekbar changes with the next available video frame.

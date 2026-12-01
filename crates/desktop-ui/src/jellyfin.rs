@@ -36,7 +36,6 @@ impl Route {
             Self::MelHdr10 => Some("Profile 7 MEL · Playing HDR10"),
             Self::MpvProfile7 { fel: true } => Some("Dolby Vision Profile 7 · FEL reconstruction"),
             Self::FelHdr10 => Some("Profile 7 · HDR10 base layer fallback"),
-            Self::ServerSdr => Some("Jellyfin is converting this video to SDR"),
             Self::Sdr {
                 source,
                 hdr_available,
@@ -161,6 +160,7 @@ pub struct PlayRequest {
     pub bitrate_limit: Option<std::num::NonZeroU32>,
     pub manual_bitrate_limit: Option<std::num::NonZeroU32>,
     pub resolution_limit: Option<VideoResolution>,
+    pub transcode_reason: Option<TranscodeReason>,
 }
 impl PlayRequest {
     fn new(original: OriginalPlayback, route: Route) -> Self {
@@ -174,15 +174,18 @@ impl PlayRequest {
             bitrate_limit: None,
             manual_bitrate_limit: None,
             resolution_limit: None,
+            transcode_reason: None,
         }
     }
 
     pub fn from_server_sdr(sdr: SdrPlayback) -> Self {
         let resolution_limit = sdr.resolution_limit;
         let bitrate_limit = sdr.bitrate_limit;
+        let reason = sdr.reason;
         let mut request = Self::new(sdr.into_renderer_input(), Route::ServerSdr);
         request.resolution_limit = resolution_limit;
         request.bitrate_limit = bitrate_limit;
+        request.transcode_reason = Some(reason);
         request
     }
 
@@ -195,6 +198,24 @@ impl PlayRequest {
         self.route == Route::ServerSdr
     }
 
+    pub fn startup_notice(&self) -> Option<&'static str> {
+        if self.server_tone_mapped() {
+            Some("Playing a Jellyfin transcode")
+        } else {
+            self.route.startup_notice()
+        }
+    }
+
+    pub fn transcode_reason_label(&self) -> Option<&'static str> {
+        Some(match self.transcode_reason? {
+            TranscodeReason::SelectedBitrate => "Selected bitrate limit",
+            TranscodeReason::RemoteBitrate => "Remote bitrate limit",
+            TranscodeReason::DisplayResolution => "Display resolution limit",
+            TranscodeReason::DirectPlayUnavailable => "Original unavailable for Direct Play",
+            TranscodeReason::DeviceCompatibility => "Device compatibility",
+        })
+    }
+
     pub fn can_change_bitrate(&self) -> bool {
         self.original.can_request_server_sdr() || self.original.is_server_sdr()
     }
@@ -202,6 +223,7 @@ impl PlayRequest {
     pub fn use_server_sdr(&mut self, codec: TranscodeCodec) -> Result<()> {
         let request = self.original.request_server_sdr_with_codec(codec)?;
         self.bitrate_limit = request.bitrate_limit;
+        self.transcode_reason = Some(request.reason);
         self.original = request.into_renderer_input();
         self.route = Route::ServerSdr;
         self.hdr_route = None;

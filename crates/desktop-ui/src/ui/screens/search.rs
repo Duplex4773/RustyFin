@@ -9,18 +9,30 @@ pub(in crate::ui) struct ResultGroup {
     pub kind: SearchGroup,
     pub page: Page,
     server: Server,
+    id: usize,
+    source_label: SharedString,
     start: usize,
     first: usize,
     handles: Vec<FocusHandle>,
 }
 
 impl ResultGroup {
-    fn new(kind: SearchGroup, server: Server, page: Page, start: usize, cx: &App) -> Self {
+    fn new(
+        id: usize,
+        kind: SearchGroup,
+        server: Server,
+        source_label: SharedString,
+        page: Page,
+        start: usize,
+        cx: &App,
+    ) -> Self {
         let handles = page.items.iter().map(|_| cx.focus_handle()).collect();
         Self {
             kind,
             server,
             page,
+            id,
+            source_label,
             start,
             first: 0,
             handles,
@@ -31,26 +43,24 @@ impl ResultGroup {
         self.first..(self.first + columns).min(self.page.items.len())
     }
 
-    fn heading(&self, federated: bool) -> SharedString {
-        if !federated {
-            return self.kind.label().into();
-        }
-        let source = self.server.identity().map_or_else(
-            || self.server.host().to_owned(),
-            |account| {
-                let address = account
-                    .server
-                    .trim_start_matches("https://")
-                    .trim_start_matches("http://")
-                    .trim_end_matches('/');
-                match &account.username {
-                    Some(user) => format!("{address} ({user})"),
-                    None => address.to_owned(),
-                }
-            },
-        );
-        format!("{} · {source}", self.kind.label()).into()
+    fn source(&self) -> &str {
+        self.server
+            .identity()
+            .map_or_else(|| self.server.host(), |account| account.server.as_str())
     }
+}
+
+fn source_label(server: &Server, has_host_collision: bool) -> SharedString {
+    if has_host_collision && let Some(account) = server.identity() {
+        return account
+            .server
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_owned()
+            .into();
+    }
+    server.host().to_owned().into()
 }
 
 #[derive(Default)]
@@ -73,6 +83,7 @@ impl SearchState {
         &mut self,
         server: Server,
         kind: SearchGroup,
+        source: (usize, SharedString),
         result: Result<Page>,
         term: &str,
         w: &Window,
@@ -82,9 +93,13 @@ impl SearchState {
             return false;
         };
         let candidate = best_title(term, page.items.iter()).cloned();
-        // Append settled categories so existing rows, focus handles and pagination stay put.
-        self.groups
-            .push(ResultGroup::new(kind, server, page, 0, cx));
+        // Insert each result immediately, keeping existing rows and their focus handles.
+        let (id, label) = source;
+        let index = self.groups.partition_point(|group| group.id < id);
+        self.groups.insert(
+            index,
+            ResultGroup::new(id, kind, server, label, page, 0, cx),
+        );
         if self
             .hero
             .iter()
@@ -102,6 +117,16 @@ impl SearchState {
             self.hero = vec![cx.focus_handle(), cx.focus_handle()];
         }
         true
+    }
+
+    pub(in crate::ui) fn focused_group_row(&self, pending: bool, w: &Window) -> Option<usize> {
+        let before_groups = usize::from(pending)
+            + usize::from(!self.progress.failures().is_empty())
+            + usize::from(self.best.is_some());
+        self.groups
+            .iter()
+            .position(|group| group.handles.iter().any(|handle| handle.is_focused(w)))
+            .map(|index| before_groups + 2 * index + 1)
     }
 
     pub(in crate::ui) fn restore_focus(&mut self, window: &mut Window, cx: &mut App) -> bool {
@@ -160,7 +185,16 @@ impl Library {
     }
 
     pub(in crate::ui) fn load_search(&mut self, term: String, w: &Window, cx: &mut Context<Self>) {
-        let servers = self.browse_servers();
+        let mut servers = self.browse_servers();
+        // The active server stays first. Sort the others independently of vault or response order.
+        if let Some((_, others)) = servers.split_first_mut() {
+            others.sort_by(|a, b| {
+                a.identity()
+                    .map(|account| account.server.as_str())
+                    .cmp(&b.identity().map(|account| account.server.as_str()))
+            });
+        }
+        let server_count = servers.len();
         self.next_search_request += 1;
         let request = self.next_search_request;
         self.search_target_job = None;
@@ -171,8 +205,14 @@ impl Library {
             ..Default::default()
         };
         self.message.clear();
-        for server in servers {
-            for kind in SearchGroup::ALL {
+        for (server_index, server) in servers.iter().enumerate() {
+            let collision = servers
+                .iter()
+                .enumerate()
+                .any(|(index, other)| index != server_index && other.host() == server.host());
+            let label = source_label(server, collision);
+            for (kind_index, kind) in SearchGroup::ALL.into_iter().enumerate() {
+                let group = (kind_index * server_count + server_index, label.clone());
                 let server = server.clone();
                 let query = term.clone();
                 let worker = cx.background_executor().spawn(async move {
@@ -186,8 +226,19 @@ impl Library {
                         let (server, query, result) = worker.await;
                         let _ = view.update_in(cx, |s, w, cx| {
                             if s.state.search.request == request {
-                                if s.state.search.receive(server, kind, result, &query, w, cx) {
+                                let old_row =
+                                    s.state.search.focused_group_row(s.search_pending(), w);
+                                if s.state
+                                    .search
+                                    .receive(server, kind, group, result, &query, w, cx)
+                                {
                                     s.search_target_job = None;
+                                }
+                                if let Some(row) =
+                                    s.state.search.focused_group_row(s.search_pending(), w)
+                                    && old_row != Some(row)
+                                {
+                                    s.state.scroll.scroll_to_item(row);
                                 }
                                 cx.notify();
                             } else if let Some(state) = s
@@ -195,7 +246,9 @@ impl Library {
                                 .iter_mut()
                                 .find(|state| state.search.request == request)
                             {
-                                state.search.receive(server, kind, result, &query, w, cx);
+                                state
+                                    .search
+                                    .receive(server, kind, group, result, &query, w, cx);
                             }
                         });
                     }));
@@ -262,11 +315,17 @@ impl Library {
             });
         }));
     }
-    fn search_page(&mut self, index: usize, start: usize, w: &mut Window, cx: &mut Context<Self>) {
+    fn search_page(&mut self, id: usize, start: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Search(term) = self.state.screen.clone() else {
             return;
         };
-        let Some(group) = self.state.search.groups.get_mut(index) else {
+        let Some(group) = self
+            .state
+            .search
+            .groups
+            .iter_mut()
+            .find(|group| group.id == id)
+        else {
             return;
         };
         let kind = group.kind;
@@ -279,18 +338,39 @@ impl Library {
             return;
         }
         let server = group.server.clone();
+        let request = self.state.search.request;
         self.retryable_work(
             w,
             cx,
             move || kind.search_page(&server, &term, start),
             move |s, (start, page), w, cx| {
+                if s.state.search.request != request {
+                    return Ok(());
+                }
+                let Some(index) = s
+                    .state
+                    .search
+                    .groups
+                    .iter()
+                    .position(|group| group.id == id)
+                else {
+                    return Ok(());
+                };
                 if page.items.is_empty() {
                     s.state.search.groups.remove(index);
                     s.search.read(cx).focus_handle(cx).focus(w, cx);
                     return Ok(());
                 }
-                let server = s.state.search.groups[index].server.clone();
-                let group = ResultGroup::new(kind, server, page, start, cx);
+                let previous = &s.state.search.groups[index];
+                let group = ResultGroup::new(
+                    id,
+                    kind,
+                    previous.server.clone(),
+                    previous.source_label.clone(),
+                    page,
+                    start,
+                    cx,
+                );
                 if let Some(first) = group.handles.first() {
                     first.focus(w, cx);
                 }
@@ -331,7 +411,7 @@ impl Library {
             return false;
         }
         if matches!(key, "left" | "right") {
-            for (index, group) in self.state.search.groups.iter().enumerate() {
+            for group in &self.state.search.groups {
                 let columns = search_grid(group.kind, w).columns;
                 let range = group.visible(columns);
                 let Some(cards) = group.handles.get(range.clone()) else {
@@ -351,7 +431,7 @@ impl Library {
                     }
                     _ => continue,
                 };
-                self.search_page(index, page, w, cx);
+                self.search_page(group.id, page, w, cx);
                 return true;
             }
         }
@@ -412,7 +492,7 @@ impl Library {
 }
 
 impl Library {
-    fn search_pending(&self) -> bool {
+    pub(in crate::ui) fn search_pending(&self) -> bool {
         self.state.search.progress.pending()
             || self.search_delay.is_some()
             || self.state.search.request == 0
@@ -555,13 +635,13 @@ impl Library {
 
     fn search_card(
         &self,
-        g: usize,
+        group: &ResultGroup,
         index: usize,
         layout: CatalogGrid,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let group = &self.state.search.groups[g];
+        let g = group.id;
         let item = &group.page.items[index];
         let handle = group.handles[index].clone();
         let id: ElementId =
@@ -570,18 +650,10 @@ impl Library {
         let width = layout.card_width;
         let person = group.kind == SearchGroup::People;
         let return_handle = handle.clone();
+        let play_item = item.clone();
         let play = cx.listener(move |s, _: &ClickEvent, w, cx| {
             cx.stop_propagation();
-            if let Some(item) = s
-                .state
-                .search
-                .groups
-                .get(g)
-                .and_then(|group| group.page.items.get(index))
-                .cloned()
-            {
-                s.search_action(item, true, &return_handle, w, cx);
-            }
+            s.search_action(play_item.clone(), true, &return_handle, w, cx);
         });
         let face = if person || matches!(group.kind, SearchGroup::Episodes | SearchGroup::Videos) {
             let key = if person {
@@ -786,7 +858,8 @@ impl Library {
             if let Some(best) = &self.state.search.best {
                 body = body.child(self.best_match(best, w, cx));
             }
-            for (g, group) in self.state.search.groups.iter().enumerate() {
+            for group in &state.groups {
+                let g = group.id;
                 let layout = search_grid(group.kind, w);
                 let mut heading = div()
                     .flex()
@@ -794,8 +867,18 @@ impl Library {
                     .gap_2()
                     .pt_2()
                     .pb_1()
-                    .child(section_heading(group.heading(state.federated), 19.))
+                    .child(section_heading(group.kind.label(), 19.).flex_none())
                     .child(label(group.page.total_record_count.to_string(), 12., MUTED))
+                    .when(state.federated, |heading| {
+                        heading.child(tip(
+                            label(group.source_label.clone(), 12., MUTED)
+                                .id(("search-source", g))
+                                .min_w_0()
+                                .max_w(px(240.))
+                                .truncate(),
+                            group.source().to_owned(),
+                        ))
+                    })
                     .child(div().flex_1());
                 let visible = group.visible(layout.columns);
                 let start = group.start + visible.start;
@@ -838,7 +921,7 @@ impl Library {
                 body = body.child(heading);
                 let mut line = div().flex().gap(px(CATALOG_GAP)).pb_2();
                 for i in visible {
-                    line = line.child(self.search_card(g, i, layout, w, cx));
+                    line = line.child(self.search_card(group, i, layout, w, cx));
                 }
                 body = body.child(line);
             }

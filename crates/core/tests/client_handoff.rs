@@ -3,7 +3,7 @@ use anyhow::Result;
 use rustyfin_core::jellyfin::{
     Account, CatalogQuery, ClientConfig, CredentialStore, MediaChoice, PlaybackEvent,
     PlaybackLimits, PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection, Server,
-    TranscodeCodec, VideoResolution,
+    TranscodeCodec, TranscodeReason, VideoResolution,
 };
 use rustyfin_core::preferences::{self, Preferences, StorageRoots};
 use rustyfin_core::session::SessionReports;
@@ -149,12 +149,14 @@ fn remote_bitrate_caps_only_the_owning_remote_connection() -> Result<()> {
     assert_eq!(direct.remote_bitrate_limit, Some(rate(5_400_000)));
     let fallback = direct.request_server_sdr()?;
     assert_eq!(fallback.bitrate_limit, Some(rate(5_400_000)));
+    assert_eq!(fallback.reason, TranscodeReason::DeviceCompatibility);
 
     let remote = prepare(&west, rate(2_000_000), PlaybackPolicy::PreferOriginal)?;
     let PlaybackRequest::ServerSdr(sdr) = remote.request else {
         panic!("A remote source over the cap should transcode");
     };
     assert_eq!(sdr.bitrate_limit, Some(rate(2_000_000)));
+    assert_eq!(sdr.reason, TranscodeReason::RemoteBitrate);
     assert_eq!(sdr.resume, 42.);
     assert_eq!(sdr.source.id, "ep-cut-1");
     assert_eq!(sdr.audio_index, Some(3));
@@ -172,6 +174,7 @@ fn remote_bitrate_caps_only_the_owning_remote_connection() -> Result<()> {
     assert!(matches!(
         manual.request,
         PlaybackRequest::ServerSdr(play) if play.bitrate_limit == Some(rate(2_000_000))
+            && play.reason == TranscodeReason::RemoteBitrate
     ));
     let calls = fixture.calls();
     let transcodes: Vec<_> = calls
@@ -231,6 +234,7 @@ fn preflight_can_route_a_direct_play_edition_to_the_requested_codec() -> Result<
     let PlaybackRequest::ServerSdr(sdr) = result.request else {
         panic!("preflight did not request an SDR transcode");
     };
+    assert_eq!(sdr.reason, TranscodeReason::DeviceCompatibility);
     let rendition = sdr.into_renderer_input();
     assert_eq!(rendition.resume, 12.);
     assert_eq!(rendition.format, "H.265 SDR");
@@ -329,6 +333,7 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
     let PlaybackRequest::ServerSdr(sdr) = prepared.request else {
         panic!("Expected an SDR stream")
     };
+    assert_eq!(sdr.reason, TranscodeReason::DirectPlayUnavailable);
     assert_eq!(
         &recent_calls()[before..],
         &[
@@ -482,6 +487,7 @@ fn display_limit_only_transcodes_oversized_video_and_combines_with_bitrate() -> 
     assert_eq!(transcode.audio_index, Some(3));
     assert_eq!(transcode.subtitle_index, Some(0));
     assert_eq!(transcode.resolution_limit, VideoResolution::new(96, 72));
+    assert_eq!(transcode.reason, TranscodeReason::DisplayResolution);
     assert_eq!(
         transcode
             .url
@@ -512,6 +518,7 @@ fn display_limit_only_transcodes_oversized_video_and_combines_with_bitrate() -> 
         panic!("expected a capped transcode")
     };
     assert_eq!(transcode.resolution_limit, VideoResolution::new(128, 64));
+    assert_eq!(transcode.reason, TranscodeReason::SelectedBitrate);
     assert!(
         transcode
             .url

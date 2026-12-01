@@ -369,14 +369,14 @@ impl Library {
                 "Connect another Jellyfin account or server",
                 arrow(),
             )
-            .on_click(cx.listener(|s, _, w, cx| s.clear_session(w, cx))),
+            .on_click(cx.listener(|s, _, w, cx| s.add_connection(w, cx))),
             self.category(Profiles, ACCOUNT, format!("Manage accounts · {host}"), cx),
             self.settings_row(
                 cx,
                 "search-all-servers",
                 SEARCH,
-                "Search all servers",
-                "Include connected libraries in Discover and search",
+                "Use all servers in Discover and Search",
+                "Include libraries from your other connected servers",
                 toggle(self.prefs.all_servers),
             )
             .on_click(cx.listener(|s, _, _, cx| {

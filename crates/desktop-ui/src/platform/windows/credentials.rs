@@ -71,6 +71,11 @@ pub fn remove_secret(name: &str) -> Result<()> {
     Ok(())
 }
 pub struct DesktopCredentials;
+impl DesktopCredentials {
+    pub(crate) fn save_profile(&self, account: &Account) -> Result<()> {
+        write_blob(&profile(account), account.encode_for_vault()?)
+    }
+}
 impl crate::jellyfin::CredentialStore for DesktopCredentials {
     fn profiles(&self) -> Result<Vec<Account>> {
         let mut n = 0;
@@ -97,7 +102,7 @@ impl crate::jellyfin::CredentialStore for DesktopCredentials {
         if let Some(previous) = self.load()? {
             write_blob(&profile(&previous), previous.encode_for_vault()?)?;
         }
-        write_blob(&profile(a), a.encode_for_vault()?)?;
+        self.save_profile(a)?;
         write_blob(ACTIVE, a.encode_for_vault()?)
     }
     fn clear(&self) -> Result<()> {

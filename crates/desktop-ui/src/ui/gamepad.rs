@@ -85,6 +85,23 @@ pub(super) fn listen(w: &Window, cx: &mut Context<Library>) {
                                 p.use_keyboard_controls();
                                 cx.notify();
                             }
+                            if s.adding_connection.is_some() {
+                                return match name {
+                                    "escape" => {
+                                        s.end_add_connection(w, cx);
+                                        true
+                                    }
+                                    "up" | "left" => {
+                                        w.focus_prev(cx);
+                                        true
+                                    }
+                                    "down" | "right" => {
+                                        w.focus_next(cx);
+                                        true
+                                    }
+                                    _ => false,
+                                };
+                            }
                             if s.server.is_some()
                                 && matches!(s.state.screen, Screen::Settings(_))
                                 && (s.player.is_none() || s.controls.mini)

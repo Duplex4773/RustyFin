@@ -181,7 +181,7 @@ impl Mpv {
         {
             return Some("Dolby Vision · Playing the compatible base layer in SDR");
         }
-        request.route.startup_notice()
+        request.startup_notice()
     }
     pub fn supports_shaders(&self) -> bool {
         #[cfg(windows)]

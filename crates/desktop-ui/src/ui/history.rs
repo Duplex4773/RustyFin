@@ -135,6 +135,12 @@ impl Library {
             }
             return;
         }
+        if self.adding_connection.is_some() {
+            if direction == NavigationDirection::Back {
+                self.end_add_connection(w, cx);
+            }
+            return;
+        }
         if self.server.is_none() {
             if direction == NavigationDirection::Back && self.code.is_some() {
                 self.cancel_pairing(w, cx);

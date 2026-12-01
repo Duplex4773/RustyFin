@@ -227,7 +227,7 @@ impl Library {
                             if p.local_file {
                                 "Local file"
                             } else if p.opening_request.server_tone_mapped() {
-                                "Jellyfin SDR transcode"
+                                "Jellyfin transcode"
                             } else {
                                 "Direct Play"
                             }

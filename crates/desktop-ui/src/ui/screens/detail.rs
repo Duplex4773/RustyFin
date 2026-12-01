@@ -52,6 +52,42 @@ pub(super) fn episode_timing(ep: &Item) -> (Option<String>, Option<f32>) {
     }
 }
 
+struct Synopsis<'a> {
+    text: &'a str,
+    width: Pixels,
+    font_size: f32,
+    line_height: Pixels,
+    expanded_height: Pixels,
+}
+
+impl Synopsis<'_> {
+    fn needs_disclosure(&self, w: &Window) -> bool {
+        let runs = [TextRun {
+            len: self.text.len(),
+            font: font(UI_FONT),
+            color: rgb(BODY).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }];
+        w.text_system()
+            .shape_text(
+                self.text.to_owned().into(),
+                w.rem_size() * (self.font_size / 16.),
+                &runs,
+                Some(self.width),
+                Some(3),
+            )
+            .map_or(true, |lines| {
+                lines
+                    .iter()
+                    .map(|line| line.wrap_boundaries().len() + 1)
+                    .sum::<usize>()
+                    > 2
+            })
+    }
+}
+
 impl Library {
     fn detail_feedback_and_more(&self, item: &Item, cx: &mut Context<Self>) -> Div {
         let current = item.user_data.as_ref().and_then(|d| d.thumb());
@@ -91,6 +127,78 @@ impl Library {
                         cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
                     ),
             )
+    }
+
+    fn synopsis_layout<'a>(&self, item: &'a Item, w: &Window) -> Option<Synopsis<'a>> {
+        let text = item.overview.as_deref()?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let width = f32::from(w.viewport_size().width);
+        let height = (f32::from(w.viewport_size().height) * 0.54).clamp(280., 760.);
+        let has_backdrop = self.artwork.detail_has_backdrop(item, w);
+        let compact = !has_backdrop || height < 340.;
+        let poster_width = if has_backdrop {
+            (height * 0.32).clamp(78., 174.)
+        } else {
+            104.
+        };
+        Some(Synopsis {
+            text,
+            width: px((width * 0.54)
+                .clamp(430., 740.)
+                .min((width - 2. * CONTENT_GUTTER - poster_width - 16.).max(80.))),
+            font_size: if compact { 14. } else { 16. },
+            line_height: px(if compact { 19. } else { 22. }),
+            expanded_height: px((height * 0.27).clamp(64., 165.)),
+        })
+    }
+
+    fn detail_synopsis(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let synopsis = self.synopsis_layout(item, w)?;
+        let disclose = synopsis.needs_disclosure(w);
+        let expanded = disclose && self.state.synopsis_expanded;
+        let text = label(synopsis.text.to_owned(), synopsis.font_size, BODY)
+            .line_height(synopsis.line_height)
+            .when(!expanded, |text| text.line_clamp(2));
+        Some(
+            div()
+                .w(synopsis.width)
+                .max_w_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_1()
+                .child(if expanded {
+                    div()
+                        .id("expanded-synopsis")
+                        .w_full()
+                        .max_h(synopsis.expanded_height)
+                        .overflow_y_scroll()
+                        .child(text)
+                        .into_any_element()
+                } else {
+                    text.into_any_element()
+                })
+                .when(disclose, |copy| {
+                    copy.child(
+                        pill(
+                            "detail-synopsis",
+                            if expanded { "Read less" } else { "Read more" },
+                            None,
+                            PillStyle::Glass,
+                        )
+                        .h(px(25.))
+                        .px_2()
+                        .track_focus(&self.synopsis_focus)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.state.synopsis_expanded = !s.state.synopsis_expanded;
+                            s.synopsis_focus.focus(w, cx);
+                            cx.notify();
+                        })),
+                    )
+                }),
+        )
     }
 
     pub(super) fn cinematic_header(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -246,7 +354,6 @@ impl Library {
             }
         }
         actions = actions.child(self.detail_feedback_and_more(item, cx));
-        let overview = item.overview.as_deref().unwrap_or("").trim();
         let copy = div()
             .min_w_0()
             .flex()
@@ -263,17 +370,7 @@ impl Library {
                 },
             ))
             .children(metadata)
-            .when(
-                !overview.is_empty() && self.state.detail_panel != Some(DetailPanel::More),
-                |d| {
-                    d.child(
-                        label(overview.to_owned(), if compact { 14. } else { 16. }, BODY)
-                            .max_w(px((width * 0.54).clamp(430., 740.)))
-                            .line_height(px(if compact { 19. } else { 22. }))
-                            .line_clamp(2),
-                    )
-                },
-            )
+            .children(self.detail_synopsis(item, w, cx))
             .child(actions)
             .children(episode_context);
         let back = glyph_button("Back", BACK)
@@ -368,14 +465,6 @@ impl Library {
                     "detail-actions-reveal",
                     point(px(0.), px(-4.)),
                 ));
-                if !overview.is_empty() {
-                    head = head.child(
-                        label(overview.to_owned(), 15., TEXT)
-                            .px(px(inset))
-                            .pb_3()
-                            .max_w(px(850.)),
-                    );
-                }
             }
             Some(DetailPanel::Editions) => {
                 head = head.child(reveal_panel(
@@ -457,6 +546,11 @@ impl Library {
             .chain(editions.then_some(&self.edition_focus))
             .chain(&self.feedback_focus)
             .chain(std::iter::once(&self.more_focus))
+            .chain(
+                self.synopsis_layout(item, w)
+                    .is_some_and(|synopsis| synopsis.needs_disclosure(w))
+                    .then_some(&self.synopsis_focus),
+            )
             .collect();
         let Some(index) = order.iter().position(|f| f.is_focused(w)) else {
             return false;

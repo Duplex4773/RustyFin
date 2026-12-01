@@ -196,17 +196,28 @@ fn speed_label(speed: f64) -> String {
 }
 
 fn playback_quality(
-    server_tone_mapped: bool,
+    local_file: bool,
+    transcoding: bool,
     source_bitrate: Option<u64>,
 ) -> (&'static str, Option<String>) {
-    if server_tone_mapped {
-        ("Jellyfin SDR transcode", None)
+    if transcoding {
+        ("Jellyfin transcode", None)
     } else {
         (
-            "Original",
-            source_bitrate.map(|bitrate| format!("{:.1} Mbps", bitrate as f64 / 1_000_000.)),
+            if local_file {
+                "Local file"
+            } else {
+                "Direct Play"
+            },
+            source_bitrate
+                .filter(|&rate| rate > 0)
+                .map(|bitrate| format!("{:.1} Mbps", bitrate as f64 / 1_000_000.)),
         )
     }
+}
+
+fn quality_preference(limit: Option<NonZeroU32>) -> String {
+    limit.map_or_else(|| "Automatic".into(), bitrate_limit_label)
 }
 
 impl Library {
@@ -297,18 +308,47 @@ impl Library {
             .into_any_element(),
         );
         let request = &p.opening_request;
-        let (quality, bitrate) =
-            playback_quality(request.server_tone_mapped(), request.source.bitrate);
-        let summary = request.bitrate_limit.map_or_else(
-            || match bitrate {
-                Some(bitrate) => format!("{quality} {bitrate}"),
-                None => quality.into(),
-            },
-            bitrate_limit_label,
+        let (route, _) = playback_quality(
+            p.local_file,
+            request.server_tone_mapped(),
+            request.source.bitrate,
+        );
+        let preference = request
+            .can_change_bitrate()
+            .then(|| quality_preference(request.manual_bitrate_limit));
+        let reason = request.transcode_reason_label();
+        let summary =
+            preference.map_or_else(|| route.to_owned(), |value| format!("{value} · {route}"));
+        let accessible_name = reason.map_or_else(
+            || format!("Quality, {summary}"),
+            |reason| format!("Quality, {summary}, {reason}"),
         );
         rows.push(
-            self.navigate_setting(Quality, summary, cx)
-                .into_any_element(),
+            accessibility::button(
+                action(Quality.title(), Quality.title(), Some(Quality.glyph())),
+                accessible_name,
+                None,
+                false,
+            )
+            .when(self.menu_focus.settings_row == Quality, |row| {
+                self.initial_menu_button(row)
+            })
+            .h(px(if reason.is_some() { 50. } else { ROW }))
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w(relative(0.72))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(label(summary, 13., SECONDARY).max_w_full().truncate())
+                    .when_some(reason, |row, reason| {
+                        row.child(label(reason, 12., MUTED).max_w_full().truncate())
+                    }),
+            )
+            .child(icon(NEXT, 12.).text_color(rgb(SECONDARY)))
+            .on_click(cx.listener(|s, _, _, cx| s.enter_player_menu(Quality, cx)))
+            .into_any_element(),
         );
         rows.push(
             self.navigate_setting(Timer, self.sleep_label(), cx)
@@ -690,9 +730,31 @@ impl Library {
             }
             Quality => {
                 let request = &p.opening_request;
-                let (quality, bitrate) =
-                    playback_quality(request.server_tone_mapped(), request.source.bitrate);
-                let mut rows = vec![readout("Current", quality).into_any_element()];
+                let (route, bitrate) = playback_quality(
+                    p.local_file,
+                    request.server_tone_mapped(),
+                    request.source.bitrate,
+                );
+                let can_change_bitrate = request.can_change_bitrate();
+                let mut rows = Vec::new();
+                if can_change_bitrate {
+                    rows.push(
+                        readout(
+                            "Preference",
+                            quality_preference(request.manual_bitrate_limit),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                rows.push(readout("Active route", route).into_any_element());
+                if let Some(reason) = request.transcode_reason_label() {
+                    rows.push(readout("Reason", reason).into_any_element());
+                }
+                if let Some(limit) = request.bitrate_limit {
+                    rows.push(
+                        readout("Stream limit", bitrate_limit_label(limit)).into_any_element(),
+                    );
+                }
                 if let Some(limit) = request.resolution_limit {
                     rows.push(
                         readout(
@@ -703,9 +765,8 @@ impl Library {
                     );
                 }
                 if let Some(bitrate) = bitrate {
-                    rows.push(readout("Bitrate", bitrate).into_any_element());
+                    rows.push(readout("Source bitrate", bitrate).into_any_element());
                 }
-                let can_change_bitrate = request.can_change_bitrate();
                 if can_change_bitrate {
                     let source_bitrate = request.source.bitrate.filter(|rate| *rate > 0);
                     if let Some(cap) = request.remote_bitrate_limit {
@@ -727,19 +788,7 @@ impl Library {
                     }
                     rows.extend(std::iter::once(None).chain(limits.map(Some)).map(|limit| {
                         let selected = request.manual_bitrate_limit == limit;
-                        let name = limit.map_or_else(
-                            || {
-                                if request.remote_bitrate_limit.is_some() {
-                                    "Automatic"
-                                } else if request.resolution_limit.is_some() {
-                                    "No bitrate limit"
-                                } else {
-                                    "Original"
-                                }
-                                .into()
-                            },
-                            bitrate_limit_label,
-                        );
+                        let name = quality_preference(limit);
                         let row = selection(
                             (
                                 "bitrate-limit",
@@ -1162,19 +1211,24 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::playback_quality;
+    use super::{playback_quality, quality_preference};
 
     #[test]
     fn quality_readout_distinguishes_the_transcode_from_the_original() {
         let bitrate = Some(21_600_000);
         assert_eq!(
-            playback_quality(true, bitrate),
-            ("Jellyfin SDR transcode", None)
+            playback_quality(false, true, bitrate),
+            ("Jellyfin transcode", None)
         );
         assert_eq!(
-            playback_quality(false, bitrate),
-            ("Original", Some("21.6 Mbps".into()))
+            playback_quality(false, false, bitrate),
+            ("Direct Play", Some("21.6 Mbps".into()))
         );
-        assert_eq!(playback_quality(false, None), ("Original", None));
+        assert_eq!(playback_quality(true, false, None), ("Local file", None));
+        assert_eq!(quality_preference(None), "Automatic");
+        assert_eq!(
+            quality_preference(2_000_000.try_into().ok()),
+            "Up to 2 Mbps"
+        );
     }
 }

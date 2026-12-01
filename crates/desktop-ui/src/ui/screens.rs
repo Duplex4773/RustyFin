@@ -1375,6 +1375,8 @@ impl Library {
     }
 
     fn connection(&self, cx: &mut Context<Self>) -> Div {
+        let adding = self.adding_connection.as_ref();
+        let saving = adding.is_some_and(|flow| flow.saving);
         let mut panel = glass_panel(div())
             .w(px(440.))
             .max_w_full()
@@ -1412,11 +1414,31 @@ impl Library {
                 .child(
                     pill("cancel", "Cancel", None, false)
                         .bg(rgb(ACTIVE))
-                        .on_click(cx.listener(|s, _, w, cx| s.cancel_pairing(w, cx))),
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            if s.adding_connection.is_some() {
+                                s.end_add_connection(w, cx);
+                            } else {
+                                s.cancel_pairing(w, cx);
+                            }
+                        })),
                 );
         } else {
             panel = panel
-                .child(page_heading("Connect to Jellyfin", 28.))
+                .child(page_heading(
+                    if adding.is_some() {
+                        "Add Jellyfin connection"
+                    } else {
+                        "Connect to Jellyfin"
+                    },
+                    28.,
+                ))
+                .when(adding.is_some(), |panel| {
+                    panel.child(label(
+                        "Your current Jellyfin account stays signed in.",
+                        14.,
+                        BODY,
+                    ))
+                })
                 .child(label("Local or remote server address", 14., MUTED))
                 .child(accessibility::field(
                     Input::new(&self.address).disabled(self.busy),
@@ -1446,7 +1468,9 @@ impl Library {
                     .child(
                         pill(
                             "password-submit",
-                            if self.busy {
+                            if saving {
+                                "Saving connection…"
+                            } else if self.busy {
                                 "Signing in…"
                             } else {
                                 "Sign in"
@@ -1456,20 +1480,22 @@ impl Library {
                         )
                         .on_click(cx.listener(|s, _, w, cx| s.sign_in_with_password(w, cx))),
                     )
-                    .child(
-                        pill("password-back", "Back", None, false).on_click(cx.listener(
-                            |s, _, w, cx| {
+                    .when(!saving, |panel| {
+                        panel.child(pill("password-back", "Back", None, false).on_click(
+                            cx.listener(|s, _, w, cx| {
                                 s.cancel_pairing(w, cx);
                                 s.message.clear();
-                            },
-                        )),
-                    );
+                            }),
+                        ))
+                    });
             } else {
                 panel = panel
                     .child(
                         pill(
                             "connect",
-                            if self.busy {
+                            if saving {
+                                "Saving connection…"
+                            } else if self.busy {
                                 "Connecting…"
                             } else {
                                 "Get pairing code"
@@ -1479,14 +1505,18 @@ impl Library {
                         )
                         .on_click(cx.listener(|s, _, w, cx| s.connect(w, cx))),
                     )
-                    .child(
-                        pill("use-password", "Use username and password", None, false)
-                            .bg(rgb(ACTIVE))
-                            .on_click(cx.listener(|s, _, w, cx| s.show_password_sign_in(w, cx))),
-                    );
+                    .when(!saving, |panel| {
+                        panel.child(
+                            pill("use-password", "Use username and password", None, false)
+                                .bg(rgb(ACTIVE))
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| s.show_password_sign_in(w, cx)),
+                                ),
+                        )
+                    });
             }
         }
-        if self.code.is_none() && self.password_sign_in.is_none() {
+        if self.code.is_none() && self.password_sign_in.is_none() && !saving {
             panel = panel.child(pill("detect", "Find local servers", None, false).bg(rgb(ACTIVE))
                 .on_click(cx.listener(|s, _, w, cx| {
                     if !s.busy {
@@ -1513,7 +1543,12 @@ impl Library {
                     })),
                 );
             }
-            for (i, a) in self.accounts.iter().enumerate() {
+            for (i, a) in self
+                .accounts
+                .iter()
+                .filter(|_| adding.is_none())
+                .enumerate()
+            {
                 let a = a.profile();
                 let key = a.key();
                 panel = panel.child(
@@ -1531,10 +1566,16 @@ impl Library {
                 );
             }
         }
+        if self.code.is_none() && adding.is_some() && !saving {
+            panel = panel.child(
+                pill("cancel-add-connection", "Cancel", None, false)
+                    .on_click(cx.listener(|s, _, w, cx| s.end_add_connection(w, cx))),
+            );
+        }
         div().size_full().child(
             div()
                 .id("pair-scroll")
-                .track_scroll(&self.state.scroll)
+                .track_scroll(adding.map_or(&self.state.scroll, |flow| &flow.scroll))
                 .size_full()
                 .overflow_y_scroll()
                 .child(
@@ -1766,10 +1807,11 @@ impl Render for Library {
         self.artwork
             .glass
             .sample(artwork.as_deref(), discover, motion, w, cx);
-        let content = if let Some(panel) = &self.state.organizer {
-            self.organizer_page(panel, cx)
-        } else if self.server.is_none() {
+        let connecting = self.server.is_none() || self.adding_connection.is_some();
+        let content = if connecting {
             self.connection(cx)
+        } else if let Some(panel) = &self.state.organizer {
+            self.organizer_page(panel, cx)
         } else {
             match &self.state.screen {
                 Screen::Detail(item, season) => self.detail(item, season.as_deref(), w, cx),
@@ -1792,7 +1834,7 @@ impl Render for Library {
         root.when(!discover || self.featured.get(self.hero).is_none(), |d| {
             d.child(self.artwork.glass.ambient())
         })
-        .when(self.server.is_none() && titlebar::visible(w), |d| {
+        .when(connecting && titlebar::visible(w), |d| {
             d.child(titlebar::strip(w, cx))
         })
         .child(
@@ -1800,20 +1842,17 @@ impl Render for Library {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .when(self.server.is_some(), |d| {
-                    d.tab_index(1).tab_group().tab_stop(false)
-                })
-                .when(self.server.is_some() && !hero, |d| d.pt(px(NAV_CLEARANCE)))
+                .when(!connecting, |d| d.tab_index(1).tab_group().tab_stop(false))
+                .when(!connecting && !hero, |d| d.pt(px(NAV_CLEARANCE)))
                 .opacity(return_opacity)
                 .child(content),
         )
         .children(self.catalog_cover_overlay(w))
-        .when(self.server.is_some(), |d| {
-            d.child(self.top_navigation(w, cx))
-        })
-        .when_some(self.player.as_ref().filter(|p| p.audio_only), |r, p| {
-            r.child(self.mini_player(p, cx))
-        })
+        .when(!connecting, |d| d.child(self.top_navigation(w, cx)))
+        .when_some(
+            self.player.as_ref().filter(|p| p.audio_only && !connecting),
+            |r, p| r.child(self.mini_player(p, cx)),
+        )
         .when(!self.message.is_empty(), |d| {
             let failed = self
                 .failed_action

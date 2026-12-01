@@ -23,7 +23,7 @@ pub mod file_info;
 pub mod formats;
 pub mod hdr;
 mod sdr;
-pub use sdr::{SdrPlayback, TranscodeCodec};
+pub use sdr::{SdrPlayback, TranscodeCodec, TranscodeReason};
 pub mod home_state;
 pub mod identity;
 pub mod lineup;
@@ -752,14 +752,32 @@ impl Server {
             // With no usable rate, enforce the explicit budget through Jellyfin.
             source_bitrate.is_none_or(|rate| rate > u64::from(limit.get()))
         });
-        let use_sdr = no_compatible_stream
-            || resolution_limit.is_some()
-            || exceeds_remote_bitrate
-            || policy.requires_transcode()
+        let manual_limit = policy.bitrate_limit();
+        let reason = if exceeds_remote_bitrate
+            && remote_bitrate_limit
+                .is_some_and(|remote| manual_limit.is_none_or(|manual| remote <= manual))
+        {
+            Some(TranscodeReason::RemoteBitrate)
+        } else if manual_limit.is_some() {
+            Some(TranscodeReason::SelectedBitrate)
+        } else if resolution_limit.is_some() {
+            Some(TranscodeReason::DisplayResolution)
+        } else if no_compatible_stream
             || (policy == PlaybackPolicy::PreferOriginal
                 && !source.requires_opening
-                && (!source.supports_direct_play || (finite_video && requires_transcode(source))));
-        let (mut source, lease) = if source.requires_opening && !use_sdr {
+                && !source.supports_direct_play)
+        {
+            Some(TranscodeReason::DirectPlayUnavailable)
+        } else if policy.requires_transcode()
+            || (policy == PlaybackPolicy::PreferOriginal
+                && finite_video
+                && requires_transcode(source))
+        {
+            Some(TranscodeReason::DeviceCompatibility)
+        } else {
+            None
+        };
+        let (mut source, lease) = if source.requires_opening && reason.is_none() {
             self.open_tuner(
                 item,
                 source,
@@ -777,7 +795,7 @@ impl Server {
             );
         }
         ensure!(
-            use_sdr || source.supports_direct_play,
+            reason.is_some() || source.supports_direct_play,
             "Jellyfin does not allow Direct Play for this source."
         );
         self.apply_series_defaults(item, &mut source)?;
@@ -806,7 +824,7 @@ impl Server {
         let resume =
             position.unwrap_or_else(|| crate::timeline::seconds_from_ticks(item.position()));
         let seekable = !source.is_infinite_stream && item.kind != "TvChannel";
-        if use_sdr {
+        if let Some(reason) = reason {
             ensure!(
                 seekable && !source.requires_opening && item.kind != "Audio" && !music,
                 "This source cannot use Jellyfin SDR playback."
@@ -831,6 +849,7 @@ impl Server {
                 resolution_limit,
             )?;
             request.remote_bitrate_limit = remote_bitrate_limit;
+            request.reason = reason;
             return Ok((PlaybackRequest::ServerSdr(request), warning));
         }
         let session = info
