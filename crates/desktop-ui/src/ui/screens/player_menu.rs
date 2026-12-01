@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    jellyfin::Source, player::ShaderStatus, preferences::Shader, ui::playback::PlayerMenu,
+    jellyfin::Source,
+    player::ShaderStatus,
+    preferences::Shader,
+    ui::playback::{BITRATE_LIMITS, PlayerMenu, bitrate_limit_label},
 };
 use PlayerMenu::*;
 use std::num::NonZeroU32;
@@ -11,9 +14,6 @@ const ROW: f32 = 38.;
 const HEADER: f32 = 48.;
 const SECONDARY: u32 = BODY;
 const SHADER_READOUT: f32 = 62.;
-const BITRATE_LIMITS: [u32; 8] = [
-    20_000_000, 12_000_000, 8_000_000, 5_000_000, 3_000_000, 2_000_000, 1_000_000, 500_000,
-];
 
 pub(super) fn shader_status_details(status: ShaderStatus) -> (&'static str, String, u32) {
     use rustyfin_mpv::diagnostics::ShaderTone;
@@ -207,11 +207,6 @@ fn playback_quality(
             source_bitrate.map(|bitrate| format!("{:.1} Mbps", bitrate as f64 / 1_000_000.)),
         )
     }
-}
-
-fn bitrate_limit_label(limit: NonZeroU32) -> String {
-    let mbps = f64::from(limit.get()) / 1_000_000.;
-    format!("Up to {mbps} Mbps")
 }
 
 impl Library {
@@ -713,22 +708,30 @@ impl Library {
                 let can_change_bitrate = request.can_change_bitrate();
                 if can_change_bitrate {
                     let source_bitrate = request.source.bitrate.filter(|rate| *rate > 0);
+                    if let Some(cap) = request.remote_bitrate_limit {
+                        rows.push(
+                            readout("Remote limit", bitrate_limit_label(cap)).into_any_element(),
+                        );
+                    }
                     let limits = BITRATE_LIMITS
                         .into_iter()
                         .filter_map(NonZeroU32::new)
                         .filter(|limit| {
-                            request.bitrate_limit == Some(*limit)
-                                || source_bitrate
-                                    .is_none_or(|source| u64::from(limit.get()) < source)
+                            request.manual_bitrate_limit == Some(*limit)
+                                || (request.remote_bitrate_limit.is_none_or(|cap| *limit <= cap)
+                                    && source_bitrate
+                                        .is_none_or(|source| u64::from(limit.get()) < source))
                         });
                     if self.busy {
                         rows.push(readout("Status", "Opening stream…").into_any_element());
                     }
                     rows.extend(std::iter::once(None).chain(limits.map(Some)).map(|limit| {
-                        let selected = request.bitrate_limit == limit;
+                        let selected = request.manual_bitrate_limit == limit;
                         let name = limit.map_or_else(
                             || {
-                                if request.resolution_limit.is_some() {
+                                if request.remote_bitrate_limit.is_some() {
+                                    "Automatic"
+                                } else if request.resolution_limit.is_some() {
                                     "No bitrate limit"
                                 } else {
                                     "Original"

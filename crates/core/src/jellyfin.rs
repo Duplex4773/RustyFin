@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, num::NonZeroU32, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -33,8 +33,8 @@ pub mod offline;
 pub mod playlists;
 mod preparation;
 pub use preparation::{
-    PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection, PlaybackWarning,
-    PreparedMedia, PreparedPlayback, VideoResolution, next_title,
+    PlaybackLimits, PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection,
+    PlaybackWarning, PreparedMedia, PreparedPlayback, VideoResolution, next_title,
 };
 pub mod recommendations;
 pub mod search;
@@ -424,6 +424,8 @@ pub struct OriginalPlayback {
     pub subtitle_track: Option<Stream>,
     pub external_subtitle: Option<Url>,
     pub audio_only: bool,
+    /// The automatic budget on a confirmed remote connection, including during Direct Play.
+    pub remote_bitrate_limit: Option<NonZeroU32>,
     pub frame_rate: Option<f64>,
     pub seekable: bool,
     pub reporter: Option<PlaybackReporter>,
@@ -484,9 +486,21 @@ impl Server {
                 && base.host().is_some()
                 && base.username().is_empty()
                 && base.password().is_none()
-                && base.query().is_none()
-                && base.fragment().is_none(),
+                && base.query().is_none(),
             "Enter an HTTP or HTTPS server address with an optional base path."
+        );
+        // Accept the Jellyfin web client address people commonly copy from a
+        // browser, including the optional reverse-proxy prefix.
+        if base.path().ends_with("/web/index.html") {
+            base.path_segments_mut().unwrap().pop().pop();
+            base.set_fragment(None);
+        } else if base.path().ends_with("/web/") && base.fragment().is_some() {
+            base.path_segments_mut().unwrap().pop_if_empty().pop();
+            base.set_fragment(None);
+        }
+        ensure!(
+            base.fragment().is_none(),
+            "Enter the Jellyfin server address without a URL fragment."
         );
         base.path_segments_mut().unwrap().pop_if_empty().push("");
         let http = Client::builder()
@@ -542,6 +556,22 @@ impl Server {
     }
     fn post(&self, path: &[&str]) -> RequestBuilder {
         self.request(reqwest::Method::POST, path)
+    }
+
+    fn is_remote_connection(&self) -> bool {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Endpoint {
+            is_in_network: Option<bool>,
+            is_local: Option<bool>,
+        }
+        // Query at playback time because a saved profile can move between networks.
+        // Require an explicit remote classification before applying the cap.
+        read::<Endpoint>(
+            self.get(&["System", "Endpoint"])
+                .timeout(Duration::from_secs(3)),
+        )
+        .is_ok_and(|info| info.is_in_network == Some(false) && info.is_local != Some(true))
     }
 
     pub fn pair(&self) -> Result<Option<Pairing>> {
@@ -635,7 +665,7 @@ impl Server {
             false,
             None,
             PlaybackOptions::default(),
-            None,
+            PlaybackLimits::default(),
             |_| false,
         )?
         .0
@@ -649,7 +679,7 @@ impl Server {
         recover_saved_subtitle: bool,
         position: Option<f64>,
         options: PlaybackOptions,
-        display_limit: Option<VideoResolution>,
+        limits: PlaybackLimits,
         requires_transcode: impl FnOnce(&Source) -> bool,
     ) -> Result<(PlaybackRequest, Option<PlaybackWarning>)> {
         let policy = options.policy;
@@ -702,22 +732,33 @@ impl Server {
                 .or_else(|| sources.first())
                 .context("Jellyfin supplied no media sources.")?,
         };
-        let resolution_limit = display_limit.filter(|limit| {
-            policy != PlaybackPolicy::DirectPlayOnly
-                && !source.requires_opening
-                && !source.is_infinite_stream
-                && !matches!(item.kind.as_str(), "TvChannel" | "Audio")
-                && limit.exceeded_by(source)
+        let finite_video = !source.requires_opening
+            && !source.is_infinite_stream
+            && !matches!(item.kind.as_str(), "TvChannel" | "Audio");
+        let use_limits = finite_video && policy != PlaybackPolicy::DirectPlayOnly;
+        let resolution_limit = limits
+            .display
+            .filter(|limit| use_limits && limit.exceeded_by(source));
+        let remote_bitrate_limit = limits
+            .remote_bitrate
+            .filter(|_| use_limits && self.is_remote_connection());
+        let exceeds_remote_bitrate = remote_bitrate_limit.is_some_and(|limit| {
+            let source_bitrate = source.bitrate.filter(|&rate| rate > 0).or_else(|| {
+                let size = source.size.filter(|&size| size > 0)?;
+                let ticks = source.run_time_ticks.filter(|&ticks| ticks > 0)?;
+                Some((size as f64 * 8. / crate::timeline::seconds_from_ticks(ticks)).ceil() as u64)
+            });
+            // A reported or estimated rate at the limit can still use the original.
+            // With no usable rate, enforce the explicit budget through Jellyfin.
+            source_bitrate.is_none_or(|rate| rate > u64::from(limit.get()))
         });
         let use_sdr = no_compatible_stream
             || resolution_limit.is_some()
+            || exceeds_remote_bitrate
             || policy.requires_transcode()
             || (policy == PlaybackPolicy::PreferOriginal
                 && !source.requires_opening
-                && (!source.supports_direct_play
-                    || (!source.is_infinite_stream
-                        && !matches!(item.kind.as_str(), "TvChannel" | "Audio")
-                        && requires_transcode(source))));
+                && (!source.supports_direct_play || (finite_video && requires_transcode(source))));
         let (mut source, lease) = if source.requires_opening && !use_sdr {
             self.open_tuner(
                 item,
@@ -772,15 +813,24 @@ impl Server {
             );
             let audio_index = audio.and_then(|s| s.index);
             let subtitle = subtitle.cloned();
-            let request = self.negotiate_server_sdr(
+            let effective_limit = policy
+                .bitrate_limit()
+                .into_iter()
+                .chain(remote_bitrate_limit)
+                .min();
+            let mut request = self.negotiate_server_sdr(
                 &item.id,
                 source,
                 audio_index,
                 subtitle,
                 resume,
-                options,
+                PlaybackOptions {
+                    policy: effective_limit.map_or(policy, PlaybackPolicy::RequireCappedServerSdr),
+                    ..options
+                },
                 resolution_limit,
             )?;
+            request.remote_bitrate_limit = remote_bitrate_limit;
             return Ok((PlaybackRequest::ServerSdr(request), warning));
         }
         let session = info
@@ -835,6 +885,7 @@ impl Server {
             session: session.clone(),
             item: item.id.clone(),
             audio_only: music,
+            remote_bitrate_limit,
             reporter: Some(PlaybackReporter {
                 server: self.clone(),
                 ids: (item.id.clone(), source.id.clone(), session),
@@ -887,6 +938,26 @@ fn read_response<T: DeserializeOwned>(response: Response) -> Result<T> {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn remote_web_client_addresses_keep_the_reverse_proxy_path() -> Result<()> {
+        for address in [
+            "https://media.example/jellyfin",
+            "https://media.example/jellyfin/web/index.html#!/home.html",
+            "https://media.example/jellyfin/web/#/home.html",
+        ] {
+            let server = Server::new(address, test_config())?;
+            assert_eq!(server.base.as_str(), "https://media.example/jellyfin/");
+        }
+        for address in [
+            "https://name@media.example/jellyfin/web/index.html",
+            "https://media.example/web/index.html?token=secret",
+            "https://media.example/jellyfin#arbitrary",
+        ] {
+            assert!(Server::new(address, test_config()).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn disabled_quick_connect_falls_back_to_password_authentication() {

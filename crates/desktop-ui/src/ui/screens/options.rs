@@ -579,6 +579,46 @@ impl Library {
             self.prefs.passthrough,
             |p| &mut p.passthrough,
         );
+        let remote_streaming = group().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px(px(13.))
+                .py_3()
+                .child(section_heading("Maximum remote bitrate", 15.))
+                .child(label(
+                    "Ask Jellyfin to lower the video bitrate when a remote stream exceeds this limit.",
+                    13.,
+                    MUTED,
+                ))
+                .child(choices().children(
+                    std::iter::once(None)
+                        .chain(
+                            [80_000_000, 40_000_000]
+                                .into_iter()
+                                .chain(crate::ui::playback::BITRATE_LIMITS)
+                                .map(std::num::NonZeroU32::new),
+                        )
+                        .map(|limit| {
+                            let value = limit.map_or(0, |v| v.get());
+                            let name = limit.map_or_else(
+                                || "Unlimited".into(),
+                                |v| format!("{} Mbps", f64::from(v.get()) / 1_000_000.),
+                            );
+                            self.settings_choice(
+                                cx,
+                                ("remote-streaming-bitrate", value as usize),
+                                name,
+                                self.prefs.remote_streaming_bitrate == limit,
+                            )
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.prefs.remote_streaming_bitrate = limit;
+                                s.save_preferences(cx);
+                            }))
+                        }),
+                )),
+        );
         let mut sizes = choices().child(label("Subtitle size", 15., TEXT));
         for (i, n) in [24, 30, 36, 42, 48].into_iter().enumerate() {
             sizes = sizes.child(
@@ -773,6 +813,7 @@ impl Library {
                 "mpv scaling quality",
                 scaling,
             ))
+            .child(section_card("Remote streaming", remote_streaming))
             .child(section_card("Custom mpv settings", custom_mpv))
             .map(|stack| {
                 #[cfg(windows)]

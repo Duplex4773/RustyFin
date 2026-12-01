@@ -1,7 +1,9 @@
 use super::captions::Captions;
 use super::*;
 use crate::{
-    jellyfin::{MediaChoice, PlaybackPolicy, PlaybackRequest, Segment, VideoResolution},
+    jellyfin::{
+        MediaChoice, PlaybackLimits, PlaybackPolicy, PlaybackRequest, Segment, VideoResolution,
+    },
     preferences::{self, Shader},
 };
 use rustyfin_core::session::SessionRules;
@@ -187,6 +189,14 @@ pub(super) struct Prepared {
 }
 
 const PLAYBACK_POLICY: PlaybackPolicy = PlaybackPolicy::PreferOriginal;
+pub(super) const BITRATE_LIMITS: [u32; 8] = [
+    20_000_000, 12_000_000, 8_000_000, 5_000_000, 3_000_000, 2_000_000, 1_000_000, 500_000,
+];
+
+pub(super) fn bitrate_limit_label(limit: NonZeroU32) -> String {
+    let mbps = f64::from(limit.get()) / 1_000_000.;
+    format!("Up to {mbps} Mbps")
+}
 
 #[derive(Clone, Copy)]
 enum StreamChange {
@@ -230,7 +240,7 @@ fn prepare(
         segments,
         lyrics,
         warning: preference_warning,
-    } = server.prepare_playback_with_limits(
+    } = server.prepare_playback_with_stream_limits(
         item,
         position,
         selected,
@@ -238,7 +248,10 @@ fn prepare(
             policy,
             transcode_codec: prefs.transcode_codec,
         },
-        display_limit,
+        PlaybackLimits {
+            display: display_limit,
+            remote_bitrate: prefs.remote_streaming_bitrate,
+        },
         |source| {
             prefers_transcoding(source, &prefs)
                 || crate::hardware_codecs::preflight(source)
@@ -249,7 +262,7 @@ fn prepare(
         PlaybackRequest::Original(original) => PlayRequest::try_from(original)?,
         PlaybackRequest::ServerSdr(sdr) => PlayRequest::from_server_sdr(sdr),
     };
-    request.bitrate_limit = policy.bitrate_limit();
+    request.manual_bitrate_limit = policy.bitrate_limit();
     let mut prefs = prefs;
     if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
         && request
@@ -1140,7 +1153,7 @@ impl Library {
             return;
         };
         let request = &player.opening_request;
-        if self.busy || !request.can_change_bitrate() || request.bitrate_limit == limit {
+        if self.busy || !request.can_change_bitrate() || request.manual_bitrate_limit == limit {
             return;
         }
         let choice = MediaChoice {
@@ -1188,7 +1201,7 @@ impl Library {
             StreamChange::Quality(limit) => {
                 limit.map_or(PLAYBACK_POLICY, PlaybackPolicy::RequireCappedServerSdr)
             }
-            StreamChange::Tracks => active.bitrate_limit.map_or_else(
+            StreamChange::Tracks => active.manual_bitrate_limit.map_or_else(
                 || {
                     if active.server_tone_mapped()
                         && choice.source.as_deref() == Some(active.source.id.as_str())

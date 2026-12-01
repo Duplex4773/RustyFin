@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.37 - 2026-12-01
+
+- Accept copied Jellyfin web client addresses in the shared connection code, including HTTPS addresses served under a reverse-proxy base path.
+- Add **Maximum remote bitrate** to Windows and Linux. When the owning Jellyfin server identifies the connection as remote, RustyFin transcodes online video above the cap and keeps supported originals at or below it. Playback on the local network keeps its existing quality policy.
+
 ## 0.1.36 - 2026-12-01
 
 - Prefer direct NVDEC for embedded NVIDIA OpenGL playback on Linux and retain copy-back for unsupported paths. Render frames in GPUI's row order and use opaque RGB8 readback where supported to reduce CPU work.

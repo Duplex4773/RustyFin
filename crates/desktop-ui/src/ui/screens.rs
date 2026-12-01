@@ -1371,7 +1371,7 @@ impl Library {
         } else {
             panel = panel
                 .child(page_heading("Connect to Jellyfin", 28.))
-                .child(label("Server address", 14., MUTED))
+                .child(label("Local or remote server address", 14., MUTED))
                 .child(accessibility::field(
                     Input::new(&self.address).disabled(self.busy),
                     &self.address,

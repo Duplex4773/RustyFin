@@ -2,6 +2,8 @@
 
 The phone app uses Kotlin and Compose Material 3 with the shared Rust client and libmpv. An additional Jellyfin account can be added from the library menu or **Settings → Profiles** and browsed independently of the active account. Playback and saved downloads follow the owning account.
 
+For internet access, enter your Jellyfin server's reachable HTTPS base address, including any reverse-proxy prefix. For example, `https://media.example.com/jellyfin`. Jellyfin must allow remote access for the account. The desktop **Maximum remote bitrate** option is a GPUI playback setting. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
+
 Android runs one libmpv instance at a time. The GPU player parks its video output during Surface recreation and rebinds the replacement Surface with the active decoder and subtitle cue. The native MediaCodec prototype reopens the original file at the last position with the selected tracks and pause state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
 
 Downloads can be queued, paused, resumed, and played from the Downloads screen. Android schedules transfers and offline progress reconciliation while the app is in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.

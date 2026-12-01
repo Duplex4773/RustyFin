@@ -32,6 +32,8 @@ impl TranscodeCodec {
 pub struct SdrPlayback {
     pub codec: TranscodeCodec,
     pub resolution_limit: Option<VideoResolution>,
+    pub bitrate_limit: Option<NonZeroU32>,
+    pub(super) remote_bitrate_limit: Option<NonZeroU32>,
     pub url: Url,
     pub session: String,
     pub reporter: PlaybackReporter,
@@ -67,6 +69,7 @@ impl SdrPlayback {
             subtitle_track,
             external_subtitle: self.external_subtitle,
             audio_only: false,
+            remote_bitrate_limit: self.remote_bitrate_limit,
             frame_rate: None,
             seekable: true,
             reporter: Some(self.reporter),
@@ -119,7 +122,7 @@ impl OriginalPlayback {
             self.item == reporter.ids.0 && self.source.id == reporter.ids.1,
             "The playback item or edition no longer matches its reporting session."
         );
-        reporter.server.negotiate_server_sdr(
+        let mut request = reporter.server.negotiate_server_sdr(
             &self.item,
             self.source.clone(),
             self.audio_index,
@@ -127,10 +130,15 @@ impl OriginalPlayback {
             self.resume,
             PlaybackOptions {
                 transcode_codec: codec,
-                ..Default::default()
+                policy: self.remote_bitrate_limit.map_or(
+                    PlaybackPolicy::RequireServerSdr,
+                    PlaybackPolicy::RequireCappedServerSdr,
+                ),
             },
             None,
-        )
+        )?;
+        request.remote_bitrate_limit = self.remote_bitrate_limit;
+        Ok(request)
     }
 }
 
@@ -239,6 +247,8 @@ impl Server {
         Ok(SdrPlayback {
             codec,
             resolution_limit,
+            bitrate_limit,
+            remote_bitrate_limit: None,
             url,
             session,
             reporter,

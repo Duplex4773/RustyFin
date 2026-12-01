@@ -1906,7 +1906,7 @@ impl Library {
                 ),
                 offline: self.downloads.playing.clone(),
                 dolby: request.route.native_profile().is_some(),
-                bitrate_limit: request.bitrate_limit,
+                bitrate_limit: request.manual_bitrate_limit,
             });
             self.message = format!("{} · {error:#}", request.format);
         }

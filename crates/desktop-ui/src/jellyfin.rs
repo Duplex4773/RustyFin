@@ -159,6 +159,7 @@ pub struct PlayRequest {
     pub allow_passthrough: bool,
     pub start_paused: bool,
     pub bitrate_limit: Option<std::num::NonZeroU32>,
+    pub manual_bitrate_limit: Option<std::num::NonZeroU32>,
     pub resolution_limit: Option<VideoResolution>,
 }
 impl PlayRequest {
@@ -171,14 +172,17 @@ impl PlayRequest {
             allow_passthrough: true,
             start_paused: false,
             bitrate_limit: None,
+            manual_bitrate_limit: None,
             resolution_limit: None,
         }
     }
 
     pub fn from_server_sdr(sdr: SdrPlayback) -> Self {
         let resolution_limit = sdr.resolution_limit;
+        let bitrate_limit = sdr.bitrate_limit;
         let mut request = Self::new(sdr.into_renderer_input(), Route::ServerSdr);
         request.resolution_limit = resolution_limit;
+        request.bitrate_limit = bitrate_limit;
         request
     }
 
@@ -196,10 +200,9 @@ impl PlayRequest {
     }
 
     pub fn use_server_sdr(&mut self, codec: TranscodeCodec) -> Result<()> {
-        self.original = self
-            .original
-            .request_server_sdr_with_codec(codec)?
-            .into_renderer_input();
+        let request = self.original.request_server_sdr_with_codec(codec)?;
+        self.bitrate_limit = request.bitrate_limit;
+        self.original = request.into_renderer_input();
         self.route = Route::ServerSdr;
         self.hdr_route = None;
         Ok(())

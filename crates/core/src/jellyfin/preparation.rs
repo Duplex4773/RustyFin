@@ -46,6 +46,14 @@ pub struct PlaybackOptions {
     pub transcode_codec: TranscodeCodec,
 }
 
+/// Automatic limits for finite online video. Jellyfin determines whether a
+/// connection is remote using the server's local-network configuration.
+#[derive(Clone, Copy, Default)]
+pub struct PlaybackLimits {
+    pub display: Option<VideoResolution>,
+    pub remote_bitrate: Option<NonZeroU32>,
+}
+
 /// Maximum encoded video dimensions in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoResolution {
@@ -215,6 +223,29 @@ impl Server {
         display_limit: Option<VideoResolution>,
         requires_transcode: impl FnOnce(&Source) -> bool,
     ) -> Result<PreparedPlayback> {
+        self.prepare_playback_with_stream_limits(
+            item,
+            position,
+            selected,
+            options,
+            PlaybackLimits {
+                display: display_limit,
+                ..Default::default()
+            },
+            requires_transcode,
+        )
+    }
+
+    /// Apply automatic limits to the chosen edition before opening any stream bytes.
+    pub fn prepare_playback_with_stream_limits(
+        &self,
+        item: Item,
+        position: Option<f64>,
+        selected: PlaybackSelection,
+        options: PlaybackOptions,
+        limits: PlaybackLimits,
+        requires_transcode: impl FnOnce(&Source) -> bool,
+    ) -> Result<PreparedPlayback> {
         if let Some(seconds) = position {
             ensure!(
                 seconds.is_finite() && seconds >= 0.,
@@ -239,7 +270,7 @@ impl Server {
             recover_saved_subtitle,
             position,
             options,
-            display_limit,
+            limits,
             requires_transcode,
         )?;
         let (subtitle, needs_trickplay) = match &request {

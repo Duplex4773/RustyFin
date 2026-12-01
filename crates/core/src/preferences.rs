@@ -216,6 +216,9 @@ pub struct Preferences {
     pub transcode_hevc: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub transcode_above_display: bool,
+    /// Automatic limit in bits per second for remote video playback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_streaming_bitrate: Option<std::num::NonZeroU32>,
     pub transcode_codec: crate::jellyfin::TranscodeCodec,
     /// None reads ahead to the end of a finite title.
     #[serde(alias = "windows_buffer_seconds")]
@@ -246,6 +249,7 @@ impl Default for Preferences {
             transcode_av1: false,
             transcode_hevc: false,
             transcode_above_display: false,
+            remote_streaming_bitrate: None,
             transcode_codec: Default::default(),
             playback_buffer_seconds: Some(DEFAULT_BUFFER_SECONDS),
             mel_to_81: true,

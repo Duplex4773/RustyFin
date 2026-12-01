@@ -39,6 +39,8 @@ Hosts that check local decode capabilities can use `Server::prepare_playback_wit
 
 `Server::prepare_playback_with_limits` also accepts an optional `VideoResolution`. Hosts can supply the active playback display's physical dimensions. When the selected finite video exceeds either limit, Jellyfin receives a forced SDR transcode request with both caps. Existing callers can continue using the same preparation APIs.
 
+`Server::prepare_playback_with_stream_limits` additionally accepts `PlaybackLimits::remote_bitrate` in bits per second. With a cap configured, core asks the authenticated owning server whether the current connection is outside its local network. A confirmed remote source above the limit uses a capped transcode. Core can estimate a missing bitrate from file size and runtime. If neither value is available, it enforces the cap through a transcode. A local or unclassified connection follows the caller's existing playback policy. The lower limit wins when a manual bitrate is also selected. A retry from hardware Direct Play carries the confirmed remote cap forward.
+
 `buffering::MpvBufferBudget` provides a forward byte limit and an optional `back_bytes` allowance for remote seekable media. Hosts can apply these as mpv’s forward and back demuxer limits and use the reported buffered ranges for the seekbar.
 
 Use `PlaybackPolicy::RequireCappedServerSdr` for a user-selected bitrate limit. The limit is in bits per second across video and audio. The core forces video and audio encoding and verifies the returned bitrate parameters before adapting the stream.

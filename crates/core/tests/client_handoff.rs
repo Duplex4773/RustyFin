@@ -2,8 +2,8 @@
 use anyhow::Result;
 use rustyfin_core::jellyfin::{
     Account, CatalogQuery, ClientConfig, CredentialStore, MediaChoice, PlaybackEvent,
-    PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection, Server, TranscodeCodec,
-    VideoResolution,
+    PlaybackLimits, PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection, Server,
+    TranscodeCodec, VideoResolution,
 };
 use rustyfin_core::preferences::{self, Preferences, StorageRoots};
 use rustyfin_core::session::SessionReports;
@@ -105,6 +105,94 @@ fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Res
         server.authenticate_by_name(prefix, "fixture-password")?,
         config,
     )
+}
+
+#[test]
+fn remote_bitrate_caps_only_the_owning_remote_connection() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let east = fixture_login(&fixture, temp.path(), "east")?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
+    let options = |policy| PlaybackOptions {
+        policy,
+        ..Default::default()
+    };
+    let rate = |bits| NonZeroU32::new(bits).unwrap();
+    let prepare = |server: &Server, limit, policy| {
+        server.prepare_playback_with_stream_limits(
+            server.item("episode-1")?,
+            None,
+            PlaybackSelection::Explicit(MediaChoice {
+                source: Some("ep-cut-1".into()),
+                audio: Some(3),
+                subtitle: Some(0),
+            }),
+            options(policy),
+            PlaybackLimits {
+                remote_bitrate: Some(limit),
+                display: None,
+            },
+            |_| false,
+        )
+    };
+
+    let local = prepare(&east, rate(2_000_000), PlaybackPolicy::PreferOriginal)?;
+    assert!(matches!(
+        local.request,
+        PlaybackRequest::Original(play) if play.remote_bitrate_limit.is_none()
+            && play.url.path().starts_with("/east/")
+    ));
+    let under = prepare(&west, rate(5_400_000), PlaybackPolicy::PreferOriginal)?;
+    let PlaybackRequest::Original(direct) = under.request else {
+        panic!("A source at the cap should keep Direct Play");
+    };
+    assert_eq!(direct.remote_bitrate_limit, Some(rate(5_400_000)));
+    let fallback = direct.request_server_sdr()?;
+    assert_eq!(fallback.bitrate_limit, Some(rate(5_400_000)));
+
+    let remote = prepare(&west, rate(2_000_000), PlaybackPolicy::PreferOriginal)?;
+    let PlaybackRequest::ServerSdr(sdr) = remote.request else {
+        panic!("A remote source over the cap should transcode");
+    };
+    assert_eq!(sdr.bitrate_limit, Some(rate(2_000_000)));
+    assert_eq!(sdr.resume, 42.);
+    assert_eq!(sdr.source.id, "ep-cut-1");
+    assert_eq!(sdr.audio_index, Some(3));
+    assert_eq!(sdr.subtitle_index, Some(0));
+    assert!(sdr.url.path().starts_with("/west/"));
+    let reporter = sdr.reporter;
+    reporter.report(PlaybackEvent::Started, 42., false)?;
+    reporter.report(PlaybackEvent::Stopped, 43., false)?;
+
+    let manual = prepare(
+        &west,
+        rate(2_000_000),
+        PlaybackPolicy::RequireCappedServerSdr(rate(3_000_000)),
+    )?;
+    assert!(matches!(
+        manual.request,
+        PlaybackRequest::ServerSdr(play) if play.bitrate_limit == Some(rate(2_000_000))
+    ));
+    let calls = fixture.calls();
+    let transcodes: Vec<_> = calls
+        .iter()
+        .filter(|call| call.enable_transcoding == Some(true))
+        .collect();
+    assert_eq!(transcodes.len(), 3);
+    for (call, expected) in transcodes
+        .into_iter()
+        .zip([5_400_000, 2_000_000, 2_000_000])
+    {
+        assert_eq!(call.account, "west");
+        assert_eq!(call.max_streaming_bitrate, Some(expected));
+    }
+    let reports = fixture.reports();
+    assert_eq!(reports.len(), 2);
+    for (owner, _, report) in reports {
+        assert_eq!(owner, "west");
+        assert_eq!(report["PlayMethod"], "Transcode");
+    }
+    Ok(())
 }
 
 #[test]

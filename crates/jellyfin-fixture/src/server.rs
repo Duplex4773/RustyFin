@@ -94,6 +94,7 @@ const MEDIA: &[u8] = include_bytes!("../assets/episode.mkv");
 fn source(id: &str) -> Value {
     let mut source = json!({"Id":match id {"episode-1"=>"ep-cut-1","episode-2"=>"ep-cut-2",_=>"cut"},"Container":"mkv","RunTimeTicks":1200000000,"SupportsDirectPlay":true,"MediaStreams":[{"Type":"Video","Index":0,"Codec":"h264"},{"Type":"Audio","Index":1,"Codec":"aac"}]});
     if id.starts_with("episode-") {
+        source["Bitrate"] = json!(5_400_000);
         // Sidecar-first numbering as returned by Jellyfin 10.11. Inside the MKV the
         // video, English audio, Spanish audio and embedded SRT have indices 0–3.
         source["DefaultAudioStreamIndex"] = json!(ENGLISH_AUDIO);
@@ -236,6 +237,7 @@ fn serve(
         ["System", "Info", "Public"] => {
             json!({"ServerName":prefix,"Id":prefix,"Version":"10.11.0"})
         }
+        ["System", "Endpoint"] => json!({"IsLocal":false,"IsInNetwork":prefix == "east"}),
         ["QuickConnect", "Initiate"] => json!({"Code":"123456","Secret":"pairing"}),
         ["QuickConnect", "Connect"] if query("secret").as_deref() == Some("pairing") => {
             json!({"Authenticated":true})

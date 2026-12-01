@@ -50,9 +50,13 @@ Every fix applied to Main / Windows advances the shared patch number by one, inc
 
 The UI and widgets in the [shared GPUI desktop crate](crates/desktop-ui/README.md) use one renderer. Cargo locks the Sonora GPUI revision, and the vendored GPUI Component 0.11.0 preserves font letter spacing when rendering input gutters. The vendored Windows backend from that revision draws the GPUI overlay above native video child windows. [Sonora GPUI source](https://github.com/sonorahq/gpui/tree/848bff5841bcd87266adf68d297c18d2000e4321)
 
-Enter the server URL, including any reverse-proxy base path. Choose **Use username and password** to sign in directly. For Quick Connect, choose **Get pairing code** and enter the code in a signed-in Jellyfin client. If the server has disabled Quick Connect, RustyFin opens the password form automatically. [Jellyfin Quick Connect](https://jellyfin.org/docs/general/server/quick-connect/)
+Choose **Use username and password** to sign in directly. For Quick Connect, choose **Get pairing code** and enter the code in a signed-in Jellyfin client. If the server has disabled Quick Connect, RustyFin opens the password form automatically. [Jellyfin Quick Connect](https://jellyfin.org/docs/general/server/quick-connect/)
+
+On Windows, Linux and Android, enter the Jellyfin address reachable from your device. For internet access, use the server’s HTTPS address, including its base path if configured. For example, `https://media.example.com/jellyfin`. When adding a home and a remote address, use **Add connection** to save both. Jellyfin must permit remote access for the account. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
 
 ## Playback
+
+On Windows and Linux, **Settings → Video playback → Remote streaming → Maximum remote bitrate** limits online video on connections Jellyfin identifies as remote. The default is **Unlimited**. A source over the limit uses a Jellyfin transcode at or below the selected rate. Local network playback keeps its existing quality settings. A reverse proxy should forward the client IP to Jellyfin so the server can classify the connection. [Jellyfin reverse proxy configuration](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/)
 
 Choose **Standard**, **High** or **Ultra High** under **Settings → Video playback → mpv scaling quality**. The panel lists the exact filter overrides and the current Windows display depth. A new preset takes effect with the next video. Selecting a shader or RTX Video Super Resolution suspends the overrides, and choosing **Off** restores them immediately. The player’s **Performance overlay** shows the preset status and the dither depth used during playback.
 

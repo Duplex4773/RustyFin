@@ -190,6 +190,7 @@ impl Download {
         let mut source = self.source.clone();
         source.path = Some(file.to_string_lossy().into_owned());
         let req = OriginalPlayback {
+            remote_bitrate_limit: None,
             seekable: true,
             frame_rate: self.source.frame_rate(),
             url: local_url(&file)?,
