@@ -49,6 +49,8 @@ pub fn hdr_settings(window: &Window) -> Option<HdrSettings> {
 #[cfg(target_os = "windows")]
 #[path = "../platform/windows/display.rs"]
 mod display;
+#[cfg(windows)]
+pub(crate) use display::hdr_composition;
 #[cfg(target_os = "windows")]
 #[path = "../platform/windows/endpoints.rs"]
 mod endpoints;
@@ -256,6 +258,10 @@ impl Drop for Surface {
 }
 
 pub struct Player {
+    #[cfg(windows)]
+    pub(crate) hdr_composition_task: Option<gpui::Task<()>>,
+    #[cfg(windows)]
+    pub(crate) hdr_composition: bool,
     #[cfg(target_os = "linux")]
     pub render_wake_task: Option<gpui::Task<()>>,
     // The engine must release its presentation resources before destroying the HWND.
@@ -438,6 +444,10 @@ impl Player {
             label,
             opening_request: request.clone(),
             #[cfg(windows)]
+            hdr_composition_task: None,
+            #[cfg(windows)]
+            hdr_composition: false,
+            #[cfg(windows)]
             route_notice: request.startup_notice(),
             #[cfg(target_os = "linux")]
             route_notice,
@@ -537,6 +547,14 @@ impl Player {
             self.keyboard_controls || self.controls.last_activity.elapsed() >= CONTROLS_IDLE;
         self.use_pointer_controls();
         repaint
+    }
+
+    pub(crate) fn video_overlay_tint(&self, rgba: u32) -> u32 {
+        #[cfg(windows)]
+        if self.hdr_composition && !self.audio_only {
+            return crate::ui::theme::hdr_video_overlay_tint(rgba);
+        }
+        rgba
     }
 
     #[cfg(target_os = "linux")]

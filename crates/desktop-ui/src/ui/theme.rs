@@ -58,6 +58,42 @@ pub(super) fn tabular_font() -> Font {
     .clone()
 }
 pub(super) const OSD_GLASS: u32 = (BG << 8) | 0xc7;
+// Windows HDR blends the SDR overlay and native video in linear light. Match
+// the authored SDR material's coverage at diffuse white, keeping its RGB tint.
+#[cfg(any(windows, test))]
+pub(crate) fn hdr_video_overlay_tint(rgba: u32) -> u32 {
+    let [r, g, b, opacity] = rgba.to_be_bytes();
+    if opacity == 0 || opacity == u8::MAX {
+        return rgba;
+    }
+    let alpha = f32::from(opacity) / 255.;
+    let channels = [r, g, b].map(|value| f32::from(value) / 255.);
+    let weights = [0.2126, 0.7152, 0.0722];
+    let luma = |channels: [f32; 3]| {
+        channels
+            .into_iter()
+            .zip(weights)
+            .map(|(channel, weight)| srgb_to_linear(channel) * weight)
+            .sum::<f32>()
+    };
+    let tint = luma(channels);
+    if tint >= 1. {
+        return rgba;
+    }
+    let sdr_result = channels.map(|channel| 1. - alpha * (1. - channel));
+    let opacity = (255. * (1. - luma(sdr_result)) / (1. - tint)).round() as u8;
+    u32::from_be_bytes([r, g, b, opacity])
+}
+
+#[cfg(any(windows, test))]
+fn srgb_to_linear(value: f32) -> f32 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
 pub(super) const OSD_RADIUS: f32 = 14.;
 pub(super) const OSD_MARGIN_X: f32 = 24.;
 pub(super) const OSD_MARGIN_BOTTOM: f32 = 20.;
@@ -215,7 +251,35 @@ pub(crate) fn apply(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON_FONT, ICON_FONT_BYTES, OSD_ICON};
+    use super::{
+        DOCK_GLASS, ICON_FONT, ICON_FONT_BYTES, OSD_GLASS, OSD_ICON, PANEL_GLASS,
+        hdr_video_overlay_tint, srgb_to_linear,
+    };
+
+    #[test]
+    fn hdr_overlay_matches_sdr_coverage_at_diffuse_white() {
+        for color in [DOCK_GLASS, OSD_GLASS, PANEL_GLASS] {
+            let [r, g, b, alpha] = color.to_be_bytes();
+            let [adjusted_r, adjusted_g, adjusted_b, adjusted_alpha] =
+                hdr_video_overlay_tint(color).to_be_bytes();
+            assert_eq!([r, g, b], [adjusted_r, adjusted_g, adjusted_b]);
+            assert!(adjusted_alpha > alpha);
+            let coverage = f32::from(alpha) / 255.;
+            let adjusted = f32::from(adjusted_alpha) / 255.;
+            let mut luminance_difference = 0.;
+            for (channel, weight) in [r, g, b].into_iter().zip([0.2126, 0.7152, 0.0722]) {
+                let channel = f32::from(channel) / 255.;
+                let sdr = srgb_to_linear(1. - coverage * (1. - channel));
+                let hdr = 1. - adjusted * (1. - srgb_to_linear(channel));
+                luminance_difference += (sdr - hdr) * weight;
+                assert!((sdr - hdr).abs() < 0.015, "{color:08x}: {sdr} vs {hdr}");
+            }
+            assert!(luminance_difference.abs() < 0.002, "{color:08x}");
+        }
+        for color in [0x0f101600, 0x0f1016ff, 0xffffff30] {
+            assert_eq!(hdr_video_overlay_tint(color), color);
+        }
+    }
     #[cfg(target_os = "linux")]
     use gpui::{FontFallbacks, FontRun};
     use gpui::{RenderGlyphParams, font, point, px};

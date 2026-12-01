@@ -44,8 +44,8 @@ fn transport_button(id: &'static str, code: &'static str) -> Stateful<Div> {
         .hover(|d| d.bg(rgba(0xffffff2a)))
 }
 
-fn osd_glass(panel: Div) -> Div {
-    osd_surface(panel.backdrop_blur(px(8.)))
+fn osd_glass(panel: Div, p: &Player) -> Div {
+    osd_surface(panel.backdrop_blur(px(8.))).bg(rgba(p.video_overlay_tint(OSD_GLASS)))
 }
 
 fn dock_backdrop_blur() -> bool {
@@ -662,7 +662,7 @@ impl Library {
     }
 
     fn playback_title(&self, p: &Player, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut view = osd_glass(div())
+        let mut view = osd_glass(div(), p)
             .max_w(px((width - 2. * OSD_MARGIN_X).min(700.).max(1.)))
             .py(px(5.))
             .pl(px(5.))
@@ -819,7 +819,7 @@ impl Library {
             .child(utility);
         osd_surface(div().occlude())
             .when(dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)))
-            .bg(rgba(DOCK_GLASS))
+            .bg(rgba(p.video_overlay_tint(DOCK_GLASS)))
             .border_color(rgba(0xffffff30))
             .flex_none()
             .mx(px(OSD_MARGIN_X))
@@ -871,10 +871,10 @@ impl Library {
         Some(
             pill("skip-intro-or-credits", label, Some(NEXT), false)
                 .occlude()
-                .bg(rgba(0x171c22af))
+                .bg(rgba(p.video_overlay_tint(0x171c22af)))
                 .border_1()
                 .border_color(rgba(0xffffff60))
-                .hover(|d| d.bg(rgba(0x262b33dc)))
+                .hover(|d| d.bg(rgba(p.video_overlay_tint(0x262b33dc))))
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(player) = &s.player
                         && end > player.status.position
@@ -1034,7 +1034,7 @@ impl Library {
             if p.silent_audio_output() {
                 let message = "No audio device available. Video is playing without sound.";
                 upper = upper.child(
-                    osd_glass(div())
+                    osd_glass(div(), p)
                         .max_w(px((width - 2. * OSD_MARGIN_X).min(390.)))
                         .px_3()
                         .py_2()
@@ -1049,7 +1049,7 @@ impl Library {
                 .split_once('\n')
                 .map_or((message, None), |(a, b)| (a, Some(b)));
             upper = upper.child(
-                osd_glass(div())
+                osd_glass(div(), p)
                     .max_w(px((width - 2. * OSD_MARGIN_X).min(390.)))
                     .px_3()
                     .py_2()
@@ -1107,7 +1107,7 @@ impl Library {
                     .opacity(chrome_opacity),
             );
             if !p.panel_open
-                && let Some(preview) = self.episode_preview(width)
+                && let Some(preview) = self.episode_preview(p, width)
             {
                 root = root.child(preview.opacity(chrome_opacity));
             }

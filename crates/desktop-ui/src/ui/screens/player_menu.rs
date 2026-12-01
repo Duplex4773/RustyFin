@@ -1188,11 +1188,11 @@ impl Library {
                 .flex_col()
                 .overflow_hidden()
                 .rounded(px(16.))
-                .bg(rgba(if page.episode_drawer() {
+                .bg(rgba(p.video_overlay_tint(if page.episode_drawer() {
                     (SURFACE << 8) | 0xe8
                 } else {
                     PANEL_GLASS
-                }))
+                })))
                 .border_1()
                 .border_color(rgba(HOVER_EDGE))
                 .child(header)

@@ -75,7 +75,7 @@ impl Library {
         Some((direction, self.episode_target(direction)?))
     }
 
-    pub(super) fn episode_preview(&self, width: f32) -> Option<Div> {
+    pub(super) fn episode_preview(&self, p: &Player, width: f32) -> Option<Div> {
         let (direction, item) = self.active_episode_preview()?;
         let image = self.artwork.get(item.landscape()).map(img).or_else(|| {
             self.downloads.playing.as_ref()?;
@@ -114,7 +114,7 @@ impl Library {
                 .rounded(px(12.))
                 .border_1()
                 .border_color(rgba(0xffffff45))
-                .bg(rgba(0x11161beb))
+                .bg(rgba(p.video_overlay_tint(0x11161beb)))
                 .child(
                     div()
                         .w(px(120.))

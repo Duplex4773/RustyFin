@@ -2640,7 +2640,13 @@ fn create_swap_chain_for_composition(
         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
         Flags: 0,
     };
-    Ok(unsafe { dxgi_factory.CreateSwapChainForComposition(device, &desc, None)? })
+    let chain = unsafe { dxgi_factory.CreateSwapChainForComposition(device, &desc, None)? };
+    // GPUI paints SDR. DWM maps this surface to the display's SDR white level
+    // independently of the native video window behind it.
+    if let Ok(chain3) = chain.cast::<IDXGISwapChain3>() {
+        unsafe { chain3.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) }.log_err();
+    }
+    Ok(chain)
 }
 
 fn create_swap_chain(

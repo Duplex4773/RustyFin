@@ -248,7 +248,7 @@ impl Library {
             .rounded(px(12.))
             .border_1()
             .border_color(rgba(0xffffff32))
-            .bg(rgba(0x101419df))
+            .bg(rgba(p.video_overlay_tint(0x101419df)))
             .flex()
             .flex_col()
             .gap_2()

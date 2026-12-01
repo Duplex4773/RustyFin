@@ -11,6 +11,36 @@ use windows::{
     core::PCWSTR,
 };
 
+/// Detect the compositor mode, independently of the media stream's format.
+pub(crate) fn hdr_composition(hwnd: HWND) -> Option<bool> {
+    use windows::{
+        Win32::Graphics::Dxgi::{
+            Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, CreateDXGIFactory1, IDXGIFactory1,
+            IDXGIOutput6,
+        },
+        core::Interface,
+    };
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+    if monitor.is_invalid() {
+        return None;
+    }
+    // Use a fresh factory so changes to Windows HDR on the same monitor are visible.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+    for adapter in (0..).map_while(|index| unsafe { factory.EnumAdapters1(index) }.ok()) {
+        for output in (0..).map_while(|index| unsafe { adapter.EnumOutputs(index) }.ok()) {
+            let Ok(output) = output.cast::<IDXGIOutput6>() else {
+                continue;
+            };
+            if let Ok(desc) = unsafe { output.GetDesc1() }
+                && desc.Monitor == monitor
+            {
+                return Some(desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+            }
+        }
+    }
+    None
+}
+
 fn output_mode(
     metadata: DisplayWireFormatHdrMetadata,
     eotf: DisplayWireFormatEotf,

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.44 - 2026-12-01
+
+- Keep the Windows GPUI surface in SDR while the video renderer uses its own output mode. Compensate translucent player surfaces on active HDR displays to keep their contrast closer to the SDR appearance.
+
 ## 0.1.43 - 2026-12-01
 
 - Sort progressive Search sections by category and server, keep focus as late results arrive, and use compact server labels.
