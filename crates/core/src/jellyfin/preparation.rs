@@ -46,6 +46,40 @@ pub struct PlaybackOptions {
     pub transcode_codec: TranscodeCodec,
 }
 
+/// Maximum encoded video dimensions in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoResolution {
+    pub width: NonZeroU32,
+    pub height: NonZeroU32,
+}
+
+impl VideoResolution {
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        Some(Self {
+            width: NonZeroU32::new(width)?,
+            height: NonZeroU32::new(height)?,
+        })
+    }
+
+    pub fn exceeded_by(self, source: &Source) -> bool {
+        let mut video = source
+            .media_streams
+            .iter()
+            .flatten()
+            .filter(|stream| stream.kind == "Video" && !stream.is_attached_pic);
+        video
+            .clone()
+            .find(|stream| stream.is_default)
+            .or_else(|| video.next())
+            .is_some_and(|stream| {
+                stream.width.is_some_and(|width| width > self.width.get())
+                    || stream
+                        .height
+                        .is_some_and(|height| height > self.height.get())
+            })
+    }
+}
+
 /// One negotiated playback session. Only report the session that actually plays.
 pub enum PlaybackRequest {
     Original(OriginalPlayback),
@@ -160,6 +194,27 @@ impl Server {
         options: PlaybackOptions,
         requires_transcode: impl FnOnce(&Source) -> bool,
     ) -> Result<PreparedPlayback> {
+        self.prepare_playback_with_limits(
+            item,
+            position,
+            selected,
+            options,
+            None,
+            requires_transcode,
+        )
+    }
+
+    /// Apply a display limit to the resolved finite video edition. A source that
+    /// exceeds either dimension is transcoded before any original bytes are opened.
+    pub fn prepare_playback_with_limits(
+        &self,
+        item: Item,
+        position: Option<f64>,
+        selected: PlaybackSelection,
+        options: PlaybackOptions,
+        display_limit: Option<VideoResolution>,
+        requires_transcode: impl FnOnce(&Source) -> bool,
+    ) -> Result<PreparedPlayback> {
         if let Some(seconds) = position {
             ensure!(
                 seconds.is_finite() && seconds >= 0.,
@@ -184,6 +239,7 @@ impl Server {
             recover_saved_subtitle,
             position,
             options,
+            display_limit,
             requires_transcode,
         )?;
         let (subtitle, needs_trickplay) = match &request {

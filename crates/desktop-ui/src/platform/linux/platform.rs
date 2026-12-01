@@ -9,6 +9,61 @@ pub fn display_label(_: DisplayId) -> Option<String> {
     None
 }
 
+pub(super) fn playback_display_resolution(
+    window: &Window,
+    cx: &gpui::App,
+) -> Option<crate::jellyfin::VideoResolution> {
+    use crate::jellyfin::VideoResolution;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Wayland(_) => {
+            // GPUI exposes the assigned output's mode in logical pixels at the window's scale.
+            let size = window.display(cx)?.bounds().size;
+            let scale = window.scale_factor();
+            VideoResolution::new(
+                (f32::from(size.width) * scale).round() as u32,
+                (f32::from(size.height) * scale).round() as u32,
+            )
+        }
+        RawWindowHandle::Xcb(handle) => x11_display_resolution(handle.window.get()),
+        RawWindowHandle::Xlib(handle) => x11_display_resolution(handle.window.try_into().ok()?),
+        _ => None,
+    }
+}
+
+fn x11_display_resolution(window: u32) -> Option<crate::jellyfin::VideoResolution> {
+    use x11rb::protocol::{randr, xproto};
+
+    let (connection, _) = x11rb::connect(None).ok()?;
+    let bounds = xproto::get_geometry(&connection, window)
+        .ok()?
+        .reply()
+        .ok()?;
+    let center = xproto::translate_coordinates(
+        &connection,
+        window,
+        bounds.root,
+        (bounds.width / 2) as i16,
+        (bounds.height / 2) as i16,
+    )
+    .ok()?
+    .reply()
+    .ok()?;
+    let monitors = randr::get_monitors(&connection, bounds.root, true)
+        .ok()?
+        .reply()
+        .ok()?;
+    let within = |coordinate: i16, origin: i16, length: u16| {
+        (0..i32::from(length)).contains(&(i32::from(coordinate) - i32::from(origin)))
+    };
+    let monitor = monitors.monitors.iter().find(|monitor| {
+        within(center.dst_x, monitor.x, monitor.width)
+            && within(center.dst_y, monitor.y, monitor.height)
+    })?;
+    crate::jellyfin::VideoResolution::new(monitor.width.into(), monitor.height.into())
+}
+
 pub fn hdr_settings(_: &Window) -> Option<HdrSettings> {
     None
 }

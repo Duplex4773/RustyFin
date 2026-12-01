@@ -31,6 +31,7 @@ impl TranscodeCodec {
 /// Renderer URLs carry credentials and must stay out of logs and views.
 pub struct SdrPlayback {
     pub codec: TranscodeCodec,
+    pub resolution_limit: Option<VideoResolution>,
     pub url: Url,
     pub session: String,
     pub reporter: PlaybackReporter,
@@ -128,6 +129,7 @@ impl OriginalPlayback {
                 transcode_codec: codec,
                 ..Default::default()
             },
+            None,
         )
     }
 }
@@ -141,6 +143,7 @@ impl Server {
         subtitle: Option<Stream>,
         resume: f64,
         options: PlaybackOptions,
+        resolution_limit: Option<VideoResolution>,
     ) -> Result<SdrPlayback> {
         let account = self.account.as_ref().context("Sign in before playback.")?;
         let codec = options.transcode_codec;
@@ -156,6 +159,17 @@ impl Server {
             .filter(|_| !burn_subtitle)
             .map(|track| self.subtitle_url(item, edition, track))
             .transpose()?;
+        let mut video_conditions = vec![json!({
+            "Property": "VideoRangeType", "Condition": "Equals", "Value": "SDR", "IsRequired": true
+        })];
+        if let Some(limit) = resolution_limit {
+            for (property, value) in [("Width", limit.width), ("Height", limit.height)] {
+                video_conditions.push(json!({
+                    "Property": property, "Condition": "LessThanEqual",
+                    "Value": value.to_string(), "IsRequired": true
+                }));
+            }
+        }
 
         #[derive(Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -187,9 +201,8 @@ impl Server {
                     // Older libavformat versions can hit EOF when seeking Jellyfin's
                     // fragmented MP4 HEVC playlist. MPEG-TS keeps hardware HEVC seekable.
                     "Container": HLS_SEGMENT_CONTAINER, "VideoCodec": codec.jellyfin_name(), "AudioCodec": "aac"}],
-                "CodecProfiles": [{"Type": "Video", "Codec": codec.jellyfin_name(), "Conditions": [
-                    {"Property": "VideoRangeType", "Condition": "Equals", "Value": "SDR", "IsRequired": true}
-                ]}]
+                "CodecProfiles": [{"Type": "Video", "Codec": codec.jellyfin_name(),
+                    "Conditions": video_conditions}]
             }
         }))).context("Jellyfin could not negotiate an SDR stream.")?;
         let path = info
@@ -215,6 +228,7 @@ impl Server {
             &path,
             &account.token,
             options,
+            resolution_limit,
         )?;
         let reporter = PlaybackReporter {
             server: self.clone(),
@@ -224,6 +238,7 @@ impl Server {
         };
         Ok(SdrPlayback {
             codec,
+            resolution_limit,
             url,
             session,
             reporter,
@@ -245,6 +260,7 @@ fn sdr_url(
     path: &str,
     token: &str,
     playback: PlaybackOptions,
+    resolution_limit: Option<VideoResolution>,
 ) -> Result<Url> {
     let codec = playback.transcode_codec;
     let same_id = |left: &str, right: &str| {
@@ -318,6 +334,9 @@ fn sdr_url(
     if let Some(limit) = playback.policy.bitrate_limit() {
         verify_bitrate(&url, limit)?;
     }
+    if let Some(limit) = resolution_limit {
+        cap_resolution(&mut url, limit)?;
+    }
     let options: Vec<_> = url
         .query_pairs()
         .into_owned()
@@ -347,6 +366,46 @@ fn sdr_url(
             ("api_key", token),
         ]);
     Ok(url)
+}
+
+fn cap_resolution(url: &mut Url, limit: VideoResolution) -> Result<()> {
+    let mut retained = Vec::new();
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    for (key, value) in url.query_pairs() {
+        let dimension = if key.eq_ignore_ascii_case("MaxWidth") {
+            &mut width
+        } else if key.eq_ignore_ascii_case("MaxHeight") {
+            &mut height
+        } else {
+            retained.push((key.into_owned(), value.into_owned()));
+            continue;
+        };
+        ensure!(
+            dimension.is_none(),
+            "Jellyfin returned conflicting video dimensions."
+        );
+        *dimension = Some(
+            value
+                .parse()
+                .context("Jellyfin returned an invalid video dimension.")?,
+        );
+    }
+    // Retain tighter server caps. Explicitly supply the limits for an older server
+    // that omits the profile conditions from the returned HLS URL.
+    let capped = |offered: Option<u32>, limit: NonZeroU32| {
+        offered
+            .filter(|value| *value > 0)
+            .unwrap_or(limit.get())
+            .min(limit.get())
+            .to_string()
+    };
+    url.query_pairs_mut()
+        .clear()
+        .extend_pairs(retained)
+        .append_pair("MaxWidth", &capped(width, limit.width))
+        .append_pair("MaxHeight", &capped(height, limit.height));
+    Ok(())
 }
 
 fn verify_bitrate(url: &Url, limit: NonZeroU32) -> Result<()> {
@@ -406,6 +465,7 @@ mod tests {
                 path,
                 "fixture-secret",
                 PlaybackOptions::default(),
+                None,
             )
         };
         let path = "/videos/75b839f6-c697-2c62-5fa3-30c1638e975d/master.m3u8?VideoCodec=h264&ApiKey=returned&allowVideoStreamCopy=true";
@@ -443,6 +503,7 @@ mod tests {
                     transcode_codec: TranscodeCodec::H265,
                     ..Default::default()
                 },
+                None,
             )
         };
         let path = "/Videos/id/master.m3u8?VideoCodec=hevc";

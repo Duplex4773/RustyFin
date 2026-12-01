@@ -45,6 +45,12 @@ pub(super) fn display_frequency(window: HWND) -> Option<u32> {
     let hz = mode(&monitor_device(monitor)?, ENUM_CURRENT_SETTINGS)?.dmDisplayFrequency;
     (hz > 1).then_some(hz)
 }
+
+pub(super) fn display_resolution(window: HWND) -> Option<crate::jellyfin::VideoResolution> {
+    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+    let mode = mode(&monitor_device(monitor)?, ENUM_CURRENT_SETTINGS)?;
+    crate::jellyfin::VideoResolution::new(mode.dmPelsWidth, mode.dmPelsHeight)
+}
 fn same_format(a: &DEVMODEW, b: &DEVMODEW) -> bool {
     a.dmPelsWidth == b.dmPelsWidth
         && a.dmPelsHeight == b.dmPelsHeight

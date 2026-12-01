@@ -159,6 +159,7 @@ pub struct PlayRequest {
     pub allow_passthrough: bool,
     pub start_paused: bool,
     pub bitrate_limit: Option<std::num::NonZeroU32>,
+    pub resolution_limit: Option<VideoResolution>,
 }
 impl PlayRequest {
     fn new(original: OriginalPlayback, route: Route) -> Self {
@@ -170,11 +171,15 @@ impl PlayRequest {
             allow_passthrough: true,
             start_paused: false,
             bitrate_limit: None,
+            resolution_limit: None,
         }
     }
 
     pub fn from_server_sdr(sdr: SdrPlayback) -> Self {
-        Self::new(sdr.into_renderer_input(), Route::ServerSdr)
+        let resolution_limit = sdr.resolution_limit;
+        let mut request = Self::new(sdr.into_renderer_input(), Route::ServerSdr);
+        request.resolution_limit = resolution_limit;
+        request
     }
 
     pub fn restore_position(&mut self, state: rustyfin_core::session::ResumeState) {

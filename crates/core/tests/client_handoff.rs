@@ -3,6 +3,7 @@ use anyhow::Result;
 use rustyfin_core::jellyfin::{
     Account, CatalogQuery, ClientConfig, CredentialStore, MediaChoice, PlaybackEvent,
     PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection, Server, TranscodeCodec,
+    VideoResolution,
 };
 use rustyfin_core::preferences::{self, Preferences, StorageRoots};
 use rustyfin_core::session::SessionReports;
@@ -352,6 +353,108 @@ fn playback_policy_can_negotiate_sdr_without_a_direct_play_session() -> Result<(
         ]
     );
     assert_eq!(fixture.reports().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn display_limit_only_transcodes_oversized_video_and_combines_with_bitrate() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
+    let item = west.item("episode-1")?;
+    let choice = || {
+        PlaybackSelection::Explicit(MediaChoice {
+            source: Some("ep-cut-1".into()),
+            audio: Some(3),
+            subtitle: Some(0),
+        })
+    };
+    let prepare = |width, height, policy| {
+        west.prepare_playback_with_limits(
+            item.clone(),
+            Some(42.),
+            choice(),
+            PlaybackOptions {
+                policy,
+                ..Default::default()
+            },
+            VideoResolution::new(width, height),
+            |_| false,
+        )
+    };
+    assert!(matches!(
+        prepare(128, 72, PlaybackPolicy::PreferOriginal)?.request,
+        PlaybackRequest::Original(_)
+    ));
+    let capped = prepare(96, 72, PlaybackPolicy::PreferOriginal)?;
+    let PlaybackRequest::ServerSdr(transcode) = capped.request else {
+        panic!("oversized width must transcode")
+    };
+    assert_eq!(transcode.resume, 42.);
+    assert_eq!(transcode.audio_index, Some(3));
+    assert_eq!(transcode.subtitle_index, Some(0));
+    assert_eq!(transcode.resolution_limit, VideoResolution::new(96, 72));
+    assert_eq!(
+        transcode
+            .url
+            .query_pairs()
+            .find(|(k, _)| k == "MaxWidth")
+            .unwrap()
+            .1,
+        "96"
+    );
+    assert_eq!(
+        transcode
+            .url
+            .query_pairs()
+            .find(|(k, _)| k == "MaxHeight")
+            .unwrap()
+            .1,
+        "72"
+    );
+    transcode
+        .reporter
+        .report(PlaybackEvent::Started, 42., false)?;
+    transcode
+        .reporter
+        .report(PlaybackEvent::Stopped, 46., false)?;
+    let rate = NonZeroU32::new(2_000_000).unwrap();
+    let capped = prepare(128, 64, PlaybackPolicy::RequireCappedServerSdr(rate))?;
+    let PlaybackRequest::ServerSdr(transcode) = capped.request else {
+        panic!("expected a capped transcode")
+    };
+    assert_eq!(transcode.resolution_limit, VideoResolution::new(128, 64));
+    assert!(
+        transcode
+            .url
+            .query_pairs()
+            .any(|(k, v)| k == "VideoBitrate" && v == "1872000")
+    );
+    let limits: Vec<_> = fixture
+        .calls()
+        .into_iter()
+        .filter(|call| call.enable_transcoding == Some(true))
+        .map(|call| {
+            (
+                call.account,
+                call.resolution_limit,
+                call.max_streaming_bitrate,
+            )
+        })
+        .collect();
+    assert_eq!(
+        limits,
+        vec![
+            ("west".into(), Some((96, 72)), Some(i32::MAX as u64)),
+            ("west".into(), Some((128, 64)), Some(2_000_000)),
+        ]
+    );
+    assert!(
+        fixture
+            .reports()
+            .iter()
+            .all(|(owner, _, payload)| owner == "west" && payload["PlayMethod"] == "Transcode")
+    );
     Ok(())
 }
 

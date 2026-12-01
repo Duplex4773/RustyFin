@@ -1,7 +1,7 @@
 use super::captions::Captions;
 use super::*;
 use crate::{
-    jellyfin::{MediaChoice, PlaybackPolicy, PlaybackRequest, Segment},
+    jellyfin::{MediaChoice, PlaybackPolicy, PlaybackRequest, Segment, VideoResolution},
     preferences::{self, Shader},
 };
 use rustyfin_core::session::SessionRules;
@@ -221,6 +221,7 @@ fn prepare(
     selected: crate::jellyfin::PlaybackSelection,
     sdr: Option<crate::player::SdrOutput>,
     policy: PlaybackPolicy,
+    display_limit: Option<VideoResolution>,
 ) -> Result<Prepared> {
     let crate::jellyfin::PreparedMedia {
         mut choice,
@@ -229,7 +230,7 @@ fn prepare(
         segments,
         lyrics,
         warning: preference_warning,
-    } = server.prepare_playback_with_preflight(
+    } = server.prepare_playback_with_limits(
         item,
         position,
         selected,
@@ -237,6 +238,7 @@ fn prepare(
             policy,
             transcode_codec: prefs.transcode_codec,
         },
+        display_limit,
         |source| {
             prefers_transcoding(source, &prefs)
                 || crate::hardware_codecs::preflight(source)
@@ -479,6 +481,7 @@ impl Library {
         self.reset_episode_transition();
         let prefs = self.prefs.clone();
         let sdr = crate::player::sdr_output(w);
+        let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
         let choice = (item.showcase_source.is_some() && self.state.choice.source.is_some()
             && matches!(&self.state.screen, Screen::Detail(i, _) if i.id == item.id && i.origin == item.origin))
             .then(|| crate::jellyfin::PlaybackSelection::Saved(self.state.choice.clone()))
@@ -486,8 +489,67 @@ impl Library {
         self.work(
             w,
             cx,
-            move || prepare(&server, item, position, prefs, choice, sdr, PLAYBACK_POLICY),
+            move || {
+                prepare(
+                    &server,
+                    item,
+                    position,
+                    prefs,
+                    choice,
+                    sdr,
+                    PLAYBACK_POLICY,
+                    display_limit,
+                )
+            },
             Self::play_prepared,
+        );
+    }
+
+    pub(super) fn stream_download(
+        &mut self,
+        download: crate::jellyfin::offline::Download,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(profile) = self.downloads.profile.clone() else {
+            return;
+        };
+        let Some(server) = self.source_server(download.item.origin.as_deref()) else {
+            self.message = "This download’s Jellyfin account is unavailable.".into();
+            cx.notify();
+            return;
+        };
+        let prefs = self.prefs.clone();
+        let sdr = crate::player::sdr_output(w);
+        let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
+        let choice = crate::jellyfin::PlaybackSelection::Saved(MediaChoice {
+            source: Some(download.source.id.clone()),
+            audio: download.audio,
+            subtitle: Some(download.subtitle.unwrap_or(-1)),
+        });
+        self.work(
+            w,
+            cx,
+            move || {
+                let item = download.item_with_progress(&profile)?;
+                prepare(
+                    &server,
+                    item,
+                    None,
+                    prefs,
+                    choice,
+                    sdr,
+                    PLAYBACK_POLICY,
+                    display_limit,
+                )
+            },
+            |this, prepared, w, cx| {
+                this.stop();
+                this.play_prepared(prepared, w, cx)
+            },
         );
     }
 
@@ -563,6 +625,7 @@ impl Library {
         };
         let prefs = self.prefs.clone();
         let sdr = crate::player::sdr_output(w);
+        let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
         let generation = self.generation;
         self.controls.warning.clear();
         self.work(
@@ -577,6 +640,7 @@ impl Library {
                     crate::jellyfin::PlaybackSelection::Profile,
                     sdr,
                     PLAYBACK_POLICY,
+                    display_limit,
                 ))
             },
             move |s, prepared, w, cx| {
@@ -923,6 +987,7 @@ impl Library {
         };
         let prefs = self.prefs.clone();
         let sdr = crate::player::sdr_output(w);
+        let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
         self.work(
             w,
             cx,
@@ -937,6 +1002,7 @@ impl Library {
                     retry
                         .bitrate_limit
                         .map_or(PLAYBACK_POLICY, PlaybackPolicy::RequireCappedServerSdr),
+                    display_limit,
                 )?;
                 prepared.request.restore_position(retry.resume);
                 Ok(prepared)
@@ -1101,6 +1167,7 @@ impl Library {
         let origin = item.origin.clone();
         let prefs = self.prefs.clone();
         let sdr = crate::player::sdr_output(w);
+        let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
         let key = choice.clone();
         let generation = self.generation;
         let active = &player.opening_request;
@@ -1134,6 +1201,7 @@ impl Library {
                     crate::jellyfin::PlaybackSelection::Explicit(key),
                     sdr,
                     policy,
+                    display_limit,
                 ))
             },
             move |s, prepared, w, cx| {

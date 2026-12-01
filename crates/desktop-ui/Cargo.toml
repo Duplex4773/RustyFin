@@ -43,5 +43,6 @@ windows = { version = "0.61", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ash = "0.38"
+x11rb = { version = "0.13.2", features = ["randr"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 gpui_platform = { git = "https://github.com/sonorahq/gpui", rev = "848bff5841bcd87266adf68d297c18d2000e4321", default-features = false, features = ["wayland", "x11"] }

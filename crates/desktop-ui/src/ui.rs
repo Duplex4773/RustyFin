@@ -1588,12 +1588,6 @@ impl Library {
                     }
                     let previous = player.status.clone();
                     match player.poll(window) {
-                        #[cfg(target_os = "linux")]
-                        Err(error) if error.is::<rustyfin_mpv::NativeWindowClosed>() => {
-                            this.stop();
-                            cx.notify();
-                            return false;
-                        }
                         Err(error) => {
                             request = player.opening_request.clone();
                             if player.status.ready && player.status.position.is_finite() {
@@ -1728,10 +1722,6 @@ impl Library {
                                 }
                                 _ => {}
                             }
-                            #[cfg(target_os = "linux")]
-                            let repaint = !player.mpv_owns_presentation();
-                            #[cfg(not(target_os = "linux"))]
-                            let repaint = true;
                             let ticks = (player.status.position * 10_000_000.) as u64;
                             if player.status.ready && !player.status.paused {
                                 this.checkpoint_download(ticks, false, false);
@@ -1755,12 +1745,7 @@ impl Library {
                                     cx,
                                 );
                             }
-                            // A native Wayland video window has its own OSC and frame clock.
-                            // Keep polling and reporting, but do not repaint the GPUI window
-                            // behind it for every progress sample.
-                            if repaint {
-                                cx.notify();
-                            }
+                            cx.notify();
                             return true;
                         }
                     }

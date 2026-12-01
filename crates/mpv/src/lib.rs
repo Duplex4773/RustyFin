@@ -27,10 +27,6 @@ mod commands;
 pub mod diagnostics;
 mod hardware_startup;
 mod metrics;
-#[cfg(target_os = "linux")]
-mod native_window;
-#[cfg(target_os = "linux")]
-pub use native_window::NativeWindowClosed;
 mod observed;
 mod rtx;
 mod scaling;
@@ -266,8 +262,6 @@ pub struct Mpv {
     event: unsafe extern "C" fn(Handle, f64) -> *const Event,
     loaded: bool,
     observed: Option<ObservedPlayback>,
-    #[cfg(target_os = "linux")]
-    native_window: Option<native_window::NativeWindow>,
     video_presented: bool,
     hardware_video_required: bool,
     hardware_video_seen: bool,
@@ -413,8 +407,6 @@ impl Mpv {
                 event,
                 loaded: false,
                 observed: None,
-                #[cfg(target_os = "linux")]
-                native_window: None,
                 video_presented: false,
                 hardware_video_required,
                 hardware_video_seen: false,
@@ -948,17 +940,11 @@ impl Mpv {
                 let e = &*(self.event)(self.handle.as_ptr(), 0.0);
                 match e.id {
                     0 => break,
-                    #[cfg(target_os = "linux")]
-                    1 if self.native_window.is_some() => bail!(NativeWindowClosed),
                     1 => bail!("libmpv shut down before playback completed"),
                     2 if !e.data.is_null() => {
                         let log = &*e.data.cast::<LogMessage>();
                         let message = std::ffi::CStr::from_ptr(log.text).to_string_lossy();
                         let prefix = CStr::from_ptr(log.prefix).to_bytes();
-                        #[cfg(target_os = "linux")]
-                        if let Some(window) = &mut self.native_window {
-                            window.on_log(prefix, &message);
-                        }
                         if prefix == b"vd" {
                             if self.hardware_video_required && !self.hardware_video_seen {
                                 self.hardware_startup.decoder_log(&message, Instant::now());
@@ -1056,10 +1042,6 @@ impl Mpv {
                     },
                     7 if !e.data.is_null() => {
                         let end = &*e.data.cast::<EndFile>();
-                        #[cfg(target_os = "linux")]
-                        if self.native_window.is_some() && matches!(end.reason, 2 | 3) {
-                            bail!(NativeWindowClosed);
-                        }
                         if end.reason == 4 {
                             file_error.get_or_insert(("play", end.error));
                         }

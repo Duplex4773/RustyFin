@@ -21,6 +21,7 @@ pub struct Call {
     pub selected_source: Option<String>,
     pub enable_transcoding: Option<bool>,
     pub max_streaming_bitrate: Option<u64>,
+    pub resolution_limit: Option<(u32, u32)>,
     pub progress: Option<(u64, bool)>,
     pub device: String,
     pub installation: String,
@@ -201,6 +202,18 @@ fn serve(
     let mut body = Vec::new();
     req.as_reader().take(1024 * 1024).read_to_end(&mut body)?;
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let resolution_limit = || {
+        let conditions = body["DeviceProfile"]["CodecProfiles"][0]["Conditions"].as_array()?;
+        let limit = |dimension: &str| -> Option<u32> {
+            conditions.iter().find(|condition| {
+                condition["Property"] == dimension && condition["Condition"] == "LessThanEqual"
+            })?["Value"]
+                .as_str()?
+                .parse()
+                .ok()
+        };
+        limit("Width").zip(limit("Height"))
+    };
     calls.lock().unwrap().push(Call {
         account: prefix.into(),
         route: route.clone(),
@@ -209,6 +222,7 @@ fn serve(
             .or_else(|| body["MediaSourceId"].as_str().map(str::to_owned)),
         enable_transcoding: body["EnableTranscoding"].as_bool(),
         max_streaming_bitrate: body["MaxStreamingBitrate"].as_u64(),
+        resolution_limit: resolution_limit(),
         progress: body["PlaybackPositionTicks"]
             .as_u64()
             .zip(body["Played"].as_bool()),

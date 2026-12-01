@@ -34,7 +34,7 @@ pub mod playlists;
 mod preparation;
 pub use preparation::{
     PlaybackOptions, PlaybackPolicy, PlaybackRequest, PlaybackSelection, PlaybackWarning,
-    PreparedMedia, PreparedPlayback, next_title,
+    PreparedMedia, PreparedPlayback, VideoResolution, next_title,
 };
 pub mod recommendations;
 pub mod search;
@@ -632,6 +632,7 @@ impl Server {
             false,
             None,
             PlaybackOptions::default(),
+            None,
             |_| false,
         )?
         .0
@@ -645,6 +646,7 @@ impl Server {
         recover_saved_subtitle: bool,
         position: Option<f64>,
         options: PlaybackOptions,
+        display_limit: Option<VideoResolution>,
         requires_transcode: impl FnOnce(&Source) -> bool,
     ) -> Result<(PlaybackRequest, Option<PlaybackWarning>)> {
         let policy = options.policy;
@@ -697,7 +699,15 @@ impl Server {
                 .or_else(|| sources.first())
                 .context("Jellyfin supplied no media sources.")?,
         };
+        let resolution_limit = display_limit.filter(|limit| {
+            policy != PlaybackPolicy::DirectPlayOnly
+                && !source.requires_opening
+                && !source.is_infinite_stream
+                && !matches!(item.kind.as_str(), "TvChannel" | "Audio")
+                && limit.exceeded_by(source)
+        });
         let use_sdr = no_compatible_stream
+            || resolution_limit.is_some()
             || policy.requires_transcode()
             || (policy == PlaybackPolicy::PreferOriginal
                 && !source.requires_opening
@@ -766,6 +776,7 @@ impl Server {
                 subtitle,
                 resume,
                 options,
+                resolution_limit,
             )?;
             return Ok((PlaybackRequest::ServerSdr(request), warning));
         }

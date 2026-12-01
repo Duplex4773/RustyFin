@@ -698,6 +698,15 @@ impl Library {
                 let (quality, bitrate) =
                     playback_quality(request.server_tone_mapped(), request.source.bitrate);
                 let mut rows = vec![readout("Current", quality).into_any_element()];
+                if let Some(limit) = request.resolution_limit {
+                    rows.push(
+                        readout(
+                            "Resolution limit",
+                            format!("{} × {}", limit.width, limit.height),
+                        )
+                        .into_any_element(),
+                    );
+                }
                 if let Some(bitrate) = bitrate {
                     rows.push(readout("Bitrate", bitrate).into_any_element());
                 }
@@ -717,7 +726,17 @@ impl Library {
                     }
                     rows.extend(std::iter::once(None).chain(limits.map(Some)).map(|limit| {
                         let selected = request.bitrate_limit == limit;
-                        let name = limit.map_or_else(|| "Original".into(), bitrate_limit_label);
+                        let name = limit.map_or_else(
+                            || {
+                                if request.resolution_limit.is_some() {
+                                    "No bitrate limit"
+                                } else {
+                                    "Original"
+                                }
+                                .into()
+                            },
+                            bitrate_limit_label,
+                        );
                         let row = selection(
                             (
                                 "bitrate-limit",

@@ -2,11 +2,14 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.32 - 2026-12-01
+
+- Restore embedded playback on Linux Wayland after frame drops persisted with the mpv-owned window.
+- Add **Transcode above display resolution** to desktop Video playback settings. Jellyfin transcodes oversized streams to fit the current display in physical pixels. Downloaded videos can use **Stream from Jellyfin** or play the original offline.
+
 ## 0.1.31 - 2026-12-01
 
-- Give mpv ownership of Wayland video presentation through its native `gpu-next` window. This removes RustyFin's per-frame GPU readback and EGL swap loop from Wayland playback while retaining hardware-only decode, Jellyfin reporting, track and shader choices, resume, buffering and fallback policy.
-- Keep the RustyFin host polling playback and saving progress without repainting the GPUI window behind native video for every progress sample. Native keyboard, mouse and OSC controls cover playback, seeking, tracks, volume, fullscreen and returning to the library.
-- Keep the existing embedded presentation path on X11 and leave Windows and Android playback unchanged.
+- Tested an mpv-owned Wayland playback window and presentation clock. The frame drops persisted on the affected laptop and 0.1.32 restores embedded playback.
 
 ## 0.1.30 - 2026-11-30
 

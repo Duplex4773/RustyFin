@@ -423,6 +423,13 @@ impl Library {
         let video_codecs = rows([
             setting(
                 VIDEO,
+                "Transcode above display resolution",
+                "Ask Jellyfin to fit oversized video to this display. For downloads, use Stream from Jellyfin.",
+                self.prefs.transcode_above_display,
+                |p| &mut p.transcode_above_display,
+            ),
+            setting(
+                VIDEO,
                 "Transcode AV1",
                 "Ask Jellyfin to convert AV1 even when hardware playback is available.",
                 self.prefs.transcode_av1,
