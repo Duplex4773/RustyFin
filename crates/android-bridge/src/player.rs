@@ -46,6 +46,27 @@ fn surfaces() -> &'static Mutex<HashMap<u64, GlobalRef>> {
     SURFACES.get_or_init(Mutex::default)
 }
 
+fn ffmpeg_library() -> Result<Library, libloading::Error> {
+    unsafe { Library::new("libffmpeg.so").or_else(|_| Library::new("libavcodec.so")) }
+}
+
+#[uniffi::export]
+pub fn software_video_decoders(names: Vec<String>) -> Option<Vec<String>> {
+    let library = ffmpeg_library().ok()?;
+    type FindDecoder = unsafe extern "C" fn(*const c_char) -> *const c_void;
+    let find_decoder: Symbol<FindDecoder> =
+        unsafe { library.get(b"avcodec_find_decoder_by_name") }.ok()?;
+    Some(
+        names
+            .into_iter()
+            .filter(|name| {
+                CString::new(name.as_str())
+                    .is_ok_and(|name| unsafe { !find_decoder(name.as_ptr()).is_null() })
+            })
+            .collect(),
+    )
+}
+
 // FFmpeg's Android bridge retains access to the VM for platform codecs and audio.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_org_rustyfin_app_NativeSurface_configure(
@@ -60,7 +81,7 @@ pub extern "system" fn Java_org_rustyfin_app_NativeSurface_configure(
         let vm = env.get_java_vm()?;
         let context = env.new_global_ref(context)?;
         unsafe {
-            let ffmpeg = Library::new("libffmpeg.so").or_else(|_| Library::new("libavcodec.so"))?;
+            let ffmpeg = ffmpeg_library()?;
             type SetJni = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
             let set_vm: Symbol<SetJni> = ffmpeg.get(b"av_jni_set_java_vm")?;
             let set_context: Symbol<SetJni> = ffmpeg.get(b"av_jni_set_android_app_ctx")?;
@@ -102,13 +123,13 @@ struct Renderer(Mpv);
 
 #[derive(Clone, Copy)]
 enum VideoOutput {
-    Gpu,
+    Gpu { hardware: bool },
     DolbyVisionSdr,
     Native,
 }
 
 impl VideoOutput {
-    fn for_request(request: &OriginalPlayback, native: bool) -> Self {
+    fn for_request(request: &OriginalPlayback, native: bool, hardware: bool) -> Self {
         let facts =
             VideoFacts::from_streams(request.source.media_streams.as_deref().unwrap_or(&[]));
         if facts.dolby.is_some_and(|dolby| {
@@ -118,16 +139,16 @@ impl VideoOutput {
             // Profile 5 needs its RPU for color conversion. Keep it with the software decoder
             // and let libplacebo reshape the Dolby Vision signal before mapping it to SDR.
             Self::DolbyVisionSdr
-        } else if native {
+        } else if native && hardware {
             Self::Native
         } else {
-            Self::Gpu
+            Self::Gpu { hardware }
         }
     }
 
     fn mpv_name(self) -> &'static str {
         match self {
-            Self::Gpu => "gpu",
+            Self::Gpu { .. } => "gpu",
             Self::DolbyVisionSdr => "gpu-next",
             Self::Native => "mediacodec_embed",
         }
@@ -137,8 +158,8 @@ impl VideoOutput {
         match self {
             // Prefer the SurfaceTexture path. mpv can try copy-back or software
             // if the codec or the device cannot use it.
-            Self::Gpu => "mediacodec,mediacodec-copy",
-            Self::DolbyVisionSdr => "no",
+            Self::Gpu { hardware: true } => "mediacodec,mediacodec-copy",
+            Self::Gpu { hardware: false } | Self::DolbyVisionSdr => "no",
             Self::Native => "mediacodec",
         }
     }
@@ -385,6 +406,7 @@ pub struct PlaybackMetrics {
     pub fps: Option<String>,
     pub decoder: Option<String>,
     pub dropped: Option<String>,
+    pub decoder_dropped: Option<String>,
     pub buffer: Option<String>,
 }
 
@@ -626,12 +648,13 @@ impl Prepared {
     pub fn player(
         &self,
         native: bool,
+        hardware: bool,
         options: Option<PlaybackOptions>,
         shader_directory: String,
         queue: Vec<Title>,
     ) -> Arc<Player> {
         let request = self.request.clone();
-        let output = VideoOutput::for_request(&request, native);
+        let output = VideoOutput::for_request(&request, native, hardware);
         Arc::new(Player(Mutex::new(Session {
             renderer: None,
             rules: SessionRules::default(),
@@ -1124,6 +1147,7 @@ impl Player {
                     fps: metric(Metric::SourceFps),
                     decoder: metric(Metric::Decoder),
                     dropped: metric(Metric::DroppedFrames),
+                    decoder_dropped: renderer.text(c"decoder-frame-drop-count"),
                     buffer: metric(Metric::BufferDuration),
                 }
             }),

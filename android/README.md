@@ -12,7 +12,7 @@ Downloads can be queued, paused, resumed, and played from the Downloads screen. 
 
 Discover shows featured artwork and shelves from the shared Home feeds, including direct resume from **Continue Watching**. Use **See all** to open a shelf. Search covers movies, shows, episodes, people and videos. **All servers** groups hits by their library, including when servers use the same item IDs. Collections shows the selected library's Jellyfin box sets and opens their member titles.
 
-Settings apply to the browsed profile. They include playback defaults, poster density, Discover shelves and search scope. **External services** validates Seerr, AniList and MDBList connections and saves their credentials with Android Keystore encryption. **Export settings** and **Import settings** use Android's document picker and the version 1 RustyFin preferences format. Account and service credentials stay in the device's private storage.
+Profile settings include autoplay, subtitle size, poster density, Discover shelves and search scope. **External services** validates Seerr, AniList and MDBList connections and saves their credentials with Android Keystore encryption. **Export settings** and **Import settings** use Android's document picker and the version 1 RustyFin preferences format. Account and service credentials stay in the device's private storage.
 
 ## Landscape playback controls
 
@@ -22,7 +22,9 @@ The timeline shows played progress, cached ranges and chapter marks with a 48 dp
 
 Open **Settings** during playback for speed, framing, audio and subtitle sync, volume, the sleep timer, original-file details and playback metrics. The GPU renderer supports the bundled Sharpen and Soften shaders. The native MediaCodec route keeps its surface-based framing. Opening or dismissing the sheet preserves the current pause state. Tap the picture to hide or reveal the controls. When touch lock is on, tap the picture to reveal **Unlock controls**.
 
-The standard GPU player asks libmpv for Android MediaCodec decoding. libmpv tries direct output first, then MediaCodec copy-back or software when needed. **Quality** shows the active decoder once video is ready. [libmpv hardware decoding options](https://mpv.io/manual/stable/#options-hwdec)
+Under **Settings → Video playback → Video decoder**, choose **Prefer hardware** or **Software only** for new playback sessions. This preference is saved on the device and applies to all accounts. **Prefer hardware** asks libmpv to try MediaCodec direct output, then MediaCodec copy-back or software when needed. **Software only** uses the GPU renderer with the software decoder. **Codec compatibility** compares the handset's advertised hardware codecs with the decoders bundled in RustyFin. Android versions below 10 show unknown hardware status for codecs the app can send to MediaCodec. [libmpv hardware decoding options](https://mpv.io/manual/stable/#options-hwdec)
+
+**Quality** shows the active decoder once video is ready. The optional performance overlay shows separate libmpv output and decoder drop counters when available.
 
 Dolby Vision Profile 5 uses software decoding with libmpv's libplacebo renderer. The player uses the Dolby Vision metadata to reshape the image and sends tone-mapped SDR to the Surface. **Quality** reports **Dolby Vision → SDR** when that output is active, including when the native MediaCodec prototype was requested.
 
@@ -41,7 +43,7 @@ The build defaults to arm64-v8a and x86_64. For a single device architecture, us
 
 The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` for the first Android-only build on a shared base. Android maintains its separate, increasing `versionCode` for APK releases. See the [publishing handoff](../CONTRIBUTING.md#github-publishing) for the required version and commit details.
 
-The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `31217fdf381c5e4a05f17e6b074606a2f5a9405c`. Android prepares the original file with `Server::prepare_original` and chooses the decoder for its own output. [Published 0.1.27 baseline](https://github.com/Duplex4773/RustyFin/commit/31217fdf381c5e4a05f17e6b074606a2f5a9405c) · [Cross-platform workflow](../CONTRIBUTING.md)
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `817bdcb770350c80b822194f86d01caa35fa608f`. Android prepares the original file with `Server::prepare_original` and chooses the decoder for its own output. [Published 0.1.48 baseline](https://github.com/Duplex4773/RustyFin/commit/817bdcb770350c80b822194f86d01caa35fa608f) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 

@@ -1,7 +1,5 @@
 package org.rustyfin.app
 
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -34,9 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -48,9 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import org.rustyfin.bridge.BrowseLibrary
 import org.rustyfin.bridge.GridSize
 import org.rustyfin.bridge.HomeCard
@@ -143,20 +137,10 @@ private fun HomeTabIcon(tab: HomeTab) {
 
 @Composable
 private fun BrowserHeader(model: PhoneModel) {
-    val context = LocalContext.current
-    val brand by produceState<android.graphics.Bitmap?>(null, context.assets) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { context.assets.open("waterline.png").use(BitmapFactory::decodeStream) }.getOrNull()
-        }
-    }
     Column(Modifier.fillMaxWidth().background(Canvas)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 55.dp).padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            val image = brand
-            if (image != null) {
-                Image(image.asImageBitmap(), "RustyFin", Modifier.width(124.dp).height(34.dp))
-            } else Text("RustyFin", color = Color.White, style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold)
+            RustyFinWordmark(Modifier.width(124.dp).height(34.dp))
             Spacer(Modifier.weight(1f))
             IconButton(onClick = model::openSearch) { Icon(Icons.Outlined.Search, "Search") }
             IconButton(onClick = model::openDownloads) {

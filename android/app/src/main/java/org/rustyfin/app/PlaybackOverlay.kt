@@ -133,7 +133,8 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
             listOfNotNull(
                 metrics.size, metrics.fps?.toDoubleOrNull()?.let { "${metricNumber(it)} fps" },
                 metrics.decoder?.let { if (it == "no") "Software decode" else it },
-                metrics.dropped?.let { "${it} dropped" },
+                metrics.dropped?.let { "$it output drops" },
+                metrics.decoderDropped?.let { "$it decoder drops" },
                 metrics.buffer?.toDoubleOrNull()?.let { "${metricNumber(it)} s buffered" },
             ).joinToString(" · ")
         }

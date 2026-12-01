@@ -86,6 +86,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private val playerIo = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private lateinit var client: Client
     private val credentials = Credentials(app)
+    private val playbackPreferences = app.getSharedPreferences("device-playback", Context.MODE_PRIVATE)
     @Volatile private var player: Player? = null
     private var output: Output? = null
     private var subtitleOutput: Output? = null
@@ -175,6 +176,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var pendingSeek by mutableStateOf<PendingSeek?>(null)
     val timelinePosition: Double get() = pendingSeek?.position ?: status?.position ?: 0.0
     var nativePlayback by mutableStateOf(false)
+        private set
+    var videoDecodeMode by mutableStateOf(VideoDecodeMode.read(playbackPreferences))
         private set
     var playbackTracks by mutableStateOf(PlaybackTracks(emptyList(), emptyList()))
         private set
@@ -446,6 +449,11 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         selection = value
     }
 
+    fun chooseVideoDecodeMode(mode: VideoDecodeMode) {
+        playbackPreferences.edit().putString(VideoDecodeMode.KEY, mode.name).apply()
+        videoDecodeMode = mode
+    }
+
     fun play(fromBeginning: Boolean, native: Boolean = false) {
         val detail = details ?: return
         val title = detail.title
@@ -495,12 +503,13 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         transition: PlayerStatus? = null,
     ) {
         val expected = player
+        val hardware = videoDecodeMode == VideoDecodeMode.HARDWARE
         val (current, info, tracks) = try {
             withContext(playerIo) {
                 if (!NativeSurface.configure(app)) {
                     throw BridgeException.Failed("Android could not initialize the native media libraries.")
                 }
-                val next = prepared.player(native, transition?.options,
+                val next = prepared.player(native, hardware, transition?.options,
                     app.cacheDir.resolve("mpv-shaders").path, transition?.queue.orEmpty())
                 Triple(next, next.info(), next.tracks())
             }
