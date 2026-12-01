@@ -428,6 +428,7 @@ pub struct OriginalPlayback {
     pub audio_only: bool,
     /// The automatic budget on a confirmed remote connection, including during Direct Play.
     pub remote_bitrate_limit: Option<NonZeroU32>,
+    pub remote_connection: bool,
     pub frame_rate: Option<f64>,
     pub seekable: bool,
     pub reporter: Option<PlaybackReporter>,
@@ -742,21 +743,25 @@ impl Server {
         let resolution_limit = limits
             .display
             .filter(|limit| use_limits && limit.exceeded_by(source));
-        let remote_bitrate_limit = limits
-            .remote_bitrate
-            .filter(|_| use_limits && self.is_remote_connection());
+        let adaptive = matches!(policy, PlaybackPolicy::AdaptRemote(_));
+        let remote_connection = use_limits
+            && (limits.detect_remote || limits.remote_bitrate.is_some() || adaptive)
+            && self.is_remote_connection();
+        ensure!(
+            !adaptive || remote_connection,
+            "This Jellyfin connection is no longer confirmed remote."
+        );
+        let remote_bitrate_limit = limits.remote_bitrate.filter(|_| remote_connection);
         let exceeds_remote_bitrate = remote_bitrate_limit.is_some_and(|limit| {
-            let source_bitrate = source.bitrate.filter(|&rate| rate > 0).or_else(|| {
-                let size = source.size.filter(|&size| size > 0)?;
-                let ticks = source.run_time_ticks.filter(|&ticks| ticks > 0)?;
-                Some((size as f64 * 8. / crate::timeline::seconds_from_ticks(ticks)).ceil() as u64)
-            });
-            // A reported or estimated rate at the limit can still use the original.
-            // With no usable rate, enforce the explicit budget through Jellyfin.
-            source_bitrate.is_none_or(|rate| rate > u64::from(limit.get()))
+            // An unknown source rate still has to respect the explicit remote budget.
+            source
+                .estimated_bitrate()
+                .is_none_or(|rate| rate > u64::from(limit.get()))
         });
         let manual_limit = policy.bitrate_limit();
-        let reason = if exceeds_remote_bitrate
+        let reason = if adaptive {
+            Some(TranscodeReason::RemoteBuffering)
+        } else if exceeds_remote_bitrate
             && remote_bitrate_limit
                 .is_some_and(|remote| manual_limit.is_none_or(|manual| remote <= manual))
         {
@@ -852,6 +857,7 @@ impl Server {
                 resolution_limit,
             )?;
             request.remote_bitrate_limit = remote_bitrate_limit;
+            request.remote_connection = remote_connection;
             request.reason = reason;
             return Ok((PlaybackRequest::ServerSdr(request), warning));
         }
@@ -908,6 +914,7 @@ impl Server {
             item: item.id.clone(),
             audio_only: music,
             remote_bitrate_limit,
+            remote_connection,
             reporter: Some(PlaybackReporter {
                 server: self.clone(),
                 ids: (item.id.clone(), source.id.clone(), session),

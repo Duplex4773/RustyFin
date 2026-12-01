@@ -14,6 +14,8 @@ pub struct Status {
     pub ready: bool,
     pub video_presented: bool,
     pub paused: bool,
+    pub buffering: bool,
+    pub seeking: bool,
     pub ended: bool,
     pub position: f64,
     pub duration: f64,
@@ -1218,6 +1220,8 @@ impl Mpv {
             buffered_end: self.number(c"demuxer-cache-time"),
             buffered_ranges: self.buffered_ranges(),
             paused: self.paused(),
+            buffering: self.flag(c"paused-for-cache"),
+            seeking: self.flag(c"seeking"),
             ended,
         };
         if inspect_shader && status.ready && !status.ended {
@@ -1339,19 +1343,23 @@ impl Mpv {
     }
 
     fn paused(&self) -> bool {
+        self.flag(c"pause")
+    }
+
+    fn flag(&self, name: &CStr) -> bool {
         if let Some(observed) = &self.observed {
-            return observed.paused;
+            return observed.flag(name);
         }
-        let mut paused = 0i32;
+        let mut value = 0i32;
         unsafe {
             (self.property)(
                 self.handle.as_ptr(),
-                c"pause".as_ptr(),
+                name.as_ptr(),
                 FORMAT_FLAG,
-                (&raw mut paused).cast(),
+                (&raw mut value).cast(),
             );
         }
-        paused != 0
+        value != 0
     }
 
     fn buffered_ranges(&self) -> std::sync::Arc<[BufferedRange]> {

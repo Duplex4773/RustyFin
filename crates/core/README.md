@@ -61,6 +61,10 @@ If the host identifies an unrecoverable codec or display incompatibility after p
 - Use `downloads::save_rule_with_cleanup` to expose the per-series cleanup option. The existing `save_rule` preserves the option on edits. Continue running `refresh_rules` on a background worker. Refresh after a replacement transfer completes or offline completion sync succeeds. Only new automatic copies are eligible. Keep the `OriginalPlayback` returned by `Download::local` alive until the renderer closes so cleanup cannot remove the file during playback. `Download::set_pinned` persists the override and returns the new row.
 - For a fresh saved-position video start, use `ResumeRewind::start` to get the renderer offset and a `ResumeCheckpoint`. Call `observe` with the actual ready playhead and use `position` for reports and offline saves. Keep the same checkpoint across renderer restarts and discard it when the user explicitly seeks. Explicit chapter positions and restarts from zero use their supplied position.
 
+## Adaptive remote quality
+
+Hosts can set `PlaybackLimits::detect_remote` to classify finite online video even when no fixed remote limit applies. Feed confirmed buffer stalls to `buffering::RemoteQuality` and use `PlaybackPolicy::AdaptRemote` with a lower bitrate and the active edition and track selection. Core checks the current server connection again and applies the tighter remote cap. Keep the current renderer while negotiating. Open the replacement at the actual playhead, retain the user’s pause state, and report stop and start through their respective session owners.
+
 ## Shared policies
 
 | Area | API |

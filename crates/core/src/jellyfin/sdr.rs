@@ -32,6 +32,7 @@ impl TranscodeCodec {
 pub enum TranscodeReason {
     SelectedBitrate,
     RemoteBitrate,
+    RemoteBuffering,
     DisplayResolution,
     DirectPlayUnavailable,
     DeviceCompatibility,
@@ -45,6 +46,7 @@ pub struct SdrPlayback {
     pub resolution_limit: Option<VideoResolution>,
     pub bitrate_limit: Option<NonZeroU32>,
     pub(super) remote_bitrate_limit: Option<NonZeroU32>,
+    pub(super) remote_connection: bool,
     pub url: Url,
     pub session: String,
     pub reporter: PlaybackReporter,
@@ -81,6 +83,7 @@ impl SdrPlayback {
             external_subtitle: self.external_subtitle,
             audio_only: false,
             remote_bitrate_limit: self.remote_bitrate_limit,
+            remote_connection: self.remote_connection,
             frame_rate: None,
             seekable: true,
             reporter: Some(self.reporter),
@@ -150,6 +153,7 @@ impl OriginalPlayback {
             None,
         )?;
         request.remote_bitrate_limit = self.remote_bitrate_limit;
+        request.remote_connection = self.remote_connection;
         Ok(request)
     }
 }
@@ -262,6 +266,7 @@ impl Server {
             resolution_limit,
             bitrate_limit,
             remote_bitrate_limit: None,
+            remote_connection: false,
             url,
             session,
             reporter,

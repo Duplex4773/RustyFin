@@ -1,4 +1,6 @@
 //! Renderer-independent buffered positions and read-ahead sizing.
+use std::time::{Duration, Instant};
+
 pub type BufferedRange = (f64, f64);
 
 pub fn buffered_range(start: f64, end: f64) -> Option<BufferedRange> {
@@ -25,6 +27,60 @@ pub fn ahead_of(position: f64, ranges: &[BufferedRange]) -> Option<f64> {
     ranges
         .iter()
         .find_map(|&(start, end)| (start <= position && position <= end).then_some(end - position))
+}
+
+/// Evidence for a single bitrate reduction during a title. Feed only confirmed
+/// cache stalls after playback starts. Reset the sample window on user pauses
+/// and seeks so the deliberate interruption does not count as buffering.
+#[derive(Default)]
+pub struct RemoteQuality {
+    window: Option<Instant>,
+    last_stall: Option<Instant>,
+    stalled: Duration,
+    ignore_until: Option<Instant>,
+    attempted: bool,
+}
+
+impl RemoteQuality {
+    pub fn reset_samples(&mut self) {
+        self.window = None;
+        self.last_stall = None;
+        self.stalled = Duration::ZERO;
+    }
+
+    pub fn after_seek(&mut self, now: Instant) {
+        self.reset_samples();
+        self.ignore_until = Some(now + Duration::from_secs(3));
+    }
+
+    /// Returns true once, after six seconds of stalls within a thirty-second window.
+    pub fn observe(&mut self, now: Instant, buffering: bool) -> bool {
+        if self.attempted || self.ignore_until.is_some_and(|until| now < until) {
+            return false;
+        }
+        if self
+            .window
+            .is_some_and(|start| now.saturating_duration_since(start) >= Duration::from_secs(30))
+        {
+            self.reset_samples();
+        }
+        if !buffering {
+            self.last_stall = None;
+            return false;
+        }
+        self.window.get_or_insert(now);
+        if let Some(last) = self.last_stall.replace(now) {
+            let interval = now.saturating_duration_since(last);
+            // A missing poll is not proof that the cache was empty in between.
+            if interval <= Duration::from_secs(1) {
+                self.stalled += interval;
+            }
+        }
+        if self.stalled >= Duration::from_secs(6) {
+            self.attempted = true;
+        }
+        self.attempted
+    }
 }
 
 /// mpv uses bytes for packet limits and seconds for local and network read-ahead.
@@ -73,6 +129,33 @@ impl MpvBufferBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_quality_counts_confirmed_stalls_once_and_ignores_seek_and_stale_samples() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut quality = RemoteQuality::default();
+        quality.after_seek(start);
+        for t in (0..3_000).step_by(200) {
+            assert!(!quality.observe(at(t), true));
+        }
+        for t in (3_000..5_000).step_by(200) {
+            assert!(!quality.observe(at(t), true));
+        }
+        assert!(!quality.observe(at(15_000), true)); // Missed polls don't count.
+        for t in (15_200..17_200).step_by(200) {
+            assert!(!quality.observe(at(t), true));
+        }
+        assert!(!quality.observe(at(17_200), false));
+        // 3.8 seconds of confirmed buffering, then a later stall tips it over.
+        for t in (20_000..22_200).step_by(200) {
+            assert!(!quality.observe(at(t), true));
+        }
+        assert!(quality.observe(at(22_200), true));
+        quality.reset_samples();
+        assert!(!quality.observe(at(23_000), true));
+        assert!(!quality.observe(at(24_000), true));
+    }
 
     #[test]
     fn read_ahead_uses_disk_for_large_remote_seekable_files_only() {

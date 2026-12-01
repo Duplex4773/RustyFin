@@ -22,12 +22,14 @@ pub enum PlaybackPolicy {
     RequireServerSdr,
     /// Transcode to SDR with a total media bitrate limit in bits per second.
     RequireCappedServerSdr(NonZeroU32),
+    /// Step down after buffering, after reconfirming the owning connection is remote.
+    AdaptRemote(NonZeroU32),
 }
 
 impl PlaybackPolicy {
     pub fn bitrate_limit(self) -> Option<NonZeroU32> {
         match self {
-            Self::RequireCappedServerSdr(limit) => Some(limit),
+            Self::RequireCappedServerSdr(limit) | Self::AdaptRemote(limit) => Some(limit),
             _ => None,
         }
     }
@@ -35,7 +37,7 @@ impl PlaybackPolicy {
     pub(super) fn requires_transcode(self) -> bool {
         matches!(
             self,
-            Self::RequireServerSdr | Self::RequireCappedServerSdr(_)
+            Self::RequireServerSdr | Self::RequireCappedServerSdr(_) | Self::AdaptRemote(_)
         )
     }
 }
@@ -52,6 +54,8 @@ pub struct PlaybackOptions {
 pub struct PlaybackLimits {
     pub display: Option<VideoResolution>,
     pub remote_bitrate: Option<NonZeroU32>,
+    /// Classify the connection even when the user has no fixed remote cap.
+    pub detect_remote: bool,
 }
 
 /// Maximum encoded video dimensions in physical pixels.

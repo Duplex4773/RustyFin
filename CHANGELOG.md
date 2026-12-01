@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.53 - 2026-12-01
+
+- Let Automatic playback quality step down once during sustained buffering on remote Jellyfin connections. Keep the remote bitrate cap, current edition, tracks and playback position when switching.
+
 ## 0.1.52 - 2026-12-01
 
 - Add per-series cleanup for automatic downloads. Remove a watched automatic copy once its replacement has finished downloading, and protect manually saved and pinned copies.

@@ -207,7 +207,9 @@ impl PlayRequest {
     }
 
     pub fn startup_notice(&self) -> Option<&'static str> {
-        if self.server_tone_mapped() {
+        if self.transcode_reason == Some(TranscodeReason::RemoteBuffering) {
+            Some("Lowered quality for this connection")
+        } else if self.server_tone_mapped() {
             Some("Playing a Jellyfin transcode")
         } else {
             self.route.startup_notice()
@@ -218,6 +220,7 @@ impl PlayRequest {
         Some(match self.transcode_reason? {
             TranscodeReason::SelectedBitrate => "Selected bitrate limit",
             TranscodeReason::RemoteBitrate => "Remote bitrate limit",
+            TranscodeReason::RemoteBuffering => "Buffering on the remote connection",
             TranscodeReason::DisplayResolution => "Display resolution limit",
             TranscodeReason::DirectPlayUnavailable => "Original unavailable for Direct Play",
             TranscodeReason::DeviceCompatibility => "Device compatibility",

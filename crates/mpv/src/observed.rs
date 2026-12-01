@@ -3,6 +3,8 @@ use std::{collections::HashMap, sync::Arc};
 
 const PROPERTIES: &[(&CStr, c_int)] = &[
     (c"pause", FORMAT_FLAG),
+    (c"paused-for-cache", FORMAT_FLAG),
+    (c"seeking", FORMAT_FLAG),
     (c"time-pos", FORMAT_DOUBLE),
     (c"duration", FORMAT_DOUBLE),
     (c"demuxer-cache-time", FORMAT_DOUBLE),
@@ -75,7 +77,7 @@ impl Tracks {
 pub(super) struct ObservedPlayback {
     numbers: HashMap<&'static CStr, f64>,
     strings: HashMap<&'static CStr, String>,
-    pub(super) paused: bool,
+    flags: HashMap<&'static CStr, bool>,
     pub(super) ranges: Arc<[BufferedRange]>,
     pub(super) tracks: Option<Tracks>,
     pub(super) audio_track_changed_at: Option<Instant>,
@@ -88,10 +90,9 @@ impl ObservedPlayback {
             check(unsafe { observe(handle, index as u64, name.as_ptr(), format) })
                 .with_context(|| format!("Observing mpv {}", name.to_string_lossy()))?;
         }
-        Ok(Self {
-            paused,
-            ..Self::default()
-        })
+        let mut state = Self::default();
+        state.flags.insert(c"pause", paused);
+        Ok(state)
     }
 
     pub(super) fn property_changed(&mut self, event: &Event) {
@@ -102,7 +103,10 @@ impl ObservedPlayback {
         match format {
             FORMAT_FLAG => {
                 if let Some(property) = property {
-                    self.paused = unsafe { *property.data.cast::<c_int>() } != 0;
+                    self.flags
+                        .insert(name, unsafe { *property.data.cast::<c_int>() } != 0);
+                } else if name != c"pause" {
+                    self.flags.remove(name);
                 }
             }
             FORMAT_DOUBLE => {
@@ -128,6 +132,10 @@ impl ObservedPlayback {
             }
             _ => {}
         }
+    }
+
+    pub(super) fn flag(&self, name: &CStr) -> bool {
+        self.flags.get(name).copied().unwrap_or_default()
     }
 
     pub(super) fn number(&self, name: &CStr) -> Option<f64> {

@@ -169,6 +169,7 @@ pub struct Native {
     source: Option<LocalSource>,
     audio: i32,
     moving: bool,
+    waiting_for_data: bool,
     last_display_check: Instant,
     _mf: Foundation,
 }
@@ -311,6 +312,7 @@ impl Native {
                 source,
                 audio: 0,
                 moving: false,
+                waiting_for_data: false,
                 last_display_check: Instant::now(),
                 _mf: mf,
             };
@@ -400,11 +402,20 @@ impl Native {
         while let Ok((event, arg, code)) = self.events.try_recv() {
             match MF_MEDIA_ENGINE_EVENT(event as i32) {
                 MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY => self.first_frame_ready = true,
-                MF_MEDIA_ENGINE_EVENT_PLAYING | MF_MEDIA_ENGINE_EVENT_SEEKED => self.moving = true,
+                MF_MEDIA_ENGINE_EVENT_PLAYING | MF_MEDIA_ENGINE_EVENT_SEEKED => {
+                    self.moving = true;
+                    self.waiting_for_data = false;
+                }
+                MF_MEDIA_ENGINE_EVENT_WAITING => {
+                    self.moving = false;
+                    self.waiting_for_data = true;
+                }
                 MF_MEDIA_ENGINE_EVENT_PAUSE
-                | MF_MEDIA_ENGINE_EVENT_WAITING
                 | MF_MEDIA_ENGINE_EVENT_SEEKING
-                | MF_MEDIA_ENGINE_EVENT_ENDED => self.moving = false,
+                | MF_MEDIA_ENGINE_EVENT_ENDED => {
+                    self.moving = false;
+                    self.waiting_for_data = false;
+                }
                 MF_MEDIA_ENGINE_EVENT_ERROR => {
                     self.check_source()?;
                     if code == MF_E_TOPO_CODEC_NOT_FOUND.0 as u32 {
@@ -460,6 +471,8 @@ impl Native {
                 buffered_end,
                 buffered_ranges: ranges,
                 paused,
+                buffering: self.waiting_for_data,
+                seeking,
                 ended: self.engine.IsEnded().as_bool(),
             })
         }

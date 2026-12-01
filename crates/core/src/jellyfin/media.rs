@@ -143,6 +143,14 @@ impl Stream {
     }
 }
 impl Source {
+    pub fn estimated_bitrate(&self) -> Option<u64> {
+        self.bitrate.filter(|&rate| rate > 0).or_else(|| {
+            let size = self.size.filter(|&size| size > 0)?;
+            let ticks = self.run_time_ticks.filter(|&ticks| ticks > 0)?;
+            Some((size as f64 * 8. / crate::timeline::seconds_from_ticks(ticks)).ceil() as u64)
+        })
+    }
+
     pub fn has_hdr_video(&self) -> bool {
         self.media_streams.iter().flatten().any(|stream| {
             stream.kind == "Video"

@@ -163,6 +163,8 @@ pub(super) struct Controls {
     pub sleep_at_end: bool,
     pub warning: String,
     pub profile_notice: Option<(&'static str, Instant)>,
+    pub remote_quality: rustyfin_core::buffering::RemoteQuality,
+    pub retry_failed_adaptation: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -203,6 +205,7 @@ pub(super) fn bitrate_limit_label(limit: NonZeroU32) -> String {
 enum StreamChange {
     Tracks,
     Quality(Option<NonZeroU32>),
+    Adaptive(NonZeroU32),
 }
 
 fn prefers_transcoding(source: &crate::jellyfin::Source, prefs: &preferences::Preferences) -> bool {
@@ -252,6 +255,7 @@ fn prepare(
         PlaybackLimits {
             display: display_limit,
             remote_bitrate: prefs.remote_streaming_bitrate,
+            detect_remote: !matches!(policy, PlaybackPolicy::RequireCappedServerSdr(_)),
         },
         |source| {
             prefers_transcoding(source, &prefs)
@@ -263,7 +267,10 @@ fn prepare(
         PlaybackRequest::Original(original) => PlayRequest::try_from(original)?,
         PlaybackRequest::ServerSdr(sdr) => PlayRequest::from_server_sdr(sdr),
     };
-    request.manual_bitrate_limit = policy.bitrate_limit();
+    request.manual_bitrate_limit = match policy {
+        PlaybackPolicy::RequireCappedServerSdr(limit) => Some(limit),
+        _ => None,
+    };
     let mut prefs = prefs;
     if (choice.subtitle.is_some_and(|index| index >= 0) || request.source.series_subtitle)
         && request
@@ -298,6 +305,57 @@ fn prepare(
         warning,
         preference_warning,
     })
+}
+
+impl Controls {
+    pub(super) fn remote_step_down(
+        &mut self,
+        player: &crate::player::Player,
+        blocked: bool,
+    ) -> Option<NonZeroU32> {
+        let now = Instant::now();
+        let request = &player.opening_request;
+        let status = &player.status;
+        if status.ready {
+            self.retry_failed_adaptation = false;
+        }
+        if status.seeking {
+            self.remote_quality.after_seek(now);
+        }
+        if blocked
+            || !request.remote_connection
+            || request.manual_bitrate_limit.is_some()
+            || !request.can_change_bitrate()
+            || !status.ready
+            || !status.video_presented
+            || status.paused
+            || status.seeking
+            || now.saturating_duration_since(player.opened_at()) < Duration::from_secs(4)
+            || (status.duration > 0. && status.duration - status.position < 5.)
+        {
+            self.remote_quality.reset_samples();
+            return None;
+        }
+        let source = request.source.estimated_bitrate();
+        let baseline = source
+            .into_iter()
+            .chain(request.bitrate_limit.map(|n| u64::from(n.get())))
+            .min()?;
+        let target = remote_step_limit(baseline, request.remote_bitrate_limit)?;
+        self.remote_quality
+            .observe(now, status.buffering)
+            .then_some(target)
+    }
+}
+
+fn remote_step_limit(baseline: u64, remote_cap: Option<NonZeroU32>) -> Option<NonZeroU32> {
+    // Require a meaningful reduction even when the current bitrate sits just above a preset.
+    let ceiling = baseline.saturating_mul(3) / 4;
+    BITRATE_LIMITS
+        .iter()
+        .copied()
+        .find(|&rate| u64::from(rate) <= ceiling && remote_cap.is_none_or(|cap| rate <= cap.get()))
+        .and_then(NonZeroU32::new)
 }
 
 impl Library {
@@ -596,6 +654,8 @@ impl Library {
         self.controls.episode_hover = None;
         self.controls.next_lookup_finished = false;
         self.controls.session = SessionRules::default();
+        self.controls.remote_quality = Default::default();
+        self.controls.retry_failed_adaptation = false;
         self.controls.profile_notice = None;
     }
 
@@ -1174,7 +1234,25 @@ impl Library {
         if self.busy || !request.can_change_bitrate() || request.manual_bitrate_limit == limit {
             return;
         }
-        let choice = MediaChoice {
+        let choice = self.active_stream_choice(player);
+        self.reopen_online_stream(choice, StreamChange::Quality(limit), w, cx);
+    }
+
+    pub(super) fn adapt_remote_quality(
+        &mut self,
+        limit: NonZeroU32,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(player) = &self.player {
+            let choice = self.active_stream_choice(player);
+            self.reopen_online_stream(choice, StreamChange::Adaptive(limit), w, cx);
+        }
+    }
+
+    fn active_stream_choice(&self, player: &crate::player::Player) -> MediaChoice {
+        let request = &player.opening_request;
+        MediaChoice {
             source: Some(request.source.id.clone()),
             audio: request.audio_index,
             subtitle: Some(
@@ -1183,8 +1261,7 @@ impl Library {
                     .or(request.subtitle_index)
                     .unwrap_or(-1),
             ),
-        };
-        self.reopen_online_stream(choice, StreamChange::Quality(limit), w, cx);
+        }
     }
 
     fn reopen_online_stream(
@@ -1218,6 +1295,16 @@ impl Library {
         let policy = match change {
             StreamChange::Quality(limit) => {
                 limit.map_or(PLAYBACK_POLICY, PlaybackPolicy::RequireCappedServerSdr)
+            }
+            StreamChange::Adaptive(limit) => PlaybackPolicy::AdaptRemote(limit),
+            StreamChange::Tracks
+                if active.transcode_reason
+                    == Some(crate::jellyfin::TranscodeReason::RemoteBuffering)
+                    && choice.source.as_deref() == Some(active.source.id.as_str()) =>
+            {
+                active
+                    .bitrate_limit
+                    .map_or(PLAYBACK_POLICY, PlaybackPolicy::AdaptRemote)
             }
             StreamChange::Tracks => active.manual_bitrate_limit.map_or_else(
                 || {
@@ -1259,6 +1346,7 @@ impl Library {
                         s.controls.warning = match change {
                             StreamChange::Tracks => format!("Could not switch streams. {error:#}"),
                             StreamChange::Quality(_) => format!("Quality unchanged. {error:#}"),
+                            StreamChange::Adaptive(_) => format!("Could not lower remote quality. {error:#}"),
                         };
                         return Ok(());
                     }
@@ -1274,12 +1362,13 @@ impl Library {
                     s.controls.subtitle_delay,
                 );
                 s.release_player();
+                s.controls.retry_failed_adaptation = matches!(change, StreamChange::Adaptive(_));
                 s.play_prepared(prepared, w, cx)?;
                 if let Some(p) = s.player.as_mut() {
                     p.panel_open = open;
                     s.controls.menu = menu;
                     s.menu_focus.entering.set(open);
-                    if matches!(change, StreamChange::Quality(_)) {
+                    if matches!(change, StreamChange::Quality(_) | StreamChange::Adaptive(_)) {
                         if p.speed(speed).is_ok() {
                             s.controls.speed = speed;
                         }
@@ -1647,5 +1736,23 @@ mod transcode_tests {
         prefs.transcode_av1 = true;
         assert!(prefers_transcoding(&source, &prefs));
         assert!(!prefers_transcoding(&Default::default(), &prefs));
+    }
+}
+
+#[cfg(test)]
+mod adaptive_bitrate_tests {
+    use super::{NonZeroU32, remote_step_limit};
+
+    #[test]
+    fn step_down_targets_a_meaningful_reduction_under_the_remote_cap() {
+        assert_eq!(
+            remote_step_limit(5_400_000, None),
+            NonZeroU32::new(3_000_000)
+        );
+        assert_eq!(
+            remote_step_limit(8_000_000, NonZeroU32::new(2_500_000)),
+            NonZeroU32::new(2_000_000)
+        );
+        assert_eq!(remote_step_limit(500_000, None), None);
     }
 }

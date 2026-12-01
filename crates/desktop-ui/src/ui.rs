@@ -1846,6 +1846,9 @@ impl Library {
                             }
                         }
                         Ok(()) => {
+                            let step_down = this
+                                .controls
+                                .remote_step_down(player, this.busy || this.scrub.is_some());
                             // The native demuxer knows its actual stream table once metadata is ready.
                             let start_captions = !player.mpv()
                                 && !previous.ready
@@ -1887,9 +1890,13 @@ impl Library {
                                     &this.controls.segments,
                                     player.status.position,
                                     offer_choice,
-                                ) && let Err(e) = player.seek_to(end)
-                                {
-                                    this.controls.warning = e.to_string();
+                                ) {
+                                    match player.seek_to(end) {
+                                        Ok(()) => {
+                                            this.controls.remote_quality.after_seek(Instant::now())
+                                        }
+                                        Err(e) => this.controls.warning = e.to_string(),
+                                    }
                                 }
                             }
                             if this.controls.sleep.is_some_and(|t| Instant::now() >= t) {
@@ -1940,6 +1947,7 @@ impl Library {
                                 Some(MediaCommand::Restart) => {
                                     if player.seek(-player.status.position).is_ok() {
                                         player.clear_resume_checkpoint();
+                                        this.controls.remote_quality.after_seek(Instant::now());
                                     }
                                 }
                                 Some(MediaCommand::Play) if player.status.paused => {
@@ -1984,6 +1992,9 @@ impl Library {
                                 .is_some_and(|p| poll_redraw.update(this, p, window))
                             {
                                 cx.notify();
+                            }
+                            if let Some(limit) = step_down {
+                                this.adapt_remote_quality(limit, window, cx);
                             }
                             return true;
                         }
@@ -2140,6 +2151,13 @@ impl Library {
             });
             let message = format!("{} · {error:#}", request.format);
             if let Some(retry) = retry {
+                if request.transcode_reason
+                    == Some(crate::jellyfin::TranscodeReason::RemoteBuffering)
+                    && std::mem::take(&mut self.controls.retry_failed_adaptation)
+                {
+                    self.retry_playback(retry, window, cx);
+                    return;
+                }
                 self.failed_notice(
                     message,
                     request.route.native_profile().is_some(),
@@ -2433,6 +2451,7 @@ impl Library {
             };
             if seek.is_some() && result.is_ok() {
                 p.clear_resume_checkpoint();
+                self.controls.remote_quality.after_seek(Instant::now());
             }
             self.control_result(result, seek.is_some(), cx);
         }
@@ -2443,6 +2462,7 @@ impl Library {
             let result = p.seek_to(seconds);
             if result.is_ok() {
                 p.clear_resume_checkpoint();
+                self.controls.remote_quality.after_seek(Instant::now());
             }
             self.control_result(result, true, cx);
         }

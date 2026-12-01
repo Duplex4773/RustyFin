@@ -155,7 +155,7 @@ fn remote_bitrate_caps_only_the_owning_remote_connection() -> Result<()> {
             options(policy),
             PlaybackLimits {
                 remote_bitrate: Some(limit),
-                display: None,
+                ..Default::default()
             },
             |_| false,
         )
@@ -220,6 +220,66 @@ fn remote_bitrate_caps_only_the_owning_remote_connection() -> Result<()> {
         assert_eq!(owner, "west");
         assert_eq!(report["PlayMethod"], "Transcode");
     }
+    Ok(())
+}
+
+#[test]
+fn adaptive_step_down_preserves_remote_edition_and_tracks_and_rejects_local() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
+    let east = fixture_login(&fixture, temp.path(), "east")?;
+    let rate = |bps| NonZeroU32::new(bps).unwrap();
+    let prepare = |server: &Server, policy, cap| {
+        server.prepare_playback_with_stream_limits(
+            server.item("episode-1")?,
+            Some(47.25),
+            PlaybackSelection::Explicit(MediaChoice {
+                source: Some("ep-cut-1".into()),
+                audio: Some(3),
+                subtitle: Some(0),
+            }),
+            PlaybackOptions {
+                policy,
+                transcode_codec: TranscodeCodec::H264,
+            },
+            PlaybackLimits {
+                detect_remote: true,
+                remote_bitrate: cap,
+                ..Default::default()
+            },
+            |_| false,
+        )
+    };
+    let original = prepare(&west, PlaybackPolicy::PreferOriginal, None)?;
+    assert!(matches!(original.request, PlaybackRequest::Original(play)
+        if play.remote_connection && play.remote_bitrate_limit.is_none()));
+    let adaptive = PlaybackPolicy::AdaptRemote(rate(3_000_000));
+    assert!(prepare(&east, adaptive, None).is_err());
+    let reduced = prepare(&west, adaptive, Some(rate(2_000_000)))?;
+    let PlaybackRequest::ServerSdr(stream) = reduced.request else {
+        panic!("Expected transcode")
+    };
+    assert_eq!(stream.reason, TranscodeReason::RemoteBuffering);
+    assert_eq!(stream.bitrate_limit, Some(rate(2_000_000)));
+    assert_eq!(stream.resume, 47.25);
+    assert_eq!(stream.source.id, "ep-cut-1");
+    assert_eq!(stream.audio_index, Some(3));
+    assert_eq!(stream.subtitle_index, Some(0));
+    assert!(
+        stream
+            .external_subtitle
+            .is_some_and(|url| url.path().starts_with("/west/"))
+    );
+    let calls = fixture.calls();
+    let negotiated: Vec<_> = calls
+        .iter()
+        .filter(|c| c.enable_transcoding == Some(true))
+        .collect();
+    assert_eq!(negotiated.len(), 1);
+    assert_eq!(negotiated[0].account, "west");
+    assert_eq!(negotiated[0].max_streaming_bitrate, Some(2_000_000));
+    assert!(fixture.reports().is_empty());
     Ok(())
 }
 
