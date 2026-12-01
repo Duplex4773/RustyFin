@@ -55,6 +55,7 @@ import org.rustyfin.bridge.SavedDownload
 import org.rustyfin.bridge.Selection
 import org.rustyfin.bridge.Title
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 internal object NativeSurface {
     init {
@@ -79,6 +80,8 @@ internal enum class SleepTimer(val label: String, val minutes: Int = 0) {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class PhoneModel(private val app: Application) : AndroidViewModel(app) {
+    private class PendingSeek(val position: Double, val expiresAt: Long)
+
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val playerIo = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private lateinit var client: Client
@@ -169,6 +172,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         private set
     var status by mutableStateOf<PlayerStatus?>(null)
         private set
+    private var pendingSeek by mutableStateOf<PendingSeek?>(null)
+    val timelinePosition: Double get() = pendingSeek?.position ?: status?.position ?: 0.0
     var nativePlayback by mutableStateOf(false)
         private set
     var playbackTracks by mutableStateOf(PlaybackTracks(emptyList(), emptyList()))
@@ -508,6 +513,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         }
         if (transition != null && sleepTimer == SleepTimer.END) sleepTimer = SleepTimer.OFF
         player = current
+        pendingSeek = null
         status = null
         preferNativePlayback = native
         if (nativePlayback != info.nativeOutput) {
@@ -536,6 +542,12 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                     val frame = withContext(playerIo) { current.poll() }
                     if (player !== current) break
                     status = frame
+                    pendingSeek?.let { seek ->
+                        if (frame.ended || (frame.playing && abs(frame.position - seek.position) <= 0.75) ||
+                            SystemClock.elapsedRealtime() >= seek.expiresAt) {
+                            pendingSeek = null
+                        }
+                    }
                     updateMediaSession(frame)
                     frame.trackWarning?.let { error = it }
                     if (frame.ended) {
@@ -632,7 +644,18 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun pause() = playerCommand { togglePause() }
-    fun seek(seconds: Double) = playerCommand { seek(seconds) }
+
+    fun seek(seconds: Double) {
+        if (player == null || playbackInfo?.seekable != true || !seconds.isFinite()) return
+        val end = status?.duration?.takeIf { it.isFinite() && it > 0.0 }
+        val target = seconds.coerceIn(0.0, end ?: Double.MAX_VALUE)
+        // Keep the chosen position visible while the next mpv status is in flight.
+        val request = PendingSeek(target, SystemClock.elapsedRealtime() + 5_000)
+        pendingSeek = request
+        playerCommand(onFailure = { if (pendingSeek === request) pendingSeek = null }) { seek(target) }
+    }
+
+    fun skip(seconds: Double) = seek(timelinePosition + seconds)
     fun subtitlePosition(position: Double) = playerCommand { setSubtitlePosition(position) }
     fun watchCredits() = playerCommand { watchCredits() }
     fun playNext() = playerCommand { playNext() }
@@ -691,8 +714,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         val state = when {
             frame.ended -> PlaybackState.STATE_STOPPED
             frame.paused -> PlaybackState.STATE_PAUSED
-            frame.playing -> PlaybackState.STATE_PLAYING
-            else -> PlaybackState.STATE_BUFFERING
+            frame.buffering || !frame.playing -> PlaybackState.STATE_BUFFERING
+            else -> PlaybackState.STATE_PLAYING
         }
         mediaSession.setPlaybackState(PlaybackState.Builder().setActions(actions)
             .setState(state, (frame.position * 1000).toLong(),
@@ -713,6 +736,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         mediaSession.isActive = false
         abandonPlaybackFocus()
         playingTitle = null
+        pendingSeek = null
         status = null
         details = null
         detailParents.clear()
@@ -838,12 +862,13 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         }
     }
 
-    private fun playerCommand(block: Player.() -> Unit) {
+    private fun playerCommand(onFailure: () -> Unit = {}, block: Player.() -> Unit) {
         val current = player ?: return
         viewModelScope.launch {
             try {
                 withContext(playerIo) { if (player === current) current.block() }
             } catch (e: Exception) {
+                onFailure()
                 showError(e)
             }
         }

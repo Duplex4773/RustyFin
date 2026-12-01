@@ -2,10 +2,10 @@ package org.rustyfin.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -24,28 +24,25 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import org.rustyfin.bridge.ChapterCue
 import org.rustyfin.bridge.PlaybackInfo
 import org.rustyfin.bridge.PlaybackOptions
 import org.rustyfin.bridge.PlayerShader
@@ -74,6 +71,12 @@ private enum class PlayerPane(val title: String) {
 internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: Boolean) {
     val status = model.status
     val info = model.playbackInfo
+    val duration = status?.duration?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+    val chapters = remember(info?.chapters, duration) {
+        info?.chapters.orEmpty()
+            .filter { it.position.isFinite() && it.position >= 0.0 && (duration == 0.0 || it.position < duration) }
+            .sortedBy { it.position }
+    }
     var controls by rememberSaveable { mutableStateOf(true) }
     var locked by rememberSaveable { mutableStateOf(false) }
     var showUnlock by rememberSaveable { mutableStateOf(false) }
@@ -126,8 +129,6 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
             }
         }
         LaunchedEffect(subtitlePosition, title.key) { model.subtitlePosition(subtitlePosition) }
-        val showEpisodeSkips = maxWidth >= 520.dp
-        val splitControls = maxWidth < 380.dp
         val metrics = status?.metrics?.let { metrics ->
             listOfNotNull(
                 metrics.size, metrics.fps?.toDoubleOrNull()?.let { "${metricNumber(it)} fps" },
@@ -157,8 +158,25 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                 .then(pictureAction),
         )
 
-        if (status?.playing != true && !locked) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center))
+        val waiting = when {
+            status?.playing != true -> "Loading media"
+            status.buffering && !status.paused -> "Buffering"
+            else -> null
+        }
+        if (!locked && waiting != null) {
+            Surface(
+                Modifier.align(Alignment.Center).semantics(mergeDescendants = true) {
+                    liveRegion = LiveRegionMode.Polite
+                },
+                shape = CircleShape, color = Color(0xE51B222B),
+            ) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(18.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+                    Text(waiting, color = Color.White, style = MaterialTheme.typography.labelLarge)
+                }
+            }
         }
         if (locked && showUnlock) {
             FilledTonalButton(
@@ -202,10 +220,12 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                     Button(onClick = model::playNext) { Text("Next episode") }
                 }
             }
-            TransportBar(
-                model, status, info, showEpisodeSkips, splitControls, pane, ::openPane,
-                Modifier.align(Alignment.BottomCenter).onSizeChanged { transportHeight = it.height },
-            )
+            key(title.key) {
+                TransportBar(
+                    model, status, info, duration, chapters, pane, ::openPane,
+                    Modifier.align(Alignment.BottomCenter).onSizeChanged { transportHeight = it.height },
+                )
+            }
         }
 
         if (!controls && !locked && !metrics.isNullOrEmpty()) {
@@ -221,7 +241,7 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
             if (controls && !locked) {
                 val options = status?.options
                 PlaybackSheet(
-                    shown, model, title, status, info, options,
+                    shown, model, title, status, info, chapters, options,
                     open = ::openPane, close = ::closePane,
                     lock = {
                         pane = null
@@ -245,121 +265,97 @@ private fun PlayerReadout(text: String) {
         style = MaterialTheme.typography.labelMedium)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TransportBar(
     model: PhoneModel,
     status: PlayerStatus?,
     info: PlaybackInfo?,
-    showEpisodeSkips: Boolean,
-    splitControls: Boolean,
+    duration: Double,
+    chapters: List<ChapterCue>,
     pane: PlayerPane?,
     open: (PlayerPane) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var dragPosition by remember { mutableStateOf<Float?>(null) }
-    val duration = status?.duration?.toFloat()?.coerceAtLeast(0f) ?: 0f
-    val limit = duration.coerceAtLeast(1f)
-    val position = (dragPosition ?: status?.position?.toFloat() ?: 0f).coerceIn(0f, limit)
     val ready = status?.playing == true
-    val seekable = ready && info?.seekable == true && duration > 0f
-    val next = info?.next != null || status?.queue?.isNotEmpty() == true
-    val accent = MaterialTheme.colorScheme.primary
+    val seekable = ready && info?.seekable == true && duration > 0.0
+    val next = status?.offerNext != true && (info?.next != null || status?.queue?.isNotEmpty() == true)
+    val previous = info?.previous != null
     val paused = status?.paused == true
-    val transport: @Composable () -> Unit = {
-        if (showEpisodeSkips && info?.previous != null) {
-            PlayerAction(PlaybackIcons.Previous, "Previous episode", ready, onClick = model::playPrevious)
-        }
-        PlayerAction(PlaybackIcons.BackTen, "Back 10 seconds", seekable) {
-            model.seek((status?.position ?: 0.0) - 10)
-        }
-        FilledIconButton(
-            onClick = model::pause, enabled = ready, modifier = Modifier.size(52.dp),
-        ) {
-            Icon(if (paused) Icons.Filled.PlayArrow else PlaybackIcons.Pause, if (paused) "Play" else "Pause")
-        }
-        PlayerAction(PlaybackIcons.ForwardTen, "Forward 10 seconds", seekable) {
-            model.seek((status?.position ?: 0.0) + 10)
-        }
-        if (showEpisodeSkips && next && status?.offerNext != true) {
-            PlayerAction(PlaybackIcons.Next, "Next episode", ready, onClick = model::playNext)
-        }
-    }
-    val tools: @Composable () -> Unit = {
-        if (model.playbackTracks.audio.size > 1) {
-            PlayerAction(PlaybackIcons.Audio, "Audio: ${status?.audioLabel ?: "Default"}", ready,
-                selected = pane == PlayerPane.AUDIO) { open(PlayerPane.AUDIO) }
-        }
-        if (status.hasCaptions(model)) {
-            PlayerAction(PlaybackIcons.Captions, "Captions: ${status?.subtitleLabel ?: "Off"}", ready,
-                selected = pane == PlayerPane.SUBTITLES ||
-                    status?.subtitleLabel?.let { it != "Off" } == true) { open(PlayerPane.SUBTITLES) }
-        }
-        if (model.playingTitle?.kind == "Episode") {
-            PlayerAction(Icons.AutoMirrored.Outlined.List, "Episodes", ready,
-                selected = pane == PlayerPane.EPISODES) { open(PlayerPane.EPISODES) }
-        }
-        PlayerAction(Icons.Outlined.Settings, "Settings", ready, selected = pane == PlayerPane.SETTINGS) {
-            open(PlayerPane.SETTINGS)
-        }
-    }
+    val hasAudioChoices = model.playbackTracks.audio.size > 1
+    val hasCaptions = status.hasCaptions(model)
+    val hasChapters = info?.seekable == true && chapters.isNotEmpty()
+    val hasEpisodes = model.playingTitle?.kind == "Episode"
+    val toolsWidth = (48 * (1 + listOf(hasAudioChoices, hasCaptions, hasChapters, hasEpisodes).count { it })).dp
+
     Column(
         modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.94f))))
-            .padding(horizontal = 14.dp, vertical = 4.dp),
+            .background(Brush.verticalGradient(0f to Color.Transparent, 0.35f to Color(0xA9000000),
+                1f to Color(0xF4000000)))
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(clock(position.toDouble()), color = Color.White, style = MaterialTheme.typography.labelMedium)
-            if (duration > 0f) {
-                Text("−${clock((duration - position).toDouble())}", color = Color.White,
-                    style = MaterialTheme.typography.labelMedium)
-            }
-        }
-        Slider(
-            modifier = Modifier.fillMaxWidth().height(48.dp).semantics(mergeDescendants = true) {
-                contentDescription = "Playback position"
-                stateDescription = "${clock(position.toDouble())} of ${clock(duration.toDouble())}"
-            },
-            value = position,
-            enabled = seekable,
-            valueRange = 0f..limit,
-            onValueChange = { dragPosition = it },
-            onValueChangeFinished = { dragPosition?.let { model.seek(it.toDouble()) }; dragPosition = null },
-            thumb = {
-                Box(Modifier.width(14.dp).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(14.dp).background(if (seekable) accent else Color.LightGray, CircleShape))
-                }
-            },
-            track = {
-                PlaybackTrack(it.value / limit, (status?.bufferedEnd ?: 0.0).toFloat() / limit, accent)
-            },
+        PlaybackTimeline(
+            duration, model.timelinePosition, status?.bufferedRanges.orEmpty(), chapters,
+            seekable, showChapter = pane == null, onSeek = model::seek, onSkip = model::skip,
         )
-        if (splitControls) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically) { transport() }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { tools() }
-        } else {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                transport()
-                Spacer(Modifier.weight(1f))
-                tools()
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val width = maxWidth
+            val centerWidth = 148.dp // Two 48 dp skip targets around the 52 dp play button.
+            val split = width < centerWidth + toolsWidth + 12.dp
+            val transportWidth = if (split) width else width - toolsWidth - 12.dp
+            val episodeWidth = (48 * listOf(previous, next).count { it }).dp
+            val showEpisodeSkips = transportWidth >= centerWidth + episodeWidth
+            val transport: @Composable () -> Unit = {
+                if (showEpisodeSkips && previous) {
+                    PlayerAction(PlaybackIcons.Previous, "Previous episode", ready, onClick = model::playPrevious)
+                }
+                PlayerAction(PlaybackIcons.BackTen, "Back 10 seconds", seekable) { model.skip(-10.0) }
+                FilledIconButton(onClick = model::pause, enabled = ready, modifier = Modifier.size(52.dp)) {
+                    Icon(if (paused) Icons.Filled.PlayArrow else PlaybackIcons.Pause, if (paused) "Play" else "Pause")
+                }
+                PlayerAction(PlaybackIcons.ForwardTen, "Forward 10 seconds", seekable) { model.skip(10.0) }
+                if (showEpisodeSkips && next) {
+                    PlayerAction(PlaybackIcons.Next, "Next episode", ready, onClick = model::playNext)
+                }
+            }
+            val tools: @Composable () -> Unit = {
+                if (hasAudioChoices) {
+                    PlayerAction(PlaybackIcons.Audio, "Audio: ${status?.audioLabel ?: "Default"}", ready,
+                        selected = pane == PlayerPane.AUDIO) { open(PlayerPane.AUDIO) }
+                }
+                if (hasCaptions) {
+                    PlayerAction(PlaybackIcons.Captions, "Captions: ${status?.subtitleLabel ?: "Off"}", ready,
+                        selected = pane == PlayerPane.SUBTITLES ||
+                            status?.subtitleLabel?.let { it != "Off" } == true) { open(PlayerPane.SUBTITLES) }
+                }
+                if (hasChapters) {
+                    PlayerAction(PlaybackIcons.Chapters, "Chapters", seekable,
+                        selected = pane == PlayerPane.CHAPTERS) { open(PlayerPane.CHAPTERS) }
+                }
+                if (hasEpisodes) {
+                    PlayerAction(Icons.AutoMirrored.Outlined.List, "Episodes", ready,
+                        selected = pane == PlayerPane.EPISODES) { open(PlayerPane.EPISODES) }
+                }
+                PlayerAction(Icons.Outlined.Settings, "Settings", ready, selected = pane == PlayerPane.SETTINGS) {
+                    open(PlayerPane.SETTINGS)
+                }
+            }
+            if (split) {
+                Column {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically) { transport() }
+                    val toolRow = Modifier.fillMaxWidth().then(
+                        if (toolsWidth > width) Modifier.horizontalScroll(rememberScrollState()) else Modifier,
+                    )
+                    Row(toolRow, horizontalArrangement = Arrangement.Center) { tools() }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    transport()
+                    Spacer(Modifier.weight(1f))
+                    tools()
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun PlaybackTrack(played: Float, buffered: Float, accent: Color) {
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    Canvas(Modifier.fillMaxWidth().height(4.dp)) {
-        fun band(fraction: Float, color: Color) {
-            val width = size.width * fraction.coerceIn(0f, 1f)
-            drawRoundRect(color, topLeft = Offset(if (rtl) size.width - width else 0f, 0f),
-                size = Size(width, size.height), cornerRadius = CornerRadius(size.height / 2))
-        }
-        band(1f, Color.White.copy(alpha = 0.26f))
-        band(buffered, Color.White.copy(alpha = 0.50f))
-        band(played, accent)
     }
 }
 
@@ -390,6 +386,7 @@ private fun PlaybackSheet(
     title: Title,
     status: PlayerStatus?,
     info: PlaybackInfo?,
+    chapters: List<ChapterCue>,
     options: PlaybackOptions?,
     open: (PlayerPane) -> Unit,
     close: () -> Unit,
@@ -448,8 +445,8 @@ private fun PlaybackSheet(
                             if (status.hasCaptions(model)) {
                                 SettingRow(PlayerPane.SUBTITLES.title, status?.subtitleLabel ?: "Off") { open(PlayerPane.SUBTITLES) }
                             }
-                            if (info?.seekable == true && info.chapters.isNotEmpty()) {
-                                SettingRow(PlayerPane.CHAPTERS.title, info.chapters.size.toString()) { open(PlayerPane.CHAPTERS) }
+                            if (info?.seekable == true && chapters.isNotEmpty()) {
+                                SettingRow(PlayerPane.CHAPTERS.title, chapters.size.toString()) { open(PlayerPane.CHAPTERS) }
                             }
                             SettingRow(PlayerPane.VOLUME.title, percent(options.volume)) { open(PlayerPane.VOLUME) }
                             SettingRow("Lock controls", onClick = lock)
@@ -527,14 +524,15 @@ private fun PlaybackSheet(
                                 }
                             }
                         }
-                        PlayerPane.CHAPTERS -> info?.chapters?.forEachIndexed { index, chapter ->
-                            val current = info.chapters.indexOfLast { it.position <= (status?.position ?: 0.0) } == index
-                            SettingRow(chapter.name ?: "Chapter ${index + 1}",
-                                "${clock(chapter.position)}${if (current) "  ✓" else ""}") {
-                                model.seek(chapter.position)
-                                close()
+                        PlayerPane.CHAPTERS -> {
+                            val current = chapters.indexOfLast { it.position <= model.timelinePosition }
+                            chapters.forEachIndexed { index, chapter ->
+                                OptionRow(chapter.label(index), index == current, detail = clock(chapter.position)) {
+                                    model.seek(chapter.position)
+                                    close()
+                                }
                             }
-                        } ?: Unit
+                        }
                         PlayerPane.EPISODES -> EpisodeRows(model, title, status, info, close)
                         PlayerPane.VOLUME -> if (options != null) VolumeControl(options.volume) { volume ->
                             model.playbackOptions { it.copy(volume = volume) }
@@ -621,7 +619,7 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
 }
 
 @Composable
-private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun OptionRow(label: String, selected: Boolean, detail: String? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
             .semantics { this.selected = selected }
@@ -629,7 +627,11 @@ private fun OptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.weight(1f))
-        if (selected) Text("✓", Modifier.clearAndSetSemantics {}, color = MaterialTheme.colorScheme.primary)
+        if (detail != null) {
+            Text(detail, Modifier.padding(start = 10.dp), maxLines = 1,
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (selected) Text("✓", Modifier.padding(start = 8.dp).clearAndSetSemantics {}, color = MaterialTheme.colorScheme.primary)
     }
 }
 
