@@ -3,8 +3,8 @@ use anyhow::Result;
 use rustyfin_core::{
     downloads::{self, SyncRule},
     jellyfin::{
-        Server,
-        offline::{Download, Transfer},
+        MediaChoice, Server,
+        offline::{Download, DownloadQuality, Transfer},
     },
     preferences,
 };
@@ -28,12 +28,14 @@ pub(crate) struct LocalMedia {
 pub struct DownloadKey {
     pub origin: String,
     pub source: String,
+    pub storage_key: String,
 }
 
 fn download_key(download: &Download) -> DownloadKey {
     DownloadKey {
         origin: download.item.origin.clone().unwrap_or_default(),
         source: download.source.id.clone(),
+        storage_key: download.storage_key(),
     }
 }
 
@@ -44,6 +46,41 @@ pub struct SavedDownload {
     pub ready: bool,
     pub paused: bool,
     pub resume_seconds: f64,
+    pub quality: String,
+}
+
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum DownloadRendition {
+    Original,
+    P1080,
+    P720,
+}
+
+impl From<DownloadQuality> for DownloadRendition {
+    fn from(quality: DownloadQuality) -> Self {
+        match quality {
+            DownloadQuality::Original => Self::Original,
+            DownloadQuality::P1080 => Self::P1080,
+            DownloadQuality::P720 => Self::P720,
+        }
+    }
+}
+
+impl From<DownloadRendition> for DownloadQuality {
+    fn from(rendition: DownloadRendition) -> Self {
+        match rendition {
+            DownloadRendition::Original => Self::Original,
+            DownloadRendition::P1080 => Self::P1080,
+            DownloadRendition::P720 => Self::P720,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct DownloadOption {
+    pub rendition: DownloadRendition,
+    pub label: String,
+    pub estimated_bytes: Option<u64>,
 }
 
 #[derive(uniffi::Object)]
@@ -72,7 +109,7 @@ impl DownloadTransfer {
                 }
                 Ok(())
             })(),
-            "Could not download the original file.",
+            "Could not download this rendition.",
         )
     }
 }
@@ -112,6 +149,7 @@ impl Client {
                             title: item.into(),
                             ready: d.ready(&profile),
                             paused: d.paused(&profile),
+                            quality: d.quality.label().into(),
                         })
                     })
                     .collect()
@@ -120,15 +158,48 @@ impl Client {
         )
     }
 
-    pub fn queue_download(&self, key: TitleKey, selection: Selection) -> Result<(), BridgeError> {
+    pub fn download_options(
+        &self,
+        key: TitleKey,
+        selection: Selection,
+    ) -> Result<Vec<DownloadOption>, BridgeError> {
+        let server = self.owner(Some(&key.origin))?;
+        action(
+            (|| {
+                let item = server.item(&key.id)?;
+                let choice: MediaChoice = selection.into();
+                let Some(source) = item.detail_source(choice.source.as_deref()) else {
+                    return Ok(Vec::new());
+                };
+                Ok(DownloadQuality::ALL
+                    .into_iter()
+                    .filter(|quality| quality.is_available_for(&item, &choice))
+                    .map(|quality| DownloadOption {
+                        rendition: quality.into(),
+                        label: quality.label().into(),
+                        estimated_bytes: quality.estimate_bytes(&item, source),
+                    })
+                    .collect())
+            })(),
+            "Could not check available download qualities.",
+        )
+    }
+
+    pub fn queue_download(
+        &self,
+        key: TitleKey,
+        selection: Selection,
+        rendition: DownloadRendition,
+    ) -> Result<(), BridgeError> {
         let (server, _) = self.download_owner(&key.origin)?;
         action(
             (|| {
                 let item = server.item(&key.id)?;
                 if matches!(item.kind.as_str(), "Series" | "Season") {
+                    anyhow::ensure!(matches!(rendition, DownloadRendition::Original));
                     downloads::enqueue_group(&server, &item, &AtomicBool::new(false))?.1?;
                 } else {
-                    server.add_download(&item, &selection.into())?;
+                    server.add_download_with_quality(&item, &selection.into(), rendition.into())?;
                 }
                 Ok(())
             })(),
@@ -139,8 +210,10 @@ impl Client {
     pub fn set_download_paused(&self, key: DownloadKey, paused: bool) -> Result<(), BridgeError> {
         let (_, profile) = self.download_owner(&key.origin)?;
         action(
-            find(&profile, |d| d.source.id == key.source)
-                .and_then(|d| d.set_paused(&profile, paused)),
+            find(&profile, |d| {
+                d.storage_key() == key.storage_key && d.source.id == key.source
+            })
+            .and_then(|d| d.set_paused(&profile, paused)),
             "Could not change the download state.",
         )
     }
@@ -221,7 +294,9 @@ impl Client {
     pub fn prepare_download(&self, key: DownloadKey) -> Result<Arc<Prepared>, BridgeError> {
         let (_, profile) = self.download_owner(&key.origin)?;
         let download = action(
-            find(&profile, |d| d.source.id == key.source),
+            find(&profile, |d| {
+                d.storage_key() == key.storage_key && d.source.id == key.source
+            }),
             "Could not find this download.",
         )?;
         prepare_local(download, profile, false)

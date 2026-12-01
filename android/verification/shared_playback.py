@@ -277,6 +277,7 @@ def credits(phone, fixture, images, *, recreate=False, sleep=False):
 def downloads(phone, fixture, media, images):
     open_episode(phone)
     phone.click("Save offline")
+    phone.click("Original", contains=True)
     controls = ("Pause download", "Resume download")
     wait_for(lambda: any(label in controls for label in labels(phone)), "Download controls did not appear")
     control = next(node for node in phone.ui() if node.get("text") in controls)

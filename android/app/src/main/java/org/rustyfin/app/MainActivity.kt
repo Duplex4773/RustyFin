@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.graphics.PixelFormat
 import android.os.Bundle
+import android.text.format.Formatter
 import android.view.Display
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -41,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +55,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.CancellationException
 import org.rustyfin.bridge.Details
+import org.rustyfin.bridge.DownloadOption
 import org.rustyfin.bridge.BrowseLibrary
 import org.rustyfin.bridge.GridSize
 import org.rustyfin.bridge.Selection
@@ -318,7 +322,10 @@ private fun DownloadScreen(model: PhoneModel) {
             items(model.savedDownloads.size) { index ->
                 val download = model.savedDownloads[index]
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(download.title.name, Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text(download.title.name)
+                        Text(download.quality, style = MaterialTheme.typography.labelMedium, color = Secondary)
+                    }
                     when {
                         download.ready -> TextButton(onClick = { model.playDownload(download) }, enabled = !model.busy) {
                             Text(if (download.resumeSeconds > 0.0) "Resume offline at ${clock(download.resumeSeconds)}" else "Play offline")
@@ -359,6 +366,7 @@ internal fun Poster(
 private fun DetailsScreen(model: PhoneModel, details: Details) {
     val title = details.title
     var native by rememberSaveable { mutableStateOf(false) }
+    var downloadQualityOpen by rememberSaveable { mutableStateOf(false) }
     val allowNative = BuildConfig.NATIVE_HDR_PROTOTYPE && model.videoDecodeMode == VideoDecodeMode.HARDWARE
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         TextButton(onClick = model::closeDetails, enabled = !model.busy) { Text("‹ Back") }
@@ -422,11 +430,10 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         model.choose(chosen.copy(subtitle = if (selected == 1) -1 else subtitles.getOrNull(selected - 2)?.index))
                     }
                 }
-                Text("Original quality", color = Secondary, style = MaterialTheme.typography.labelLarge)
-                TextButton(onClick = model::queueDownload, enabled = !model.busy) { Text("Save offline") }
+                TextButton(onClick = { downloadQualityOpen = true }, enabled = !model.busy) { Text("Save offline") }
             } else {
                 if (title.kind != "Person") {
-                    TextButton(onClick = model::queueDownload, enabled = !model.busy) { Text("Save all offline") }
+                    TextButton(onClick = { model.queueDownload() }, enabled = !model.busy) { Text("Save all offline") }
                 }
                 if (title.kind == "Series") {
                     Row {
@@ -457,6 +464,51 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
             }
         }
     }
+    if (downloadQualityOpen) {
+        DownloadQualityDialog(model, title, { downloadQualityOpen = false })
+    }
+}
+
+@Composable
+private fun DownloadQualityDialog(model: PhoneModel, title: Title, dismiss: () -> Unit) {
+    val choice = model.selection
+    val context = LocalContext.current
+    var failed by remember(title.key, choice) { mutableStateOf(false) }
+    val options by produceState<List<DownloadOption>?>(null, title.key, choice) {
+        try {
+            value = model.downloadOptions(title, choice)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Download quality") },
+        text = {
+            val choices = options
+            when {
+                failed -> Text("Could not check available download qualities.")
+                choices == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                choices.isEmpty() -> Text("This edition is unavailable for download.")
+                else -> Column {
+                    for (option in choices) {
+                        val size = option.estimatedBytes?.let {
+                            Formatter.formatFileSize(context, it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())
+                        }
+                        TextButton(onClick = {
+                            dismiss()
+                            model.queueDownload(option.rendition)
+                        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !model.busy) {
+                            Text(listOfNotNull(option.label, size?.let { "About $it" }).joinToString(" · "))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

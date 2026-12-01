@@ -38,6 +38,8 @@ import org.rustyfin.bridge.BridgeException
 import org.rustyfin.bridge.Client
 import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadKey
+import org.rustyfin.bridge.DownloadOption
+import org.rustyfin.bridge.DownloadRendition
 import org.rustyfin.bridge.DownloadTransfer
 import org.rustyfin.bridge.HomeRow
 import org.rustyfin.bridge.LibraryFilter
@@ -782,11 +784,14 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         refreshDownloads()
     }
 
-    fun queueDownload() {
+    suspend fun downloadOptions(title: Title, choice: Selection): List<DownloadOption> =
+        withContext(io) { client.downloadOptions(title.key, choice) }
+
+    fun queueDownload(rendition: DownloadRendition = DownloadRendition.ORIGINAL) {
         val title = details?.title ?: return
         val choice = selection
         request {
-            withContext(io) { client.queueDownload(title.key, choice) }
+            withContext(io) { client.queueDownload(title.key, choice, rendition) }
             details = null
             detailParents.clear()
             openDownloads()
