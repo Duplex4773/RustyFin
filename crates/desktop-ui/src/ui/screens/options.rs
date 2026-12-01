@@ -47,7 +47,7 @@ impl Library {
                 "custom-mpv-enabled",
                 VIDEO,
                 "Use custom mpv settings",
-                "Apply saved overrides when the next mpv video starts.",
+                "Apply saved overrides to the embedded player on the next mpv video.",
                 toggle(self.custom_mpv.enabled),
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -69,8 +69,8 @@ impl Library {
                             return;
                         };
                         let text = editor.read(cx).value().to_string();
-                        match crate::player::mpv_config::MpvConfig::parse(&text) {
-                            Ok(_) => {
+                        match crate::player::mpv_config::MpvConfig::validate(&text) {
+                            Ok(()) => {
                                 let mut config = this.custom_mpv.clone();
                                 config.text = text;
                                 this.save_mpv_config(config, cx);
@@ -82,30 +82,30 @@ impl Library {
                         }
                     })),
             );
-            #[cfg(target_os = "linux")]
-            let buttons = buttons.child(
-                self.settings_choice(
-                    cx,
-                    "wayland-vulkan-example",
-                    "Load Wayland Vulkan example",
-                    false,
-                )
-                .on_click(cx.listener(|this, _, w, cx| {
-                    if let Some(editor) = &this.custom_mpv_editor {
-                        editor.update(cx, |field, cx| {
-                            field.set_value(crate::player::mpv_config::WAYLAND_VULKAN, w, cx)
-                        });
-                    }
-                })),
+            let saved_warning =
+                crate::player::mpv_config::MpvConfig::validate(&self.custom_mpv.text)
+                    .err()
+                    .map(|error| format!("{error} Update the saved settings below."));
+            body = body.child(
+                div()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(label(
+                        "One name=value per line. RustyFin manages the video output.",
+                        13.,
+                        MUTED,
+                    ))
+                    .children(saved_warning.map(|message| label(message, 13., MUTED)))
+                    .child(
+                        gpui_component::input::Textarea::new(&editor)
+                            .h(px(144.))
+                            .w_full()
+                            .aria_label("Custom mpv settings"),
+                    )
+                    .child(buttons),
             );
-            body = body.child(div().p_3().flex().flex_col().gap_2()
-                .child(label("One name=value per line. Rendering, scaling and timing options are supported.", 13., MUTED))
-                .child(gpui_component::input::Textarea::new(&editor).h(px(144.)).w_full().aria_label("Custom mpv settings"))
-                .child(buttons));
-            #[cfg(target_os = "linux")]
-            {
-                body = body.child(label("Native Wayland opens a separate mpv window. Display-resample uses PCM audio.", 13., MUTED).px_3().pb_2());
-            }
         }
         body
     }

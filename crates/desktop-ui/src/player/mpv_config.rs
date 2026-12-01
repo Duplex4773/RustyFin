@@ -8,19 +8,20 @@ pub(crate) struct MpvConfig {
     pub text: String,
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) const WAYLAND_VULKAN: &str =
-    "vo=gpu-next\ngpu-context=waylandvk\nvideo-sync=display-resample";
-
 impl MpvConfig {
     pub(super) fn options(&self) -> Result<Vec<(String, String)>> {
         if !self.enabled {
             return Ok(Vec::new());
         }
-        Self::parse(&self.text)
+        // Profiles saved in 0.1.34 may still contain the native Wayland example.
+        Self::parse(&self.text, true)
     }
 
-    pub(crate) fn parse(text: &str) -> Result<Vec<(String, String)>> {
+    pub(crate) fn validate(text: &str) -> Result<()> {
+        Self::parse(text, false).map(|_| ())
+    }
+
+    fn parse(text: &str, ignore_old_output_options: bool) -> Result<Vec<(String, String)>> {
         ensure!(
             text.len() <= 16_384,
             "Keep custom mpv settings under 16 KiB."
@@ -45,13 +46,27 @@ impl MpvConfig {
                 !value.is_empty() && !value.chars().any(char::is_control),
                 "Line {number}: enter a valid option value."
             );
+            if matches!(
+                name,
+                "vo" | "gpu-context"
+                    | "wayland-present"
+                    | "wayland-internal-vsync"
+                    | "vulkan-device"
+                    | "vulkan-swap-mode"
+                    | "swapchain-depth"
+            ) || (cfg!(target_os = "linux")
+                && name == "video-sync"
+                && value.starts_with("display-"))
+            {
+                ensure!(
+                    ignore_old_output_options,
+                    "Line {number}: {name} with this value is unavailable in the embedded player."
+                );
+                continue;
+            }
             // Keep media URLs, file access, scripts, input, and playback policy under
             // the host's control. mpv checks values supported by the installed build.
             let supported = match name {
-                "vo" => value == "gpu-next",
-                "gpu-context" => {
-                    cfg!(target_os = "linux") && matches!(value, "wayland" | "waylandvk")
-                }
                 "video-sync"
                 | "video-sync-max-video-change"
                 | "video-sync-max-audio-change"
@@ -76,11 +91,6 @@ impl MpvConfig {
                 | "hdr-compute-peak"
                 | "tone-mapping"
                 | "video-output-levels" => true,
-                "wayland-present"
-                | "wayland-internal-vsync"
-                | "vulkan-device"
-                | "vulkan-swap-mode"
-                | "swapchain-depth" => cfg!(target_os = "linux"),
                 _ => false,
             };
             ensure!(
@@ -97,6 +107,7 @@ impl MpvConfig {
     }
 }
 
+#[cfg(any(windows, test))]
 pub(super) fn value<'a>(options: &'a [(String, String)], name: &str) -> Option<&'a str> {
     options
         .iter()
@@ -117,7 +128,7 @@ mod tests {
             "vo=null",
             "stream-dump=capture",
         ] {
-            assert!(MpvConfig::parse(forbidden).is_err());
+            assert!(MpvConfig::validate(forbidden).is_err());
         }
         assert!(
             MpvConfig {
@@ -128,21 +139,49 @@ mod tests {
             .unwrap()
             .is_empty()
         );
-        let options =
-            MpvConfig::parse("# comment\r\nvideo-sync=audio\r\nvideo-sync=display-resample")
-                .unwrap();
+        let options = MpvConfig {
+            enabled: true,
+            text: "# comment\r\ndscale=mitchell\r\ndscale=bilinear\r\nvideo-sync=audio".into(),
+        }
+        .options()
+        .unwrap();
         assert_eq!(
             options,
-            vec![("video-sync".into(), "display-resample".into())]
+            vec![
+                ("dscale".into(), "bilinear".into()),
+                ("video-sync".into(), "audio".into()),
+            ]
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn wayland_example_retains_all_three_options() {
-        let options = MpvConfig::parse(WAYLAND_VULKAN).unwrap();
-        assert_eq!(value(&options, "vo"), Some("gpu-next"));
-        assert_eq!(value(&options, "gpu-context"), Some("waylandvk"));
+    fn saved_native_output_options_never_reach_embedded_mpv() {
+        for line in [
+            "vo=gpu-next",
+            "--gpu-context=\"waylandvk\"",
+            "wayland-present=no",
+            "vulkan-device=Intel",
+            "swapchain-depth=3",
+        ] {
+            assert!(MpvConfig::validate(line).is_err(), "{line}");
+        }
+        let config = MpvConfig {
+            enabled: true,
+            text:
+                "vo=gpu-next\ngpu-context=waylandvk\nvideo-sync=display-resample\ndscale=mitchell"
+                    .into(),
+        };
+        assert!(MpvConfig::validate(&config.text).is_err());
+        let options = config.options().unwrap();
+        assert_eq!(value(&options, "vo"), None);
+        assert_eq!(value(&options, "gpu-context"), None);
+        assert_eq!(value(&options, "dscale"), Some("mitchell"));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(MpvConfig::validate("video-sync=display-resample").is_err());
+            assert_eq!(value(&options, "video-sync"), None);
+        }
+        #[cfg(windows)]
         assert_eq!(value(&options, "video-sync"), Some("display-resample"));
     }
 }

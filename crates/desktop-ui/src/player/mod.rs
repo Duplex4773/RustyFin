@@ -400,7 +400,6 @@ impl Player {
         #[cfg(target_os = "linux")]
         let (engine, label, transport, route_notice) = {
             let mpv = mpv::Mpv::open(
-                window,
                 request,
                 &prefs.mpv,
                 custom_mpv,
@@ -480,9 +479,6 @@ impl Player {
             .round()
             .max(1.) as u32;
         let Engine::Mpv(mpv) = &mut self.engine;
-        if mpv.mpv_owns_presentation() {
-            return None;
-        }
         if !self.status.paused || !self.status.video_presented {
             window.request_animation_frame();
         }
@@ -672,10 +668,6 @@ impl Player {
         if self.audio_only || height <= 0. {
             return;
         }
-        #[cfg(target_os = "linux")]
-        if self.mpv_owns_presentation() {
-            return;
-        }
         let position = (100. * (1. - clearance / height)).clamp(0., 100.).floor() as u8;
         if position != self.subtitle_position
             && let Engine::Mpv(mpv) = &self.engine
@@ -751,11 +743,6 @@ impl Player {
 
     pub fn mpv(&self) -> bool {
         matches!(self.engine, Engine::Mpv(_))
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn mpv_owns_presentation(&self) -> bool {
-        matches!(&self.engine, Engine::Mpv(mpv) if mpv.mpv_owns_presentation())
     }
 
     pub fn silent_audio_output(&self) -> bool {

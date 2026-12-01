@@ -1593,12 +1593,6 @@ impl Library {
                     }
                     let previous = player.status.clone();
                     match player.poll(window) {
-                        #[cfg(target_os = "linux")]
-                        Err(error) if error.is::<rustyfin_mpv::NativeWindowClosed>() => {
-                            this.stop();
-                            cx.notify();
-                            return false;
-                        }
                         Err(error) => {
                             request = player.opening_request.clone();
                             if player.status.ready && player.status.position.is_finite() {
@@ -1733,11 +1727,6 @@ impl Library {
                                 }
                                 _ => {}
                             }
-                            #[cfg(target_os = "linux")]
-                            let repaint =
-                                !player.mpv_owns_presentation() || window.is_window_active();
-                            #[cfg(not(target_os = "linux"))]
-                            let repaint = true;
                             let ticks = (player.status.position * 10_000_000.) as u64;
                             if player.status.ready && !player.status.paused {
                                 this.checkpoint_download(ticks, false, false);
@@ -1761,9 +1750,7 @@ impl Library {
                                     cx,
                                 );
                             }
-                            if repaint {
-                                cx.notify();
-                            }
+                            cx.notify();
                             return true;
                         }
                     }

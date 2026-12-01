@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.35 - 2026-12-01
+
+- Apply custom mpv settings inside RustyFin’s embedded player. Skip obsolete Wayland window and display-sync settings from existing Linux profiles while applying their compatible overrides.
+
 ## 0.1.34 - 2026-12-01
 
 - Add an opt-in editor for custom mpv rendering and timing settings. Overrides are saved per desktop profile and apply to the next mpv video.
