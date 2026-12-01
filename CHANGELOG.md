@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.52 - 2026-12-01
+
+- Add per-series cleanup for automatic downloads. Remove a watched automatic copy once its replacement has finished downloading, and protect manually saved and pinned copies.
+- Add Resume rewind with Off, 5, 10, and 15 seconds. Keep the saved position through the replayed portion unless the viewer explicitly seeks.
+
 ## 0.1.51 - 2026-12-01
 
 - Restart enabled theme songs and video backdrops when returning to Details after playback. Keep ambient media stopped while playback opens.

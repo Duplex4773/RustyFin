@@ -103,6 +103,12 @@ pub struct Download {
     pub quality: DownloadQuality,
     #[serde(default)]
     codec: TranscodeCodec,
+    #[serde(default)]
+    automatic: bool,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replaces: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct PartialFile {
@@ -135,6 +141,29 @@ fn expected_bytes(received: u64, response_total: Option<u64>, source_size: Optio
 }
 
 impl Download {
+    pub fn automatic(&self) -> bool {
+        self.automatic
+    }
+
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub(crate) fn replaces(&self) -> Option<&str> {
+        self.replaces.as_deref()
+    }
+
+    pub fn set_pinned(&self, profile: &Path, pinned: bool) -> Result<Self> {
+        let dir = self.dir(profile);
+        let _lock = metadata_lock(&dir)?;
+        let path = dir.join("metadata.json");
+        let mut current: Self = serde_json::from_reader(File::open(&path)?)?;
+        current.pinned = pinned;
+        preferences::save(&path, &current)?;
+        current.restore_owner(profile);
+        Ok(current)
+    }
+
     pub fn storage_key(&self) -> String {
         self.quality.storage_key(&self.source.id, self.codec)
     }
@@ -174,7 +203,7 @@ impl Download {
         } else {
             LocalIntegrity::SizeMismatch {
                 bytes,
-                expected: self.source.size,
+                expected: self.expected_size(),
             }
         })
     }
@@ -262,14 +291,42 @@ impl Download {
     }
     pub fn remove_local(&self, profile: &Path) -> Result<()> {
         let dir = self.dir(profile);
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join("download.lock"))?;
+        let lock = transfer_lock(&dir)?;
         lock.try_lock()
-            .context("Pause this transfer before removing it.")?;
+            .context("Stop playback or pause the transfer before removing this download.")?;
+        self.remove_files(profile)
+    }
+
+    pub(crate) fn remove_replaced(&self, profile: &Path, replacement: &Self) -> Result<()> {
+        let replacement_lock = transfer_lock(&replacement.dir(profile))?;
+        if replacement_lock.try_lock_shared().is_err() {
+            return Ok(());
+        }
+        if !matches!(
+            replacement.integrity(profile)?,
+            LocalIntegrity::Ready { .. }
+        ) {
+            return Ok(());
+        }
+        let dir = self.dir(profile);
+        let lock = transfer_lock(&dir)?;
+        if lock.try_lock().is_err() {
+            return Ok(()); // A player or transfer is still using the copy.
+        }
+        let _metadata = metadata_lock(&dir)?;
+        let current: Self = serde_json::from_reader(File::open(dir.join("metadata.json"))?)?;
+        if current.automatic
+            && !current.pinned
+            && current.ready(profile)
+            && !current.removed(profile)
+        {
+            current.remove_files(profile)?;
+        }
+        Ok(())
+    }
+
+    fn remove_files(&self, profile: &Path) -> Result<()> {
+        let dir = self.dir(profile);
         self.set_paused(profile, true)?;
         for name in [
             "original",
@@ -341,6 +398,10 @@ impl Download {
     pub fn local(&self, profile: &Path) -> Result<(Item, OriginalPlayback, String)> {
         let dir = self.dir(profile);
         let file = dir.join("original");
+        let lease = transfer_lock(&dir)?;
+        lease
+            .try_lock_shared()
+            .context("This download is being updated.")?;
         ensure!(file.is_file(), "This download is incomplete.");
         let item = self.item_with_progress(profile)?;
         let sub = dir.join("subtitles.vtt");
@@ -391,6 +452,7 @@ impl Download {
             audio_only: item.kind == "Audio",
             reporter: None,
             _live: None,
+            _offline: Some(std::sync::Arc::new(lease)),
         };
         Ok((item, req, vtt))
     }
@@ -450,6 +512,26 @@ fn validate_mp4(path: &Path, length: u64) -> Result<()> {
     Ok(())
 }
 
+fn transfer_lock(dir: &Path) -> Result<File> {
+    Ok(OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("download.lock"))?)
+}
+
+fn metadata_lock(dir: &Path) -> Result<File> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("metadata.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 fn progress_lock(dir: &Path) -> Result<File> {
     let f = OpenOptions::new()
         .create(true)
@@ -506,6 +588,34 @@ impl Server {
         quality: DownloadQuality,
         codec: TranscodeCodec,
     ) -> Result<Download> {
+        self.queue_download(item, choice, quality, codec, false, None)
+    }
+
+    pub(crate) fn add_auto_download(
+        &self,
+        item: &Item,
+        choice: &MediaChoice,
+        replaces: Option<String>,
+    ) -> Result<Download> {
+        self.queue_download(
+            item,
+            choice,
+            DownloadQuality::Original,
+            DownloadQuality::DEFAULT_CODEC,
+            true,
+            replaces,
+        )
+    }
+
+    fn queue_download(
+        &self,
+        item: &Item,
+        choice: &MediaChoice,
+        quality: DownloadQuality,
+        codec: TranscodeCodec,
+        automatic: bool,
+        replaces: Option<String>,
+    ) -> Result<Download> {
         let profile = self.profile_path()?;
         self.ensure_origin(item)?;
         let mut item = self.item(&item.id)?;
@@ -518,11 +628,17 @@ impl Server {
         let folder = profile
             .join("downloads")
             .join(quality.storage_key(&source.id, codec));
+        fs::create_dir_all(&folder)?;
+        let _metadata = metadata_lock(&folder)?;
         let path = folder.join("metadata.json");
         if path.is_file() {
-            let mut record: Download = serde_json::from_reader(File::open(path)?)?;
+            let mut record: Download = serde_json::from_reader(File::open(&path)?)?;
             record.item.origin.clone_from(&item.origin);
-            if record.removed(&profile) {
+            if !automatic && record.automatic {
+                record.automatic = false;
+                preferences::save(&path, &record)?;
+            }
+            if !automatic && record.removed(&profile) {
                 fs::remove_file(folder.join("removed"))?;
                 record.set_paused(&profile, false)?;
             }
@@ -558,6 +674,9 @@ impl Server {
         let download = Download {
             quality,
             codec,
+            automatic,
+            pinned: false,
+            replaces,
             item,
             source,
             subtitle,
@@ -628,12 +747,7 @@ impl Server {
         let profile = self.profile_path()?;
         self.ensure_origin(&d.item)?;
         let dir = d.dir(&profile);
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(dir.join("download.lock"))?;
+        let lock = transfer_lock(&dir)?;
         lock.try_lock()
             .context("Another RustyFin window is downloading this version.")?;
         if d.ready(&profile) {

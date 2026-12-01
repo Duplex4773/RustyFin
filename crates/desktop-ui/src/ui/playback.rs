@@ -175,6 +175,7 @@ pub(super) struct Retry {
     pub item: Item,
     pub choice: MediaChoice,
     pub resume: rustyfin_core::session::ResumeState,
+    pub resume_checkpoint: rustyfin_core::session::ResumeCheckpoint,
     pub offline: Option<crate::jellyfin::offline::Download>,
     pub bitrate_limit: Option<NonZeroU32>,
 }
@@ -516,7 +517,8 @@ impl Library {
             w,
             cx,
             move || {
-                prepare(
+                let rewind = prefs.resume_rewind;
+                let mut prepared = prepare(
                     &server,
                     item,
                     position,
@@ -527,7 +529,11 @@ impl Library {
                     sdr,
                     PLAYBACK_POLICY,
                     display_limit,
-                )
+                )?;
+                if position.is_none() {
+                    prepared.request.rewind_resume(rewind);
+                }
+                Ok(prepared)
             },
             Self::play_prepared,
         );
@@ -563,7 +569,8 @@ impl Library {
             cx,
             move || {
                 let item = download.item_with_progress(&profile)?;
-                prepare(
+                let rewind = prefs.resume_rewind;
+                let mut prepared = prepare(
                     &server,
                     item,
                     None,
@@ -572,7 +579,9 @@ impl Library {
                     sdr,
                     PLAYBACK_POLICY,
                     display_limit,
-                )
+                )?;
+                prepared.request.rewind_resume(rewind);
+                Ok(prepared)
             },
             |this, prepared, w, cx| {
                 this.stop();
@@ -660,6 +669,7 @@ impl Library {
             w,
             cx,
             move || {
+                let rewind = prefs.resume_rewind;
                 Ok(prepare(
                     &server,
                     item,
@@ -669,7 +679,11 @@ impl Library {
                     sdr,
                     PLAYBACK_POLICY,
                     display_limit,
-                ))
+                )
+                .map(|mut prepared| {
+                    prepared.request.rewind_resume(rewind);
+                    prepared
+                }))
             },
             move |s, prepared, w, cx| {
                 if s.generation != generation {
@@ -1003,7 +1017,12 @@ impl Library {
     }
     pub(super) fn retry_playback(&mut self, retry: Retry, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(download) = retry.offline {
-            self.play_download(download, w, cx);
+            self.open_download_playback(
+                download,
+                Some((retry.resume, retry.resume_checkpoint)),
+                w,
+                cx,
+            );
             return;
         }
         let Some(server) = self.source_server(retry.item.origin.as_deref()) else {
@@ -1029,6 +1048,7 @@ impl Library {
                     display_limit,
                 )?;
                 prepared.request.restore_position(retry.resume);
+                prepared.request.resume_checkpoint = retry.resume_checkpoint;
                 Ok(prepared)
             },
             Self::play_prepared,
@@ -1244,6 +1264,7 @@ impl Library {
                     }
                 };
                 prepared.request.restore_position(p.resume_state());
+                prepared.request.resume_checkpoint = p.opening_request.resume_checkpoint;
                 let open = p.panel_open;
                 let menu = s.controls.menu;
                 let (speed, zoom, delay, subtitle_delay) = (

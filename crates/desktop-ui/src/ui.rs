@@ -1791,6 +1791,7 @@ impl Library {
                         }
                         if next.route != request.route {
                             next.resume = player.status.position;
+                            next.resume_checkpoint = player.opening_request.resume_checkpoint;
                             next.start_paused = player.status.paused;
                             let panel = player.panel_open;
                             if !player.mpv() {
@@ -1937,7 +1938,9 @@ impl Library {
                                     return false;
                                 }
                                 Some(MediaCommand::Restart) => {
-                                    let _ = player.seek(-player.status.position);
+                                    if player.seek(-player.status.position).is_ok() {
+                                        player.clear_resume_checkpoint();
+                                    }
                                 }
                                 Some(MediaCommand::Play) if player.status.paused => {
                                     let _ = player.toggle();
@@ -1947,7 +1950,9 @@ impl Library {
                                 }
                                 _ => {}
                             }
-                            let ticks = (player.status.position * 10_000_000.) as u64;
+                            let ticks = rustyfin_core::timeline::ticks_from_seconds(
+                                player.checkpoint_position(),
+                            );
                             if player.status.ready && !player.status.paused {
                                 this.checkpoint_download(ticks, false, false);
                             }
@@ -2129,6 +2134,7 @@ impl Library {
                     request.resume,
                     request.start_paused,
                 ),
+                resume_checkpoint: request.resume_checkpoint,
                 offline: self.downloads.playing.clone(),
                 bitrate_limit: request.manual_bitrate_limit,
             });
@@ -2170,9 +2176,14 @@ impl Library {
         let ticks = if player.status.ended {
             0
         } else {
-            (player.status.position * 10_000_000.) as u64
+            rustyfin_core::timeline::ticks_from_seconds(player.checkpoint_position())
         };
         self.checkpoint_download(ticks, player.status.ended, true);
+        if player.status.ended
+            && let Some(item) = self.playing.clone()
+        {
+            self.refresh_download_rules_for(&item);
+        }
         self.home_dirty = true;
         let active = self
             .server
@@ -2420,6 +2431,9 @@ impl Library {
                 Some(n) => p.seek(n),
                 None => p.toggle(),
             };
+            if seek.is_some() && result.is_ok() {
+                p.clear_resume_checkpoint();
+            }
             self.control_result(result, seek.is_some(), cx);
         }
     }
@@ -2427,6 +2441,9 @@ impl Library {
     fn seek_to(&mut self, seconds: f64, cx: &mut Context<Self>) {
         if let Some(p) = &mut self.player {
             let result = p.seek_to(seconds);
+            if result.is_ok() {
+                p.clear_resume_checkpoint();
+            }
             self.control_result(result, true, cx);
         }
     }

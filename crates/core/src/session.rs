@@ -206,6 +206,62 @@ impl ReportQueue {
     }
 }
 
+/// Per-profile rewind applied when opening a saved video position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ResumeRewind {
+    #[default]
+    Off,
+    FiveSeconds,
+    TenSeconds,
+    FifteenSeconds,
+}
+
+impl ResumeRewind {
+    pub const CHOICES: [Self; 4] = [
+        Self::Off,
+        Self::FiveSeconds,
+        Self::TenSeconds,
+        Self::FifteenSeconds,
+    ];
+
+    pub fn seconds(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::FiveSeconds => 5,
+            Self::TenSeconds => 10,
+            Self::FifteenSeconds => 15,
+        }
+    }
+
+    pub fn start(self, saved: f64) -> (f64, ResumeCheckpoint) {
+        if self == Self::Off || !saved.is_finite() || saved <= 0. {
+            return (saved, ResumeCheckpoint::default());
+        }
+        (
+            (saved - f64::from(self.seconds())).max(0.),
+            ResumeCheckpoint { saved: Some(saved) },
+        )
+    }
+}
+
+/// Protect the saved position while the viewer replays the recap.
+#[derive(Clone, Copy, Default)]
+pub struct ResumeCheckpoint {
+    saved: Option<f64>,
+}
+
+impl ResumeCheckpoint {
+    pub fn position(self, current: f64) -> f64 {
+        self.saved.map_or(current, |saved| current.max(saved))
+    }
+
+    pub fn observe(&mut self, current: f64) {
+        if self.saved.is_some_and(|saved| current >= saved) {
+            self.saved = None;
+        }
+    }
+}
+
 /// Ordered report decisions for one prepared Jellyfin playback session.
 pub struct SessionReports {
     owner: Option<PlaybackReporter>,
@@ -316,6 +372,24 @@ pub fn in_credits(position: f64, duration: f64, segments: &[Segment]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_rewind_protects_the_checkpoint_until_playback_catches_up() {
+        let (start, mut checkpoint) = ResumeRewind::TenSeconds.start(42.);
+        assert_eq!(start, 32.);
+        for position in [0., 32., 35., 41.] {
+            checkpoint.observe(position);
+            assert_eq!(checkpoint.position(position), 42.);
+        }
+        checkpoint.observe(42.1);
+        assert_eq!(checkpoint.position(42.1), 42.1);
+        assert_eq!(checkpoint.position(20.), 20.);
+        let (start, checkpoint) = ResumeRewind::FifteenSeconds.start(3.);
+        assert_eq!(start, 0.);
+        assert_eq!(checkpoint.position(0.), 3.);
+        assert_eq!(ResumeRewind::Off.start(42.).0, 42.);
+        assert_eq!(ResumeRewind::FiveSeconds.start(0.).0, 0.);
+    }
 
     #[test]
     fn sleep_and_explicit_queue_take_precedence_over_the_automatic_episode() {

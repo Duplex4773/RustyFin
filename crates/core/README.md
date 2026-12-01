@@ -56,6 +56,11 @@ If the host identifies an unrecoverable codec or display incompatibility after p
 - Keep using `Server::add_download` for original-file downloads. For an individual video, use `DownloadQuality::ALL`, `is_available_for`, and `estimate_bytes` with the selected media source. Queue the selection with `Server::add_download_with_codec` and pass the host’s codec preference. `Server::add_download_with_quality` defaults to H.265. Use `estimate_bytes_with_codec` for the selected codec. The existing `transfer` and `Download::local` methods handle both kinds. Use `Download::storage_key` to distinguish copies in the transfer list. Renditions of the same edition share the offline progress journal. A paused Original can resume by byte range when Jellyfin supplies a validator. A paused conversion restarts.
 - Call `Server::detail_theme_media` with the item and separate song and backdrop preferences. Open the returned media in an ambient player that is scoped to the Details view. The requests carry no reporter. Stop the ambient player on navigation or before starting regular playback, and keep authenticated renderer URLs out of UI, logs, and persisted settings.
 
+## Automatic download cleanup and resume rewind
+
+- Use `downloads::save_rule_with_cleanup` to expose the per-series cleanup option. The existing `save_rule` preserves the option on edits. Continue running `refresh_rules` on a background worker. Refresh after a replacement transfer completes or offline completion sync succeeds. Only new automatic copies are eligible. Keep the `OriginalPlayback` returned by `Download::local` alive until the renderer closes so cleanup cannot remove the file during playback. `Download::set_pinned` persists the override and returns the new row.
+- For a fresh saved-position video start, use `ResumeRewind::start` to get the renderer offset and a `ResumeCheckpoint`. Call `observe` with the actual ready playhead and use `position` for reports and offline saves. Keep the same checkpoint across renderer restarts and discard it when the user explicitly seeks. Explicit chapter positions and restarts from zero use their supplied position.
+
 ## Shared policies
 
 | Area | API |

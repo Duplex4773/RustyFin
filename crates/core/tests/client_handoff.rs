@@ -36,6 +36,31 @@ impl CredentialStore for Vault {
 }
 
 #[test]
+fn automatic_downloads_are_marked_and_manually_saving_the_same_copy_protects_it() -> Result<()> {
+    use rustyfin_core::{downloads, jellyfin::offline::Transfer};
+    use std::sync::atomic::AtomicBool;
+
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
+    let profile = west.profile_path()?;
+    let series = west.item("series")?;
+    let rules = downloads::save_rule_with_cleanup(&profile, &[], &series, 1, false, true)?;
+    let records = downloads::refresh_rules(&west, &rules, &AtomicBool::new(false))?;
+    assert_eq!(records.len(), 1);
+    let queued = &records[0];
+    assert_eq!(queued.item.id, "episode-1");
+    assert!(queued.automatic());
+    west.transfer(queued, &Transfer::default())?;
+    assert!(queued.ready(&profile));
+    let saved = west.add_download(&queued.item, &MediaChoice::default())?;
+    assert_eq!(saved.storage_key(), queued.storage_key());
+    assert!(!saved.automatic() && saved.ready(&profile));
+    assert!(!rustyfin_core::jellyfin::offline::Download::list(&profile)?[0].automatic());
+    Ok(())
+}
+
+#[test]
 fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()> {
     let fixture = Fixture::start()?;
     let temp = tempfile::tempdir()?;

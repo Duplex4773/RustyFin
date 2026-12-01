@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::{
+    collections::{HashMap, HashSet},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -15,6 +16,8 @@ pub struct SyncRule {
     pub name: String,
     pub limit: usize,
     pub specials: bool,
+    #[serde(default)]
+    pub cleanup_finished: bool,
 }
 
 #[derive(Default)]
@@ -117,6 +120,20 @@ pub fn save_rule(
     limit: usize,
     specials: bool,
 ) -> Result<Vec<SyncRule>> {
+    let cleanup_finished = current
+        .iter()
+        .any(|r| r.series == series.id && r.cleanup_finished);
+    save_rule_with_cleanup(profile, current, series, limit, specials, cleanup_finished)
+}
+
+pub fn save_rule_with_cleanup(
+    profile: &Path,
+    current: &[SyncRule],
+    series: &Item,
+    limit: usize,
+    specials: bool,
+    cleanup_finished: bool,
+) -> Result<Vec<SyncRule>> {
     let mut rules = current.to_vec();
     rules.retain(|r| r.series != series.id);
     if limit > 0 {
@@ -125,6 +142,7 @@ pub fn save_rule(
             name: series.name.clone(),
             limit,
             specials,
+            cleanup_finished,
         });
     }
     preferences::save(&profile.join("sync-rules.json"), &rules)?;
@@ -158,22 +176,26 @@ pub fn refresh_rules(
     cancel: &AtomicBool,
 ) -> Result<Vec<Download>> {
     let profile = server.profile_path()?;
-    let mut known: std::collections::HashSet<_> = Download::list(&profile)?
-        .into_iter()
-        .map(|d| d.item.id)
-        .collect();
+    let mut records = Download::list(&profile)?;
+    let mut known: HashSet<_> = records.iter().map(|d| d.item.id.clone()).collect();
     for rule in rules {
         if cancel.load(Ordering::Acquire) {
             break;
         }
         let series = server.item(&rule.series)?;
-        for ep in server
-            .queue(None, Some(&series), false)?
-            .into_iter()
-            .filter(|i| {
-                i.user_data.as_ref().and_then(|u| u.played) != Some(true)
-                    && (rule.specials || i.parent_index_number != Some(0))
-            })
+        let episodes = server.queue(None, Some(&series), false)?;
+        if rule.cleanup_finished {
+            cleanup_replaced(&profile, rule, &episodes, &records, cancel)?;
+        }
+        let mut finished = if rule.cleanup_finished {
+            finished_slots(&profile, rule, &episodes, &records)
+        } else {
+            Vec::new()
+        };
+        for (index, ep) in episodes
+            .iter()
+            .enumerate()
+            .filter(|(_, ep)| !played(ep) && (rule.specials || ep.parent_index_number != Some(0)))
             .take(rule.limit)
         {
             if cancel.load(Ordering::Acquire) {
@@ -183,11 +205,104 @@ pub fn refresh_rules(
                 continue;
             }
             let choice = preferences::load(&preferences::item_path(&profile, &ep.id))?;
-            server.add_download(&ep, &choice)?;
+            let slot = finished.iter().position(|(previous, _)| *previous < index);
+            let replaces = slot.map(|slot| finished[slot].1.clone());
+            let download = server.add_auto_download(ep, &choice, replaces.clone())?;
+            if let Some(slot) = slot
+                && download.replaces() == replaces.as_deref()
+            {
+                finished.remove(slot);
+            }
+            records.push(download);
         }
     }
     Download::list(&profile)
 }
+
+fn played(item: &Item) -> bool {
+    item.user_data.as_ref().and_then(|data| data.played) == Some(true)
+}
+
+fn finished_slots(
+    profile: &Path,
+    rule: &SyncRule,
+    episodes: &[Item],
+    records: &[Download],
+) -> Vec<(usize, String)> {
+    let reserved: HashSet<_> = records
+        .iter()
+        .filter(|d| !d.removed(profile))
+        .filter_map(Download::replaces)
+        .collect();
+    let order: HashMap<_, _> = episodes
+        .iter()
+        .enumerate()
+        .filter(|(_, ep)| played(ep))
+        .map(|(i, ep)| (ep.id.as_str(), i))
+        .collect();
+    let mut slots: Vec<_> = records
+        .iter()
+        .filter(|d| {
+            d.automatic()
+                && !d.pinned()
+                && d.ready(profile)
+                && !d.removed(profile)
+                && d.item.series_id.as_deref() == Some(&rule.series)
+        })
+        .filter_map(|d| {
+            let key = d.storage_key();
+            let index = *order.get(d.item.id.as_str())?;
+            (!reserved.contains(key.as_str())).then_some((index, key))
+        })
+        .collect();
+    slots.sort_by_key(|(index, _)| *index);
+    slots
+}
+
+fn cleanup_replaced(
+    profile: &Path,
+    rule: &SyncRule,
+    episodes: &[Item],
+    records: &[Download],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let watched: HashSet<_> = episodes
+        .iter()
+        .filter(|ep| played(ep))
+        .map(|ep| ep.id.as_str())
+        .collect();
+    let candidates: HashMap<_, _> = records
+        .iter()
+        .filter(|d| {
+            d.automatic()
+                && !d.pinned()
+                && d.ready(profile)
+                && !d.removed(profile)
+                && d.item.series_id.as_deref() == Some(&rule.series)
+                && watched.contains(d.item.id.as_str())
+        })
+        .map(|d| (d.storage_key(), d))
+        .collect();
+    for replacement in records.iter().filter(|d| {
+        d.ready(profile) && !d.removed(profile) && d.item.series_id.as_deref() == Some(&rule.series)
+    }) {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(previous) = replacement.replaces().and_then(|key| candidates.get(key)) {
+            // The rules may have changed while the Jellyfin request was in flight.
+            if !load_rules(profile)?
+                .iter()
+                .any(|r| r.series == rule.series && r.cleanup_finished)
+            {
+                break;
+            }
+            previous.remove_replaced(profile, replacement)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn offline_group(
     records: &[Download],
     from: &Download,
@@ -250,6 +365,74 @@ pub fn offline_episode_neighbors<'a>(
 mod tests {
     use super::*;
     use serde_json::{from_value, json};
+
+    #[test]
+    fn cleanup_waits_for_a_complete_replacement_and_respects_pins_and_playback() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path();
+        let record = |id: &str, automatic, replaces: Option<String>| -> Result<Download> {
+            let d: Download = from_value(json!({
+                "item": {"Id": id, "Name": id, "Type": "Episode", "SeriesId": "series"},
+                "source": {"Id": id, "Size": 4}, "format": "mkv", "queued": 0,
+                "automatic": automatic, "replaces": replaces
+            }))?;
+            preferences::save(&d.dir(profile).join("metadata.json"), &d)?;
+            Ok(d)
+        };
+        let old = record("watched", true, None)?;
+        let manual = record("manual", false, None)?;
+        let next = record("next", true, Some(old.storage_key()))?;
+        for d in [&old, &manual] {
+            std::fs::write(d.dir(profile).join("original"), b"file")?;
+        }
+        let rule = SyncRule {
+            series: "series".into(),
+            name: "Series".into(),
+            limit: 3,
+            specials: false,
+            cleanup_finished: true,
+        };
+        preferences::save(&profile.join("sync-rules.json"), &[rule.clone()])?;
+        let mut watched = old.item.clone();
+        watched
+            .user_data
+            .get_or_insert_with(Default::default)
+            .played = Some(true);
+        let mut watched_manual = manual.item.clone();
+        watched_manual
+            .user_data
+            .get_or_insert_with(Default::default)
+            .played = Some(true);
+        let episodes = [watched, watched_manual, next.item.clone()];
+        assert_eq!(
+            finished_slots(profile, &rule, &episodes, &[old.clone(), manual.clone()]),
+            vec![(0, old.storage_key())]
+        );
+        let records = [old.clone(), manual.clone(), next.clone()];
+        let cancel = AtomicBool::new(false);
+        let cleanup = || cleanup_replaced(profile, &rule, &episodes, &records, &cancel);
+        assert!(finished_slots(profile, &rule, &episodes, &records).is_empty());
+        cleanup()?;
+        assert!(old.ready(profile));
+        std::fs::write(next.dir(profile).join("original"), b"bad")?;
+        cleanup()?;
+        assert!(old.ready(profile));
+        std::fs::write(next.dir(profile).join("original"), b"good")?;
+        old.set_pinned(profile, true)?;
+        cleanup()?;
+        assert!(old.ready(profile));
+        old.set_pinned(profile, false)?;
+        let (_, lease, _) = old.local(profile)?;
+        old.progress(profile, 123, true)?;
+        cleanup()?;
+        assert!(old.ready(profile));
+        drop(lease);
+        cleanup()?;
+        assert!(old.removed(profile));
+        assert!(old.has_pending_progress(profile));
+        assert!(manual.ready(profile) && next.ready(profile));
+        Ok(())
+    }
 
     #[test]
     fn offline_neighbors_use_ready_numbered_episodes_and_keep_the_first_edition() -> Result<()> {

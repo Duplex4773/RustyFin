@@ -432,6 +432,7 @@ pub struct OriginalPlayback {
     pub seekable: bool,
     pub reporter: Option<PlaybackReporter>,
     _live: Option<std::sync::Arc<live::LiveStream>>,
+    _offline: Option<std::sync::Arc<std::fs::File>>,
 }
 
 /// Reports are bound to the account, edition and play session that opened the file.
@@ -914,6 +915,7 @@ impl Server {
                 transcoded: false,
             }),
             _live: lease,
+            _offline: None,
             format,
             audio_index: audio.and_then(|s| s.index),
             subtitle_index: subtitle.and_then(|s| s.index),

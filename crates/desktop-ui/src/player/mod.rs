@@ -676,9 +676,15 @@ impl Player {
         if self.status.ended && self.status.position <= 0.0 {
             self.status.position = last_position;
         }
+        if self.status.ready {
+            self.opening_request
+                .resume_checkpoint
+                .observe(self.status.position);
+        }
+        let position = self.checkpoint_position();
         if let Some(report) = self.reports.observe(
             self.status.ready,
-            self.status.position,
+            position,
             self.status.paused,
             Instant::now(),
         ) {
@@ -689,6 +695,16 @@ impl Player {
     fn send(&self, report: PendingReport) {
         reporting::report(report);
     }
+    pub fn checkpoint_position(&self) -> f64 {
+        self.opening_request
+            .resume_checkpoint
+            .position(self.status.position)
+    }
+
+    pub fn clear_resume_checkpoint(&mut self) {
+        self.opening_request.resume_checkpoint = Default::default();
+    }
+
     pub fn resume_state(&self) -> rustyfin_core::session::ResumeState {
         rustyfin_core::session::ResumeState::capture(
             self.seekable,
@@ -923,10 +939,8 @@ impl Player {
 }
 impl Drop for Player {
     fn drop(&mut self) {
-        if let Some(report) = self
-            .reports
-            .finish(self.status.position, self.status.paused)
-        {
+        let position = self.checkpoint_position();
+        if let Some(report) = self.reports.finish(position, self.status.paused) {
             self.send(report);
         }
     }

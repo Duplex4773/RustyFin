@@ -512,7 +512,46 @@ impl Library {
                 self.prefs.auto_skip,
                 |p| &mut p.auto_skip,
             ),
-        ]);
+        ])
+        .child(
+            div()
+                .px(px(13.))
+                .py_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(section_heading("Resume rewind", 15.))
+                .child(label(
+                    "Replay the last few seconds when reopening a video",
+                    13.,
+                    MUTED,
+                ))
+                .child(
+                    choices().children(
+                        rustyfin_core::session::ResumeRewind::CHOICES
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, rewind)| {
+                                let name = match rewind.seconds() {
+                                    0 => "Off".into(),
+                                    seconds => format!("{seconds} seconds"),
+                                };
+                                self.settings_choice(
+                                    cx,
+                                    ("resume-rewind", index),
+                                    name,
+                                    self.prefs.resume_rewind == rewind,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, _, cx| {
+                                        s.prefs.resume_rewind = rewind;
+                                        s.save_preferences(cx);
+                                    },
+                                ))
+                            }),
+                    ),
+                ),
+        );
         let video_codecs = rows([
             setting(
                 VIDEO,

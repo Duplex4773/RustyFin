@@ -70,20 +70,49 @@ impl Library {
             cx,
             move || server.add_download_with_codec(&item, &choice, quality, codec),
             |s, record, w, cx| {
-                if !s
-                    .downloads
-                    .records
-                    .iter()
-                    .any(|r| r.storage_key() == record.storage_key())
-                {
-                    s.downloads.records.push(record);
-                }
+                s.update_download_record(record);
                 s.navigate(Screen::Downloads, w, cx);
                 s.download_tick(w, cx);
                 Ok(())
             },
         );
     }
+    fn update_download_record(&mut self, record: Download) {
+        let key = record.storage_key();
+        if let Some(current) = self
+            .downloads
+            .records
+            .iter_mut()
+            .find(|d| d.storage_key() == key)
+        {
+            *current = record;
+        } else {
+            self.downloads.records.push(record);
+        }
+    }
+
+    pub(super) fn set_download_pinned(
+        &mut self,
+        d: Download,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(profile) = self.downloads.profile.clone() else {
+            return;
+        };
+        let pinned = !d.pinned();
+        self.retryable_work(
+            w,
+            cx,
+            move || d.set_pinned(&profile, pinned),
+            |s, record, _, _| {
+                s.update_download_record(record);
+                s.downloads.coordinator.rules_changed();
+                Ok(())
+            },
+        );
+    }
+
     pub(super) fn remove_download(
         &mut self,
         download: Download,
@@ -141,12 +170,20 @@ impl Library {
         series: &Item,
         limit: usize,
         specials: bool,
+        cleanup_finished: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(path) = &self.downloads.profile else {
             return;
         };
-        match downloads::save_rule(path, &self.downloads.rules, series, limit, specials) {
+        match downloads::save_rule_with_cleanup(
+            path,
+            &self.downloads.rules,
+            series,
+            limit,
+            specials,
+            cleanup_finished,
+        ) {
             Ok(rules) => {
                 self.downloads.rules = rules;
                 self.downloads.coordinator.rules_changed();
@@ -229,6 +266,9 @@ impl Library {
                 let synced = work.await;
                 let _ = view.update(cx, |s, cx| {
                     s.downloads.sync = None;
+                    if synced.is_ok() && s.downloads.rules.iter().any(|r| r.cleanup_finished) {
+                        s.downloads.coordinator.rules_changed();
+                    }
                     if synced.is_err() {
                         s.downloads.notice = "Watch progress is saved locally. Sync will retry when Jellyfin is available.".into();
                     }
@@ -260,6 +300,12 @@ impl Library {
                         let _ = d.set_paused(p, true);
                     }
                     s.downloads.notice = format!("{} · {e:#}", d.item.name);
+                } else if s.downloads.profile.as_ref().is_some_and(|p| d.ready(p))
+                    && s.downloads.rules.iter().any(|r| {
+                        r.cleanup_finished && d.item.series_id.as_deref() == Some(&r.series)
+                    })
+                {
+                    s.downloads.coordinator.rules_changed();
                 }
                 cx.notify();
             });
@@ -267,6 +313,19 @@ impl Library {
         cx.notify();
     }
     pub(super) fn play_download(&mut self, d: Download, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_download_playback(d, None, w, cx);
+    }
+
+    pub(super) fn open_download_playback(
+        &mut self,
+        d: Download,
+        resume: Option<(
+            rustyfin_core::session::ResumeState,
+            rustyfin_core::session::ResumeCheckpoint,
+        )>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(profile) = &self.downloads.profile else {
             return;
         };
@@ -274,6 +333,12 @@ impl Library {
         let lyrics = preferences::load(&d.dir(profile).join("lyrics.json")).unwrap_or_default();
         let result = result.and_then(|(item, original, vtt)| {
             let mut request = PlayRequest::try_from(original)?;
+            if let Some((position, checkpoint)) = resume {
+                request.restore_position(position);
+                request.resume_checkpoint = checkpoint;
+            } else {
+                request.rewind_resume(self.prefs.resume_rewind);
+            }
             let mut prefs = self.prefs.clone();
             if request
                 .subtitle_track
@@ -323,6 +388,17 @@ impl Library {
             self.downloads.queue = queue;
         }
     }
+    pub(super) fn refresh_download_rules_for(&mut self, item: &Item) {
+        if item.series_id.as_ref().is_some_and(|series| {
+            self.downloads
+                .rules
+                .iter()
+                .any(|rule| &rule.series == series && rule.cleanup_finished)
+        }) {
+            self.downloads.coordinator.rules_changed();
+        }
+    }
+
     pub(super) fn checkpoint_download(&mut self, ticks: u64, ended: bool, force: bool) {
         if let (Some(d), Some(profile)) = (&self.downloads.playing, &self.downloads.profile)
             && let Err(e) = self.downloads.coordinator.checkpoint(

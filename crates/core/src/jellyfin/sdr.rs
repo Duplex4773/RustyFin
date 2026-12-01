@@ -85,6 +85,7 @@ impl SdrPlayback {
             seekable: true,
             reporter: Some(self.reporter),
             _live: None,
+            _offline: None,
         }
     }
 }

@@ -1183,19 +1183,36 @@ impl Library {
             for (limit, name) in [(0, "Off"), (3, "Next 3 unwatched"), (5, "Next 5 unwatched")] {
                 let series = item.clone();
                 let specials = rule.is_some_and(|r| r.specials);
+                let cleanup = rule.is_some_and(|r| r.cleanup_finished);
                 row = row.child(
                     pill(name, name, None, rule.map_or(0, |r| r.limit) == limit).on_click(
-                        cx.listener(move |s, _, _, cx| s.rule(&series, limit, specials, cx)),
+                        cx.listener(move |s, _, _, cx| {
+                            s.rule(&series, limit, specials, cleanup, cx)
+                        }),
                     ),
                 );
             }
             if let Some(rule) = rule {
                 let series = item.clone();
-                let (limit, specials) = (rule.limit, rule.specials);
+                let (limit, specials, cleanup) = (rule.limit, rule.specials, rule.cleanup_finished);
+                let target = series.clone();
                 row = row.child(
                     pill("sync-specials", "Include specials", None, specials).on_click(
-                        cx.listener(move |s, _, _, cx| s.rule(&series, limit, !specials, cx)),
+                        cx.listener(move |s, _, _, cx| {
+                            s.rule(&series, limit, !specials, cleanup, cx)
+                        }),
                     ),
+                );
+                row = row.child(
+                    pill(
+                        "sync-cleanup",
+                        "Remove finished after replacement",
+                        None,
+                        cleanup,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.rule(&target, limit, specials, !cleanup, cx)
+                    })),
                 );
             }
             supplements = supplements.child(row);

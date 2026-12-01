@@ -233,6 +233,20 @@ impl Library {
                         ),
                     );
                 }
+                if d.automatic() {
+                    let target = d.clone();
+                    row = row.child(
+                        pill(
+                            ("pin-download", i),
+                            if d.pinned() { "Unpin" } else { "Keep offline" },
+                            None,
+                            d.pinned(),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.set_download_pinned(target.clone(), w, cx)
+                        })),
+                    );
+                }
                 if active.is_none() {
                     let target = d.clone();
                     row = row.child(

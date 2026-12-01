@@ -157,6 +157,7 @@ pub struct PlayRequest {
     pub subtitle_size: u32,
     pub allow_passthrough: bool,
     pub start_paused: bool,
+    pub resume_checkpoint: rustyfin_core::session::ResumeCheckpoint,
     pub bitrate_limit: Option<std::num::NonZeroU32>,
     pub manual_bitrate_limit: Option<std::num::NonZeroU32>,
     pub resolution_limit: Option<VideoResolution>,
@@ -171,6 +172,7 @@ impl PlayRequest {
             subtitle_size: 36,
             allow_passthrough: true,
             start_paused: false,
+            resume_checkpoint: Default::default(),
             bitrate_limit: None,
             manual_bitrate_limit: None,
             resolution_limit: None,
@@ -187,6 +189,12 @@ impl PlayRequest {
         request.bitrate_limit = bitrate_limit;
         request.transcode_reason = Some(reason);
         request
+    }
+
+    pub(crate) fn rewind_resume(&mut self, pref: rustyfin_core::session::ResumeRewind) {
+        if self.seekable && !self.audio_only {
+            (self.resume, self.resume_checkpoint) = pref.start(self.resume);
+        }
     }
 
     pub fn restore_position(&mut self, state: rustyfin_core::session::ResumeState) {
