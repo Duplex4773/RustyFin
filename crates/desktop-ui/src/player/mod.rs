@@ -261,7 +261,7 @@ pub struct Player {
     #[cfg(windows)]
     pub(crate) hdr_composition_task: Option<gpui::Task<()>>,
     #[cfg(windows)]
-    pub(crate) hdr_composition: bool,
+    pub(crate) hdr_composition: Option<bool>,
     #[cfg(target_os = "linux")]
     pub render_wake_task: Option<gpui::Task<()>>,
     // The engine must release its presentation resources before destroying the HWND.
@@ -446,7 +446,7 @@ impl Player {
             #[cfg(windows)]
             hdr_composition_task: None,
             #[cfg(windows)]
-            hdr_composition: false,
+            hdr_composition: None,
             #[cfg(windows)]
             route_notice: request.startup_notice(),
             #[cfg(target_os = "linux")]
@@ -549,12 +549,14 @@ impl Player {
         repaint
     }
 
-    pub(crate) fn video_overlay_tint(&self, rgba: u32) -> u32 {
+    pub(crate) fn stabilize_video_overlays(&self) -> bool {
         #[cfg(windows)]
-        if self.hdr_composition && !self.audio_only {
-            return crate::ui::theme::hdr_video_overlay_tint(rgba);
-        }
-        rgba
+        return !self.audio_only
+            && self
+                .hdr_composition
+                .unwrap_or_else(|| self.opening_request.route.native_profile().is_some());
+        #[cfg(target_os = "linux")]
+        false
     }
 
     #[cfg(target_os = "linux")]

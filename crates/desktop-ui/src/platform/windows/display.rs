@@ -13,6 +13,17 @@ use windows::{
 
 /// Detect the compositor mode, independently of the media stream's format.
 pub(crate) fn hdr_composition(hwnd: HWND) -> Option<bool> {
+    dxgi_hdr_composition(hwnd).or_else(|| {
+        let info = advanced_color(&display_path(hwnd).ok()?.Target().ok()?).ok()?;
+        match info.active_mode {
+            0 | 1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    })
+}
+
+fn dxgi_hdr_composition(hwnd: HWND) -> Option<bool> {
     use windows::{
         Win32::Graphics::Dxgi::{
             Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, CreateDXGIFactory1, IDXGIFactory1,

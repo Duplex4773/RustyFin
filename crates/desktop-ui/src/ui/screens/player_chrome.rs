@@ -44,8 +44,15 @@ fn transport_button(id: &'static str, code: &'static str) -> Stateful<Div> {
         .hover(|d| d.bg(rgba(0xffffff2a)))
 }
 
+pub(super) fn video_overlay_surface<D: Styled>(panel: D, p: &Player, fill: u32, edge: u32) -> D {
+    let (fill, edge) = video_overlay_colors(fill, edge, p.stabilize_video_overlays());
+    panel.bg(rgba(fill)).border_1().border_color(rgba(edge))
+}
+
 fn osd_glass(panel: Div, p: &Player) -> Div {
-    osd_surface(panel.backdrop_blur(px(8.))).bg(rgba(p.video_overlay_tint(OSD_GLASS)))
+    video_overlay_surface(panel, p, OSD_GLASS, GLASS_WHITE_SOFT)
+        .rounded(px(OSD_RADIUS))
+        .when(!p.stabilize_video_overlays(), |d| d.backdrop_blur(px(8.)))
 }
 
 fn dock_backdrop_blur() -> bool {
@@ -60,14 +67,6 @@ fn dock_backdrop_blur() -> bool {
     {
         true
     }
-}
-
-fn osd_surface(panel: Div) -> Div {
-    panel
-        .rounded(px(OSD_RADIUS))
-        .bg(rgba(OSD_GLASS))
-        .border_1()
-        .border_color(rgba(GLASS_WHITE_SOFT))
 }
 
 // Outline the glyphs so the picture remains visible behind the text.
@@ -817,10 +816,22 @@ impl Library {
             .justify_between()
             .child(playback)
             .child(utility);
-        osd_surface(div().occlude())
-            .when(dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)))
-            .bg(rgba(p.video_overlay_tint(DOCK_GLASS)))
-            .border_color(rgba(0xffffff30))
+        let stable = p.stabilize_video_overlays();
+        let fill = if stable {
+            (HDR_DOCK_TOP << 8) | 0xff
+        } else {
+            DOCK_GLASS
+        };
+        video_overlay_surface(div().occlude(), p, fill, 0xffffff30)
+            .rounded(px(OSD_RADIUS))
+            .when(!stable && dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)))
+            .when(stable, |d| {
+                d.bg(linear_gradient(
+                    180.,
+                    linear_color_stop(rgb(HDR_DOCK_TOP), 0.),
+                    linear_color_stop(rgb(HDR_DOCK_BOTTOM), 1.),
+                ))
+            })
             .flex_none()
             .mx(px(OSD_MARGIN_X))
             .mb(px(OSD_MARGIN_BOTTOM))
@@ -869,20 +880,24 @@ impl Library {
             other => format!("Skip {other}"),
         };
         Some(
-            pill("skip-intro-or-credits", label, Some(NEXT), false)
-                .occlude()
-                .bg(rgba(p.video_overlay_tint(0x171c22af)))
-                .border_1()
-                .border_color(rgba(0xffffff60))
-                .hover(|d| d.bg(rgba(p.video_overlay_tint(0x262b33dc))))
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    if let Some(player) = &s.player
-                        && end > player.status.position
-                    {
-                        s.controls.session.mark_skipped(start);
-                        s.seek_to(end, cx);
-                    }
-                })),
+            video_overlay_surface(
+                pill("skip-intro-or-credits", label, Some(NEXT), false).occlude(),
+                p,
+                0x171c22af,
+                0xffffff60,
+            )
+            .hover(|d| {
+                let (fill, _) = video_overlay_colors(0x262b33dc, 0, p.stabilize_video_overlays());
+                d.bg(rgba(fill))
+            })
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if let Some(player) = &s.player
+                    && end > player.status.position
+                {
+                    s.controls.session.mark_skipped(start);
+                    s.seek_to(end, cx);
+                }
+            })),
         )
     }
 

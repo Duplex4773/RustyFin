@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.45 - 2026-12-01
+
+- Use a dark, opaque gradient and a subdued border for the Windows HDR playback dock so bright or saturated video cannot tint its controls. Stabilize the other player overlay surfaces in HDR using the same SDR palette.
+
 ## 0.1.44 - 2026-12-01
 
 - Keep the Windows GPUI surface in SDR while the video renderer uses its own output mode. Compensate translucent player surfaces on active HDR displays to keep their contrast closer to the SDR appearance.

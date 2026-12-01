@@ -1728,12 +1728,13 @@ impl Library {
                         .background_executor()
                         .spawn(async move {
                             use windows::Win32::Foundation::HWND;
-                            crate::player::hdr_composition(HWND(hwnd as *mut _)).unwrap_or(false)
+                            crate::player::hdr_composition(HWND(hwnd as *mut _))
                         })
                         .await;
                     if view
                         .update(cx, |s, cx| {
                             if let Some(player) = &mut s.player
+                                && hdr.is_some()
                                 && player.hdr_composition != hdr
                             {
                                 player.hdr_composition = hdr;

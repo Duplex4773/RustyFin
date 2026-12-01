@@ -1179,8 +1179,13 @@ impl Library {
                     .opacity(1. - 0.45 * offset);
             }
         }
+        let fill = if page.episode_drawer() {
+            (SURFACE << 8) | 0xe8
+        } else {
+            PANEL_GLASS
+        };
         (
-            div()
+            super::player_chrome::video_overlay_surface(div(), p, fill, HOVER_EDGE)
                 .track_focus(&self.menu_focus.scope)
                 .tab_stop(false)
                 .size_full()
@@ -1188,13 +1193,6 @@ impl Library {
                 .flex_col()
                 .overflow_hidden()
                 .rounded(px(16.))
-                .bg(rgba(p.video_overlay_tint(if page.episode_drawer() {
-                    (SURFACE << 8) | 0xe8
-                } else {
-                    PANEL_GLASS
-                })))
-                .border_1()
-                .border_color(rgba(HOVER_EDGE))
                 .child(header)
                 .child(
                     content

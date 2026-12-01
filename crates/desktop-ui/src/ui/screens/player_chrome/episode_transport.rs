@@ -102,7 +102,7 @@ impl Library {
             .collect::<Vec<_>>()
             .join(" · ");
         Some(
-            div()
+            video_overlay_surface(div(), p, 0x11161beb, 0xffffff45)
                 .absolute()
                 .left(px(rail(width).0))
                 .bottom(px(CONTROLS_HEIGHT + EDGE))
@@ -112,9 +112,6 @@ impl Library {
                 .gap_3()
                 .p_2()
                 .rounded(px(12.))
-                .border_1()
-                .border_color(rgba(0xffffff45))
-                .bg(rgba(p.video_overlay_tint(0x11161beb)))
                 .child(
                     div()
                         .w(px(120.))
