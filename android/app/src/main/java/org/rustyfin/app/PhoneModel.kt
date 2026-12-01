@@ -206,6 +206,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         private set
     val destinations = DestinationModel(viewModelScope, { client }, { libraryProfile }, { profiles },
         io, credentials, app.contentResolver)
+    val cast = CastSender(app, viewModelScope) { error = it }
 
     init {
         ContextCompat.registerReceiver(app, noisyOutput,
@@ -316,6 +317,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun signOut() {
         cancelPairing()
         request {
+            cast.disconnect()
             transfer?.pauseTransfer()
             withContext(io) { client.signOut() }
             libraryGeneration++
@@ -462,13 +464,13 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             return
         }
         try {
-            if (generation != detailThemeGeneration || details?.title?.key != key) return
+            if (generation != detailThemeGeneration || details?.title?.key != key || cast.routeSelected) return
             detailTheme = theme
             detailThemeHasSong = theme.hasSong()
             if (detailThemeHasSong) requestPlaybackFocus()
             if (theme.hasBackdrop()) detailBackdropGeneration = generation
             while (detailTheme === theme) {
-                val videoActive = active && player == null
+                val videoActive = active && player == null && !cast.routeSelected
                 val songActive = videoActive && hasAudioFocus
                 val backdropAvailable = withContext(playerIo) {
                     if (detailTheme !== theme || !NativeSurface.configure(app)) false
@@ -541,22 +543,32 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         val title = detail.title
         val choice = selection.takeUnless { it == detail.selection }
         request {
-            val prepared = withContext(io) { client.prepare(title.key, fromBeginning, choice) }
-            startPlayer(prepared, title, native, offline = false)
-            pollPlayback()
+            playOnline(title, fromBeginning, choice, native)
         }
     }
 
     fun playDownload(download: SavedDownload) = request {
+        if (cast.routeSelected) throw BridgeException.Failed("Disconnect Cast to play the file saved on this phone.")
         val prepared = withContext(io) { client.prepareDownload(download.key) }
         startPlayer(prepared, download.title, native = false, offline = true)
         pollPlayback()
     }
 
     fun resumeFromDiscover(title: Title) = request {
-        val prepared = withContext(io) { client.prepare(title.key, false, null) }
-        startPlayer(prepared, title, native = false, offline = false)
-        pollPlayback()
+        playOnline(title, false, null, native = false)
+    }
+
+    private suspend fun playOnline(title: Title, fromBeginning: Boolean, choice: Selection?, native: Boolean) {
+        if (cast.routeSelected) {
+            val receiver = cast.receiver()
+            stopDetailTheme()
+            val prepared = withContext(io) { client.prepareCast(title.key, fromBeginning, choice) }
+            cast.play(receiver, title, prepared)
+        } else {
+            val prepared = withContext(io) { client.prepare(title.key, fromBeginning, choice) }
+            startPlayer(prepared, title, native, offline = false)
+            pollPlayback()
+        }
     }
 
     fun moreCollectionTitles() = request {
@@ -994,6 +1006,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         else "RustyFin could not complete the action. Try again."
 
     override fun onCleared() {
+        cast.close()
         app.unregisterReceiver(noisyOutput)
         mediaSession.release()
         abandonPlaybackFocus()

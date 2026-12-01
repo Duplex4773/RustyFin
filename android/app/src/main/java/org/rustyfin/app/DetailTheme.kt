@@ -16,6 +16,7 @@ import org.rustyfin.bridge.TitleKey
 
 @Composable
 internal fun DetailTheme(model: PhoneModel, title: TitleKey) {
+    if (model.cast.routeSelected) return
     LaunchedEffect(model, title) { model.showDetailTheme(title) }
     model.detailBackdropGeneration?.let { generation ->
         key(generation) {

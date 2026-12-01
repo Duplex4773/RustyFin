@@ -1344,6 +1344,8 @@ dependencies = [
  "libloading",
  "rustyfin-core",
  "rustyfin-mpv",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "uniffi",

@@ -14,6 +14,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod cast;
 mod destinations;
 mod offline;
 #[cfg(target_os = "android")]

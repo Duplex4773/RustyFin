@@ -62,6 +62,9 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("com.google.android.gms:play-services-cast-framework:22.3.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
     if (releaseJnaAar.isPresent) {
         implementation(files(releaseJnaAar.get()))
     } else {

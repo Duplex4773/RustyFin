@@ -10,7 +10,6 @@ import android.view.Display
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -55,6 +54,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.CancellationException
 import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadOption
@@ -76,7 +76,7 @@ private val Scheme = darkColorScheme(
     onSurfaceVariant = Secondary,
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val model by viewModels<PhoneModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -122,41 +122,46 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Surface(Modifier.fillMaxSize(), color = Canvas) {
-                    when {
-                        playback != null && videoWindowReady -> VideoScreen(model, playback)
-                        playback != null || !model.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
-                        profile == null || model.addingAccount -> SignInScreen(model)
-                        details != null -> key(details.title.key) { DetailsScreen(model, details) }
-                        model.downloadsVisible -> DownloadScreen(model)
-                        orientation == Configuration.ORIENTATION_PORTRAIT -> {
-                            val account = model.libraryProfile?.key
-                            when (model.destination) {
-                                BrowserDestination.SEARCH -> savedScreens.SaveableStateProvider("search:$account") {
-                                    SearchScreen(model)
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f)) {
+                            when {
+                                playback != null && videoWindowReady -> VideoScreen(model, playback)
+                                playback != null || !model.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
                                 }
-                                BrowserDestination.SETTINGS -> SettingsScreen(model)
-                                BrowserDestination.SHELF -> savedScreens.SaveableStateProvider("shelf:$account:${model.openShelf?.id}") {
-                                    ShelfScreen(model)
-                                }
-                                BrowserDestination.HOME -> BrowserHome(model) { area ->
-                                    Box(area) {
-                                        if (model.tab == HomeTab.DISCOVER) {
-                                            savedScreens.SaveableStateProvider("discover:$account") { DiscoverScreen(model) }
-                                        } else {
-                                            val grid = when (model.library) {
-                                                BrowseLibrary.MOVIES -> movieGrid
-                                                BrowseLibrary.SHOWS -> showGrid
-                                                BrowseLibrary.COLLECTIONS -> collectionGrid
+                                profile == null || model.addingAccount -> SignInScreen(model)
+                                details != null -> key(details.title.key) { DetailsScreen(model, details) }
+                                model.downloadsVisible -> DownloadScreen(model)
+                                orientation == Configuration.ORIENTATION_PORTRAIT -> {
+                                    val account = model.libraryProfile?.key
+                                    when (model.destination) {
+                                        BrowserDestination.SEARCH -> savedScreens.SaveableStateProvider("search:$account") {
+                                            SearchScreen(model)
+                                        }
+                                        BrowserDestination.SETTINGS -> SettingsScreen(model)
+                                        BrowserDestination.SHELF -> savedScreens.SaveableStateProvider("shelf:$account:${model.openShelf?.id}") {
+                                            ShelfScreen(model)
+                                        }
+                                        BrowserDestination.HOME -> BrowserHome(model) { area ->
+                                            Box(area) {
+                                                if (model.tab == HomeTab.DISCOVER) {
+                                                    savedScreens.SaveableStateProvider("discover:$account") { DiscoverScreen(model) }
+                                                } else {
+                                                    val grid = when (model.library) {
+                                                        BrowseLibrary.MOVIES -> movieGrid
+                                                        BrowseLibrary.SHOWS -> showGrid
+                                                        BrowseLibrary.COLLECTIONS -> collectionGrid
+                                                    }
+                                                    LibraryScreen(model, grid)
+                                                }
                                             }
-                                            LibraryScreen(model, grid)
                                         }
                                     }
                                 }
+                                else -> Unit
                             }
                         }
-                        else -> Unit
+                        if (playback == null && profile != null && !model.addingAccount) CastControls(model.cast)
                     }
                 }
                 model.error?.let { message ->
@@ -369,7 +374,11 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     var downloadQualityOpen by rememberSaveable { mutableStateOf(false) }
     val allowNative = BuildConfig.NATIVE_HDR_PROTOTYPE && model.videoDecodeMode == VideoDecodeMode.HARDWARE
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        TextButton(onClick = model::closeDetails, enabled = !model.busy) { Text("‹ Back") }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = model::closeDetails, enabled = !model.busy) { Text("‹ Back") }
+            Spacer(Modifier.weight(1f))
+            CastRouteButton(model.cast)
+        }
         if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
