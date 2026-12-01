@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.39 - 2026-12-01
+
+- Use Linux system CA roots and explicitly configured CA bundles for Jellyfin HTTPS connections alongside the bundled public roots.
+
 ## 0.1.38 - 2026-12-01
 
 - Center icons inside desktop buttons, including the three-dot menus on Discover and title details, navigation icons, Settings controls and the player dock.

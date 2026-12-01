@@ -64,7 +64,7 @@ These APIs can be adopted one flow at a time. Each host owns scheduling, focus, 
 
 ## Platform boundaries
 
-Windows uses reqwest with Schannel. Android and Linux use rustls with bundled WebPKI roots. Private CAs installed only in an Android or Linux system trust store are outside that bundled trust set.
+Windows uses reqwest with Schannel. Linux uses rustls with bundled WebPKI roots and the Linux CA store, including a PEM bundle supplied through `SSL_CERT_FILE`. Certificate and hostname verification stay enabled. Android uses rustls with bundled WebPKI roots. Installing a private CA in Android's system trust store alone does not add it to the Rust client.
 
 The Main / Windows chat maintains the [shared GPUI desktop UI](../desktop-ui/README.md), including its screens, interactions and assets. Linux uses that UI unchanged and maintains its platform adapters. Both desktop hosts use the shared [libmpv client](../mpv/README.md) with their own native video surfaces.
 
