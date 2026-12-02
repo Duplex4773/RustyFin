@@ -971,6 +971,7 @@ impl Library {
                 .child(poster)
                 .child(details.relative().left_0().right_0().bottom_0().min_w_0());
         }
+        let details = self.settle_cover_copy(details, w);
         div().child(
             div()
                 .relative()
@@ -978,7 +979,9 @@ impl Library {
                 .h(px(height))
                 .overflow_hidden()
                 .bg(rgb(BG))
-                .when(!has_cover_only, |d| d.child(self.backdrop(item)))
+                .when(!has_cover_only, |d| {
+                    d.child(self.settle_cover_artwork(self.backdrop(item), w))
+                })
                 .child(details)
                 .child(
                     div().absolute().left(px(16.)).top(px(NAV_CLEARANCE)).child(
@@ -1602,6 +1605,14 @@ impl Library {
 impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         scrolling::apply_motion_preference(self.prefs.appearance.reduce_motion, cx);
+        if self
+            .cover_return
+            .as_ref()
+            .is_some_and(|cover| cover.finished() || !scrolling::animations_enabled(cx))
+        {
+            self.cover_return = None;
+            self.restore_view(NavigationDirection::Back, w, cx);
+        }
         self.sync_theme_media(w, cx);
         if matches!(
             self.state.screen,
@@ -1895,6 +1906,7 @@ impl Render for Library {
                 || (self.state.screen.spotlight() && self.catalog_preview_visible())
                 || matches!(self.state.screen, Screen::Discover)
                     && self.featured.get(self.hero).is_some());
+        let cover = self.cover_frame(w);
         root.when(
             !oled_surfaces && (!discover || self.featured.get(self.hero).is_none()),
             |d| d.child(self.artwork.glass.ambient()),
@@ -1902,6 +1914,7 @@ impl Render for Library {
         .when(connecting && titlebar::visible(w), |d| {
             d.child(titlebar::strip(w, cx))
         })
+        .when(cover.is_some(), |d| d.overflow_hidden())
         .child(
             div()
                 .flex_1()
@@ -1909,10 +1922,12 @@ impl Render for Library {
                 .flex()
                 .when(!connecting, |d| d.tab_index(1).tab_group().tab_stop(false))
                 .when(!connecting && !hero, |d| d.pt(px(NAV_CLEARANCE)))
-                .opacity(return_opacity)
+                .opacity(
+                    return_opacity * cover.map_or(1., catalog_preview::CoverFrame::page_opacity),
+                )
                 .child(content),
         )
-        .children(self.catalog_cover_overlay(w))
+        .children(cover.and_then(|frame| self.cover_handoff(frame)))
         .when(!connecting, |d| d.child(self.top_navigation(w, cx)))
         .when_some(
             self.player.as_ref().filter(|p| p.audio_only && !connecting),

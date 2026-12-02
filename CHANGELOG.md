@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.67 - 2026-12-02
+
+- Carry the selected poster into the Details banner with a short, bounded dissolve. Play the transition in reverse on Back and restore the original card and scroll position.
+
 ## 0.1.66 - 2026-12-02
 
 - Animate movie and TV posters into Details and back to their original card on Discover and Browse. Add stronger card focus, animated play buttons and progress indicators.

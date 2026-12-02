@@ -472,7 +472,7 @@ impl Library {
             .children(self.detail_synopsis(item, w, cx))
             .child(self.detail_actions_row(item, actions, cx))
             .children(episode_context);
-        let copy = self.settle_cover_copy(copy);
+        let copy = self.settle_cover_copy(copy, w);
         let back = glyph_button("Back", BACK)
             .size(px(36.))
             .rounded_full()
@@ -491,15 +491,27 @@ impl Library {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .children(self.measure_cover_banner())
-                .child(self.marquee_backdrop(item, w, size(px(width), px(height + NAV_HEIGHT)), cx))
-                .children(self.theme_backdrop().map(|image| {
-                    img(image)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover)
-                }))
+                .child(
+                    self.settle_cover_artwork(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(self.marquee_backdrop(
+                                item,
+                                w,
+                                size(px(width), px(height + NAV_HEIGHT)),
+                                cx,
+                            ))
+                            .children(self.theme_backdrop().map(|image| {
+                                img(image)
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                            })),
+                        w,
+                    ),
+                )
                 .child(finish)
                 .child(
                     div()

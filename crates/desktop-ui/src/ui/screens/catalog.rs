@@ -224,12 +224,10 @@ impl Library {
                 let card = card_frame(face, layout.card_width, id).when(
                     animate && (preview || matches!(item.kind.as_str(), "Movie" | "Series")),
                     |card| {
-                        card.relative()
-                            .child(self.state.cover_anchors.measure(
-                                origin,
-                                catalog_poster::image_height(item, layout.card_width),
-                            ))
-                            .when(self.returning_to_card(origin), |card| card.opacity(0.))
+                        card.relative().child(self.state.cover_anchors.measure(
+                            origin,
+                            catalog_poster::image_height(item, layout.card_width),
+                        ))
                     },
                 );
                 line.child(

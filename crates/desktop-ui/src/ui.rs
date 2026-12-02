@@ -1118,10 +1118,12 @@ impl Library {
             cx.notify();
             return;
         }
+        if self.cover_return.is_some() {
+            return;
+        }
         if scrolling::animations_enabled(cx)
             && let Some(cover) = self.prepare_cover_return(window)
         {
-            self.restore_view(NavigationDirection::Back, window, cx);
             self.cover_return = Some(cover);
             cx.notify();
             return;

@@ -907,13 +907,11 @@ impl Library {
                 let card = card.when(
                     animate && matches!(item.kind.as_str(), "Movie" | "Series"),
                     |card| {
-                        card.relative()
-                            .child(
-                                self.state
-                                    .cover_anchors
-                                    .measure(origin, px((width * 1.5).round())),
-                            )
-                            .when(self.returning_to_card(origin), |card| card.opacity(0.))
+                        card.relative().child(
+                            self.state
+                                .cover_anchors
+                                .measure(origin, px((width * 1.5).round())),
+                        )
                     },
                 );
                 let card = accessibility::poster_button(

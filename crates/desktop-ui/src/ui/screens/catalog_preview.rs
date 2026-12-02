@@ -1,11 +1,6 @@
 use super::*;
 use crate::jellyfin::Art;
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub(in crate::ui) fn preview_art(item: &Item, screen: &Screen, w: &Window) -> Option<Art> {
     if item.art(ArtKind::Backdrop).is_some() {
@@ -346,89 +341,113 @@ pub(in crate::ui) struct CatalogCover {
     pub(in crate::ui) kind: ArtKind,
     pub(super) keep_poster: bool,
     origin: CoverOrigin,
-    flight: Option<CoverFlight>,
-    destination: Rc<Cell<Option<Bounds<Pixels>>>>,
-    banner: Rc<Cell<Option<Bounds<Pixels>>>>,
+    entrance: Option<CoverEntrance>,
 }
 
 #[derive(Clone, Copy)]
-struct CoverFlight {
-    from: Bounds<Pixels>,
+struct CoverEntrance {
+    source: Bounds<Pixels>,
+    offset: Point<Pixels>,
     started: Instant,
 }
 
-impl CoverFlight {
-    fn progress(self) -> Option<f32> {
-        let t = self.started.elapsed().as_secs_f32() / 0.30;
-        (t < 1.).then(|| 1. - (1. - t).powi(3))
-    }
-
-    fn bounds_at(self, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
-        let from = self.from;
-        Bounds::new(
-            from.origin + (to.origin - from.origin) * t,
-            size(
-                from.size.width + (to.size.width - from.size.width) * t,
-                from.size.height + (to.size.height - from.size.height) * t,
-            ),
-        )
-    }
-}
+const COVER_SECONDS: f32 = 0.32;
+const POSTER_OUT: f32 = 0.46;
 
 pub(in crate::ui) struct CoverReturn {
-    flight: CoverFlight,
-    origin: CoverOrigin,
-    image: Arc<RenderImage>,
-    backdrop: Option<Arc<RenderImage>>,
+    from: f32,
+    started: Instant,
 }
 
-fn cover_image(
-    flight: CoverFlight,
-    t: f32,
-    opacity: f32,
-    image: Arc<RenderImage>,
-    destination: impl FnOnce() -> Option<Bounds<Pixels>> + 'static,
-) -> AnyElement {
-    canvas(
-        |_, _, _| (),
-        move |_, _, w, _| {
-            if let Some(to) = destination() {
-                let bounds = flight.bounds_at(to, t);
-                w.with_content_mask(Some(ContentMask { bounds }), |w| {
-                    let fit = ObjectFit::Cover.get_bounds(bounds, image.size(0));
-                    let _ = w.paint_image(bounds, fit, px(8.).into(), image, 0, false);
-                });
-            }
-        },
-    )
-    .absolute()
-    .inset_0()
-    .size_full()
-    .opacity(opacity)
-    .into_any_element()
+impl CoverReturn {
+    fn progress(&self) -> f32 {
+        (self.from - self.started.elapsed().as_secs_f32() / COVER_SECONDS).max(0.)
+    }
+
+    pub(in crate::ui) fn finished(&self) -> bool {
+        self.progress() == 0.
+    }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CoverFrame {
+    source: Bounds<Pixels>,
+    offset: Point<Pixels>,
+    progress: f32,
+}
+
+impl CoverFrame {
+    pub fn page_opacity(self) -> f32 {
+        smooth((self.progress - 0.12) / 0.67)
+    }
+
+    fn poster(self) -> Option<(Bounds<Pixels>, f32)> {
+        if self.progress >= POSTER_OUT {
+            return None;
+        }
+        // Keep the cover the same shape as its card. Hand off to the actual
+        // banner before the cover can grow over the rest of the page.
+        let travel = smooth(self.progress / POSTER_OUT);
+        let width = self.source.size.width * (1. + 0.28 * travel);
+        let height = self.source.size.height * (1. + 0.28 * travel);
+        let center = self.source.center() - self.offset * (2.2 * travel);
+        let bounds = Bounds::new(
+            center - point(width * 0.5, height * 0.5),
+            size(width, height),
+        );
+        Some((bounds, 1. - travel))
+    }
+}
+
+fn artwork_entry_offset(source: Bounds<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
+    const FRACTION: f32 = 0.014;
+    let center = source.center();
+    let x = ((center.x - viewport.width * 0.5) * FRACTION).clamp(px(-16.), px(16.));
+    let y = ((center.y - viewport.height * 0.5) * FRACTION).clamp(px(-7.), px(7.));
+    point(x, y)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, CoverFlight, Instant, point, px, size};
+    use super::{Bounds, CoverFrame, POSTER_OUT, artwork_entry_offset, point, px, size};
 
     #[test]
-    fn cover_travel_preserves_card_and_banner_bounds_in_both_directions() {
-        let card = Bounds::new(point(px(850.), px(426.)), size(px(143.), px(215.)));
-        let banner = Bounds::new(point(px(414.), px(0.)), size(px(666.), px(456.)));
-        let forward = CoverFlight {
-            from: card,
-            started: Instant::now(),
+    fn fullscreen_shelf_distance_does_not_turn_into_banner_travel() {
+        let viewport = size(px(3072.), px(1680.));
+        let left = Bounds::new(point(px(24.), px(992.)), size(px(144.), px(216.)));
+        let right = Bounds::new(point(px(2875.), px(1320.)), left.size);
+        let left = artwork_entry_offset(left, viewport);
+        let right = artwork_entry_offset(right, viewport);
+        assert_eq!(left.x, px(-16.));
+        assert_eq!(right.x, px(16.));
+        assert!(left.y > px(0.) && left.y <= px(7.));
+        assert_eq!(right.y, px(7.));
+    }
+
+    #[test]
+    fn poster_matches_its_card_and_fades_before_the_full_page_is_visible() {
+        let source = Bounds::new(point(px(24.), px(992.)), size(px(144.), px(216.)));
+        let mut frame = CoverFrame {
+            source,
+            offset: point(px(-16.), px(6.)),
+            progress: 0.,
         };
-        let back = CoverFlight {
-            from: banner,
-            ..forward
-        };
-        assert_eq!(forward.bounds_at(banner, 0.), card);
-        assert_eq!(forward.bounds_at(banner, 1.), banner);
-        assert_eq!(back.bounds_at(card, 0.), banner);
-        assert_eq!(back.bounds_at(card, 1.), card);
-        assert_eq!(forward.bounds_at(banner, 0.5), back.bounds_at(card, 0.5));
+        assert_eq!(frame.poster(), Some((source, 1.)));
+        assert_eq!(frame.page_opacity(), 0.);
+        frame.progress = POSTER_OUT * 0.8;
+        let (bounds, opacity) = frame.poster().unwrap();
+        assert!(bounds.size.width <= source.size.width * 1.28);
+        assert!(bounds.size.height <= source.size.height * 1.28);
+        assert!(opacity < 0.15);
+        frame.progress = POSTER_OUT;
+        assert!(frame.poster().is_none() && frame.page_opacity() < 1.);
+        frame.progress = 1.;
+        assert_eq!(frame.page_opacity(), 1.);
     }
 }
 
@@ -459,27 +478,26 @@ impl Library {
             return None;
         }
         item.art(kind)?;
-        let flight = self
+        let entrance = self
             .state
             .cover_anchors
             .get(origin)
             .filter(|_| {
                 scrolling::animations_enabled(cx) && self.artwork.get(item.art(kind)).is_some()
             })
-            .map(|from| CoverFlight {
-                from,
+            .map(|from| CoverEntrance {
+                source: from,
+                offset: artwork_entry_offset(from, w.viewport_size()),
                 started: Instant::now(),
             });
-        if flight.is_none() && !self.catalog_preview_visible() {
+        if entrance.is_none() && !self.catalog_preview_visible() {
             return None;
         }
         Some(CatalogCover {
             kind,
             keep_poster: self.catalog_preview_visible(),
             origin,
-            flight,
-            destination: Default::default(),
-            banner: Default::default(),
+            entrance,
         })
     }
 
@@ -498,6 +516,14 @@ impl Library {
             return None;
         };
         let cover = self.state.catalog_cover.as_ref()?;
+        let entrance = cover.entrance?;
+        if self.state.scroll.offset().y < px(-24.)
+            || !entrance
+                .source
+                .intersects(&Bounds::new(Point::default(), w.viewport_size()))
+        {
+            return None;
+        }
         let previous = self.history.back.last()?;
         let card = self.cover_item(previous, cover.origin)?;
         if card.id != item.id
@@ -506,153 +532,91 @@ impl Library {
         {
             return None;
         }
-        let banner = cover.banner.get();
-        let target = banner.or_else(|| cover.destination.get())?;
-        let from = cover
-            .flight
-            .and_then(|flight| Some(flight.bounds_at(target, flight.progress()?)))
-            .unwrap_or(target);
-        if !from.intersects(&Bounds::new(Point::default(), w.viewport_size())) {
-            return None;
-        }
-        let image = self.artwork.get(item.art(cover.kind))?;
-        let backdrop = banner
-            .and_then(|_| self.marquee_image(item, w))
-            .filter(|art| art.id != image.id);
+        self.artwork.get(item.art(cover.kind))?;
         Some(CoverReturn {
-            flight: CoverFlight {
-                from,
-                started: Instant::now(),
-            },
-            origin: cover.origin,
-            image,
-            backdrop,
+            from: self.cover_frame(w).map_or(1., |frame| frame.progress),
+            started: Instant::now(),
         })
     }
 
-    pub(super) fn returning_to_card(&self, origin: CoverOrigin) -> bool {
-        self.cover_return
-            .as_ref()
-            .is_some_and(|cover| cover.origin == origin && cover.flight.progress().is_some())
+    pub(super) fn cover_frame(&self, w: &Window) -> Option<CoverFrame> {
+        if self.state.organizer.is_some() || self.adding_connection.is_some() {
+            return None;
+        }
+        let entrance = self.state.catalog_cover.as_ref()?.entrance?;
+        let progress = self.cover_return.as_ref().map_or_else(
+            || entrance.started.elapsed().as_secs_f32() / COVER_SECONDS,
+            CoverReturn::progress,
+        );
+        if progress >= 1. {
+            return None;
+        }
+        w.request_animation_frame();
+        Some(CoverFrame {
+            source: entrance.source,
+            offset: entrance.offset,
+            progress,
+        })
     }
 
-    pub(super) fn settle_cover_copy(&self, copy: Div) -> Div {
-        copy.when_some(
-            self.state
-                .catalog_cover
-                .as_ref()
-                .and_then(|cover| cover.flight?.progress()),
-            |copy, t| {
-                copy.opacity(0.32 + 0.68 * t)
-                    .layer_translate(point(px(0.), px(10. * (1. - t))))
-            },
+    pub(super) fn cover_handoff(&self, frame: CoverFrame) -> Option<AnyElement> {
+        let (bounds, opacity) = frame.poster()?;
+        let Screen::Detail(item, _) = &self.state.screen else {
+            return None;
+        };
+        let image = self
+            .artwork
+            .get(item.art(self.state.catalog_cover.as_ref()?.kind))?;
+        Some(
+            div()
+                .absolute()
+                .left(bounds.left())
+                .top(bounds.top())
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .opacity(opacity)
+                .overflow_hidden()
+                .rounded(px(8.))
+                .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                .into_any_element(),
         )
     }
 
-    pub(super) fn measure_cover_banner(&self) -> Option<AnyElement> {
-        let banner = self.state.catalog_cover.as_ref()?.banner.clone();
-        Some(
-            canvas(
-                move |bounds, _, _| {
-                    let width = bounds.size.width * 0.61;
-                    banner.set(Some(Bounds::new(
-                        point(bounds.right() - width, bounds.top()),
-                        size(width, bounds.size.height),
-                    )));
-                },
-                |_, _, _, _| {},
-            )
+    pub(super) fn settle_cover_copy(&self, copy: Div, w: &Window) -> Div {
+        copy.when_some(self.cover_frame(w), |copy, frame| {
+            let t = smooth((frame.progress - POSTER_OUT) / (1. - POSTER_OUT));
+            copy.opacity(0.76 + 0.24 * t)
+                .layer_translate(point(px(0.), px(6. * (1. - t))))
+        })
+    }
+
+    pub(super) fn settle_cover_artwork(&self, art: Div, w: &Window) -> Div {
+        div()
             .absolute()
             .inset_0()
-            .size_full()
-            .into_any_element(),
-        )
+            .overflow_hidden()
+            .child(art.when_some(self.cover_frame(w), |art, frame| {
+                let remaining = 1. - smooth(frame.progress);
+                art.layer_translate(frame.offset * (1.8 * remaining))
+                    .layer_scale(1. + 0.09 * remaining)
+            }))
     }
 
     pub(super) fn detail_catalog_poster(&self, item: &Item, width: f32) -> Option<Div> {
         let cover = self.state.catalog_cover.as_ref()?;
         let image = self.artwork.get(item.art(cover.kind))?;
-        let destination = cover.destination.clone();
         Some(
             div()
                 .relative()
                 .flex_none()
                 .w(px(width))
                 .h(catalog_poster::image_height(item, width))
-                .when(
-                    cover.flight.and_then(CoverFlight::progress).is_none(),
-                    |d| {
-                        d.child(
-                            img(image)
-                                .size_full()
-                                .rounded_lg()
-                                .object_fit(ObjectFit::Cover),
-                        )
-                    },
-                )
                 .child(
-                    canvas(
-                        move |bounds, _, _| destination.set(Some(bounds)),
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0()
-                    .size_full(),
+                    img(image)
+                        .size_full()
+                        .rounded_lg()
+                        .object_fit(ObjectFit::Cover),
                 ),
         )
-    }
-
-    pub(super) fn catalog_cover_overlay(&mut self, w: &Window) -> Option<AnyElement> {
-        if let Some(cover) = &self.cover_return {
-            if let Some(t) = cover.flight.progress() {
-                let anchors = self.state.cover_anchors.clone();
-                let origin = cover.origin;
-                w.request_animation_frame();
-                let mut layer = div().absolute().inset_0();
-                let poster_opacity = if let Some(backdrop) = &cover.backdrop {
-                    let anchors = anchors.clone();
-                    layer = layer.child(cover_image(
-                        cover.flight,
-                        t,
-                        1. - t,
-                        backdrop.clone(),
-                        move || anchors.get(origin),
-                    ));
-                    (2. * t).min(1.)
-                } else {
-                    1.
-                };
-                return Some(
-                    layer
-                        .child(cover_image(
-                            cover.flight,
-                            t,
-                            poster_opacity,
-                            cover.image.clone(),
-                            move || anchors.get(origin),
-                        ))
-                        .into_any_element(),
-                );
-            }
-            self.cover_return = None;
-            w.request_animation_frame();
-        }
-        let Screen::Detail(item, _) = &self.state.screen else {
-            return None;
-        };
-        let cover = self.state.catalog_cover.as_ref()?;
-        let flight = cover.flight?;
-        let t = flight.progress()?;
-        let dest = cover.destination.clone();
-        let banner = cover.banner.clone();
-        let image = self.artwork.get(item.art(cover.kind))?;
-        w.request_animation_frame();
-        Some(cover_image(
-            flight,
-            t,
-            ((1. - t) * 3.5).clamp(0., 1.),
-            image,
-            move || banner.get().or_else(|| dest.get()),
-        ))
     }
 }
