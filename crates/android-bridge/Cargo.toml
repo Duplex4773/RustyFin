@@ -20,7 +20,7 @@ bindings = ["uniffi/cli"]
 [dependencies]
 anyhow = "1"
 chrono = "0.4"
-rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "707f7d46d4247ecb9ceb66b9e890507093a8bc2b" }
+rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "d843b8030b10052658415e4d03d454d870570859" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -30,4 +30,4 @@ uniffi = "0.29.4"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
 libloading = "0.8"
-rustyfin-mpv = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "707f7d46d4247ecb9ceb66b9e890507093a8bc2b" }
+rustyfin-mpv = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "d843b8030b10052658415e4d03d454d870570859" }

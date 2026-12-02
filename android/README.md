@@ -51,7 +51,7 @@ The build defaults to arm64-v8a and x86_64. For a single device architecture, us
 
 The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` for the first Android-only build on a shared base. Android maintains its separate, increasing `versionCode` for APK releases. See the [publishing handoff](../CONTRIBUTING.md#github-publishing) for the required version and commit details.
 
-The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `707f7d46d4247ecb9ceb66b9e890507093a8bc2b`. Android prepares the original file with `Server::prepare_original` and chooses the decoder for its own output. [Published 0.1.51 baseline](https://github.com/Duplex4773/RustyFin/commit/707f7d46d4247ecb9ceb66b9e890507093a8bc2b) · [Cross-platform workflow](../CONTRIBUTING.md)
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `d843b8030b10052658415e4d03d454d870570859`. Android prepares the original file with `Server::prepare_original` and chooses the decoder for its own output. [Published 0.1.55 baseline](https://github.com/Duplex4773/RustyFin/commit/d843b8030b10052658415e4d03d454d870570859) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 

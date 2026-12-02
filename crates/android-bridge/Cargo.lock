@@ -1354,7 +1354,7 @@ dependencies = [
 [[package]]
 name = "rustyfin-core"
 version = "0.1.0"
-source = "git+https://github.com/Duplex4773/RustyFin.git?rev=707f7d46d4247ecb9ceb66b9e890507093a8bc2b#707f7d46d4247ecb9ceb66b9e890507093a8bc2b"
+source = "git+https://github.com/Duplex4773/RustyFin.git?rev=d843b8030b10052658415e4d03d454d870570859#d843b8030b10052658415e4d03d454d870570859"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1374,7 +1374,7 @@ dependencies = [
 [[package]]
 name = "rustyfin-mpv"
 version = "0.1.0"
-source = "git+https://github.com/Duplex4773/RustyFin.git?rev=707f7d46d4247ecb9ceb66b9e890507093a8bc2b#707f7d46d4247ecb9ceb66b9e890507093a8bc2b"
+source = "git+https://github.com/Duplex4773/RustyFin.git?rev=d843b8030b10052658415e4d03d454d870570859#d843b8030b10052658415e4d03d454d870570859"
 dependencies = [
  "anyhow",
  "libloading",
@@ -1387,7 +1387,7 @@ dependencies = [
 [[package]]
 name = "rustyfin-recommendations"
 version = "0.1.0"
-source = "git+https://github.com/Duplex4773/RustyFin.git?rev=707f7d46d4247ecb9ceb66b9e890507093a8bc2b#707f7d46d4247ecb9ceb66b9e890507093a8bc2b"
+source = "git+https://github.com/Duplex4773/RustyFin.git?rev=d843b8030b10052658415e4d03d454d870570859#d843b8030b10052658415e4d03d454d870570859"
 dependencies = [
  "indexmap",
  "rand 0.9.5",
