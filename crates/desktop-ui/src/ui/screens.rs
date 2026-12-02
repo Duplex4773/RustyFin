@@ -1640,7 +1640,10 @@ impl Render for Library {
             .text_color(rgb(TEXT))
             .font_family(UI_FONT)
             .track_focus(&self.focus)
-            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.state.wheel_motion = None))
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| {
+                s.state.wheel_motion = None;
+                s.state.shelf_motion = None;
+            }))
             .on_key_down(cx.listener(Self::key))
             .children(accessibility::frame())
             .child(Self::mouse_navigation(cx))
@@ -1788,15 +1791,19 @@ impl Render for Library {
         {
             self.load(w, cx);
         }
-        // Several wheel frames move through exactly the same rows. Revisit
-        // prefetching when the visible range, page data or outstanding work changes.
-        let scrolling_wall = matches!(self.state.screen, Screen::Library(..))
-            && self.state.wheel_motion.is_some()
-            && self.player.is_none();
-        if !scrolling_wall || self.state.wall.needs_prefetch {
+        let motion = scrolling::animations_enabled();
+        if matches!(self.state.screen, Screen::Discover) && self.adding_connection.is_none() {
+            self.advance_shelf(motion, w);
+        }
+        if !matches!(self.state.screen, Screen::Library(..))
+            || self.player.is_some()
+            || self
+                .state
+                .wall
+                .prefetch_due(self.state.wheel_motion.is_some())
+        {
             self.load_artwork(w, cx);
             self.load_card_formats(w, cx);
-            self.state.wall.needs_prefetch = self.artwork.loading() || self.formats.loading();
         }
         self.load_search_target(w, cx);
         self.load_wall(w, cx);
@@ -1804,7 +1811,6 @@ impl Render for Library {
         self.load_similar(w, cx);
         self.load_extras(w, cx);
         let discover = matches!(self.state.screen, Screen::Discover);
-        let motion = scrolling::animations_enabled();
         let artwork = match &self.state.screen {
             Screen::Discover => self
                 .featured

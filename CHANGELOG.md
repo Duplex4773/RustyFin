@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.57 - 2026-12-02
+
+- Smooth line-based mouse-wheel input, including partial notches, in desktop pages and playback menus. Keep touchpad scrolling direct and settle wheel motion without overshooting.
+- Reduce repeated artwork and media format scans while scrolling through the same poster rows, and refresh shelf artwork against the current scroll position.
+
 ## 0.1.56 - 2026-12-02
 
 - Organise desktop playback settings into Video quality, Streaming and buffer, and Audio and subtitles. Give switches and navigation rows distinct controls, improve settings contrast, and adapt the card layout to the window.

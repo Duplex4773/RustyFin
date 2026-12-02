@@ -8,10 +8,6 @@ pub(super) struct CardFormats {
 }
 
 impl CardFormats {
-    pub fn loading(&self) -> bool {
-        self.cache.loading()
-    }
-
     pub fn clear(&mut self) {
         self.cache.clear();
         self.expanded = None;
@@ -86,6 +82,7 @@ impl Library {
                 let summary = work.await;
                 let _ = view.update(cx, |s, cx| {
                     if s.formats.cache.complete(request, summary) {
+                        s.state.wall.needs_prefetch = true;
                         cx.notify();
                     }
                 });

@@ -1,8 +1,8 @@
 use super::*;
 #[cfg(target_os = "windows")]
-use windows::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
-};
+use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+
+const SCROLL_DURATION: Duration = Duration::from_millis(165);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
@@ -14,10 +14,11 @@ enum Surface {
 
 pub(super) struct WheelMotion {
     surface: Surface,
+    start: Pixels,
     position: Pixels,
     target: Pixels,
-    remaining: Pixels,
-    last_frame: Instant,
+    initial_speed: f32,
+    started: Instant,
 }
 
 impl WheelMotion {
@@ -29,56 +30,57 @@ impl WheelMotion {
         limit: Pixels,
         now: Instant,
     ) -> Option<Self> {
-        let previous = previous.filter(|p| p.surface == surface && p.position == position);
-        let base = previous.as_ref().map_or(position, |p| {
-            // Reversing the wheel should reverse the very next frame.
-            if (p.target > position) == (delta > px(0.)) {
-                p.target
-            } else {
-                position
-            }
+        let previous = previous.filter(|motion| {
+            motion.surface == surface
+                && motion.position == position
+                && (motion.target > position) == (delta > px(0.))
         });
+        let base = previous.as_ref().map_or(position, |motion| motion.target);
         let target = (base + delta).clamp(-limit, px(0.));
-        (position != target).then(|| Self {
+        if position == target {
+            return None;
+        }
+        let distance = f32::from(target - position);
+        let speed = distance / SCROLL_DURATION.as_secs_f32();
+        // Match the outgoing velocity for a continuing gesture. Starting or
+        // reversing the wheel gets an immediate response in the new direction.
+        let initial_speed = previous.as_ref().map_or(speed * 1.6, |motion| {
+            let previous_speed = motion.sample(now).1;
+            previous_speed.clamp((3. * speed).min(0.), (3. * speed).max(0.))
+        });
+        Some(Self {
             surface,
+            start: position,
             position,
             target,
-            remaining: target - position,
-            last_frame: previous.map_or(now, |p| p.last_frame),
+            initial_speed,
+            started: now,
         })
     }
 
-    fn advance(&mut self, now: Instant, limit: Pixels) {
-        let target = self.target.clamp(-limit, px(0.));
-        self.remaining += target - self.target;
-        self.target = target;
-        let elapsed = now.duration_since(self.last_frame).as_secs_f32();
-        // Decay the remaining distance, independently of frame rate and the
-        // rounding of large pixel offsets deep in a library.
-        self.remaining *= (-elapsed / 0.043).exp();
-        self.position = if self.remaining.abs() < px(0.5) {
-            self.target
-        } else {
-            self.target - self.remaining
-        };
-        self.last_frame = now;
+    fn sample(&self, now: Instant) -> (Pixels, f32) {
+        let duration = SCROLL_DURATION.as_secs_f32();
+        let t = (now.saturating_duration_since(self.started).as_secs_f32() / duration).min(1.);
+        let remaining = 1. - t;
+        let distance = f32::from(self.target - self.start);
+        let tangent = self.initial_speed * duration;
+        // A monotone cubic eases into rest with a bounded initial slope, so
+        // rapid notches carry their motion without overshooting an edge.
+        let offset = t * t * (3. - 2. * t) * distance + t * remaining * remaining * tangent;
+        let speed = remaining * (6. * t * distance + (1. - 3. * t) * tangent) / duration;
+        (self.start + px(offset), speed)
     }
-}
 
-#[cfg(target_os = "windows")]
-fn wheel_lines() -> Option<u32> {
-    let mut lines = 0u32;
-    // SAFETY: SPI_GETWHEELSCROLLLINES writes one UINT.
-    unsafe {
-        SystemParametersInfoW(
-            SPI_GETWHEELSCROLLLINES,
-            0,
-            Some((&raw mut lines).cast()),
-            Default::default(),
-        )
+    fn advance(&mut self, now: Instant, limit: Pixels, animate: bool) -> bool {
+        let target = self.target.clamp(-limit, px(0.));
+        self.position = if animate && now.saturating_duration_since(self.started) < SCROLL_DURATION
+        {
+            self.sample(now).0.clamp(-limit, px(0.))
+        } else {
+            target
+        };
+        self.position != target
     }
-    .ok()?;
-    (lines > 0).then_some(lines)
 }
 
 pub(super) fn animations_enabled() -> bool {
@@ -121,35 +123,21 @@ impl ViewState {
         handle: &ScrollHandle,
         delta: ScrollDelta,
         before: Pixels,
+        now: Instant,
     ) {
         let previous = self.wheel_motion.take();
-        // GPUI reports Windows precision scrolling as fractions of the system's
-        // lines-per-notch setting. A single whole line can still be a partial notch.
-        let ScrollDelta::Lines(lines) = delta else {
-            return;
-        };
-        if lines.x != 0. || lines.y == 0. {
-            return;
-        }
-        let Some(per_notch) = wheel_lines() else {
-            return;
-        };
-        let notches = lines.y / per_notch as f32;
+        self.shelf_motion = None;
         let offset = handle.offset();
-        let distance = if per_notch == u32::MAX {
-            // Windows uses UINT_MAX for "one screen at a time".
-            handle.bounds().size.height * notches
-        } else {
-            offset.y - before
-        };
-        let limit = handle.max_offset().y;
-        if notches.fract() == 0. && animations_enabled() {
-            handle.set_offset(point(offset.x, before));
-            self.wheel_motion =
-                WheelMotion::push(previous, surface, before, distance, limit, Instant::now());
-        } else if per_notch == u32::MAX {
-            handle.set_offset(point(offset.x, (before + distance).clamp(-limit, px(0.))));
+        if !matches!(delta, ScrollDelta::Lines(_)) || offset.y == before || !animations_enabled() {
+            return;
         }
+        // GPUI has already picked the scroll target and converted lines to
+        // pixels. Use that distance for ordinary and high-resolution wheels.
+        let limit = handle.max_offset().y;
+        let position = before.clamp(-limit, px(0.));
+        handle.set_offset(point(offset.x, position));
+        self.wheel_motion =
+            WheelMotion::push(previous, surface, position, offset.y - before, limit, now);
     }
 
     pub(super) fn page_scroll(&self) -> ScrollHandle {
@@ -171,6 +159,7 @@ impl Library {
     ) {
         let offset = handle.offset();
         let limit = handle.max_offset().x;
+        self.state.wheel_motion = None;
         self.state.shelf_motion = if animations_enabled() {
             WheelMotion::push(
                 self.state.shelf_motion.take(),
@@ -203,16 +192,9 @@ impl Library {
         if offset.x != motion.position {
             return;
         }
-        motion.advance(Instant::now(), handle.max_offset().x);
-        handle.set_offset(point(
-            if animate {
-                motion.position
-            } else {
-                motion.target
-            },
-            offset.y,
-        ));
-        if animate && motion.position != motion.target {
+        let moving = motion.advance(Instant::now(), handle.max_offset().x, animate);
+        handle.set_offset(point(motion.position, offset.y));
+        if moving {
             self.state.shelf_motion = Some(motion);
             w.request_animation_frame();
         }
@@ -239,9 +221,10 @@ impl Library {
             && motion.surface == surface
             && motion.position == handle.offset().y
         {
-            motion.advance(Instant::now(), handle.max_offset().y);
+            let moving =
+                motion.advance(Instant::now(), handle.max_offset().y, animations_enabled());
             handle.set_offset(point(handle.offset().x, motion.position));
-            if motion.position != motion.target {
+            if moving {
                 self.state.wheel_motion = Some(motion);
                 w.request_animation_frame();
             }
@@ -257,12 +240,23 @@ impl Library {
                     // around GPUI's wheel dispatch so its hit testing selects the recipient,
                     // including when a popup or the alphabet rail owns the gesture.
                     w.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
-                        let offset = handle.offset();
+                        let offset = handle.offset().y;
                         if phase == DispatchPhase::Capture {
-                            before = offset.y;
-                        } else if offset.y != before {
-                            let _ = view.update(cx, |s, _| {
-                                s.state.wheel_input(surface, &handle, event.delta, before);
+                            before = offset;
+                        } else if offset != before
+                            || (event.delta.precise() && handle.bounds().contains(&event.position))
+                        {
+                            let _ = view.update(cx, |s, cx| {
+                                s.state.wheel_input(
+                                    surface,
+                                    &handle,
+                                    event.delta,
+                                    before,
+                                    Instant::now(),
+                                );
+                                if s.state.wheel_motion.is_some() {
+                                    cx.notify();
+                                }
                             });
                         }
                     });
@@ -276,8 +270,8 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{Surface, WheelMotion};
-    use gpui::px;
+    use super::{Screen, ScrollDelta, Surface, ViewState, WheelMotion};
+    use gpui::{point, px};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -287,7 +281,7 @@ mod tests {
         let mut m =
             WheelMotion::push(None, Surface::Page, px(-80.), px(-50.), limit, start).unwrap();
         let next = start + Duration::from_millis(16);
-        m.advance(next, limit);
+        m.advance(next, limit, true);
         let position = m.position;
         assert!(position < px(-80.) && position > px(-130.));
         let m = WheelMotion::push(Some(m), Surface::Page, position, px(-50.), limit, next).unwrap();
@@ -295,7 +289,7 @@ mod tests {
         let mut m =
             WheelMotion::push(Some(m), Surface::Page, position, px(30.), limit, next).unwrap();
         assert_eq!(m.target, position + px(30.));
-        m.advance(next + Duration::from_millis(8), limit);
+        m.advance(next + Duration::from_millis(8), limit, true);
         assert!(m.position > position);
         assert!(WheelMotion::push(None, Surface::Page, -limit, px(-40.), limit, start).is_none());
     }
@@ -309,19 +303,49 @@ mod tests {
             || WheelMotion::push(None, Surface::Page, px(-350.), px(-300.), limit, start).unwrap();
         let mut a = motion();
         let mut b = motion();
-        a.advance(at(48), limit);
+        a.advance(at(48), limit, true);
         for millis in [8, 16, 24, 32, 40, 48] {
-            b.advance(at(millis), limit);
+            b.advance(at(millis), limit, true);
         }
         assert!((a.position - b.position).abs() < px(0.01));
-        b.advance(at(350), limit);
+        assert!(!b.advance(at(165), limit, true));
         assert_eq!(b.position, -limit);
     }
-}
 
-#[cfg(target_os = "linux")]
-fn wheel_lines() -> Option<u32> {
-    Some(3)
+    #[test]
+    fn pixel_gestures_cancel_the_wheel_and_keep_the_native_offset() {
+        let now = Instant::now();
+        let mut view = ViewState::new(Screen::Discover);
+        let handle = view.page_scroll();
+        view.wheel_motion =
+            WheelMotion::push(None, Surface::Page, px(-24.), px(-96.), px(400.), now);
+        let native = point(px(0.), px(-28.5));
+        handle.set_offset(native);
+        view.wheel_input(
+            Surface::Page,
+            &handle,
+            ScrollDelta::Pixels(point(px(0.), px(-4.5))),
+            px(-24.),
+            now,
+        );
+        assert!(view.wheel_motion.is_none());
+        assert_eq!(handle.offset(), native);
+    }
+
+    #[test]
+    fn fractional_travel_is_monotone_and_respects_reduced_motion_and_new_bounds() {
+        let start = Instant::now();
+        let limit = px(200.);
+        let mut motion =
+            WheelMotion::push(None, Surface::Page, px(-100.), px(-11.5), limit, start).unwrap();
+        for millis in [8, 16, 32, 64, 128] {
+            let before = motion.position;
+            assert!(motion.advance(start + Duration::from_millis(millis), limit, true));
+            assert!(motion.position < before && motion.position > px(-111.5));
+        }
+        assert!(!motion.advance(start + Duration::from_millis(130), px(109.), false));
+        assert_eq!(motion.position, px(-109.));
+    }
 }
 
 #[cfg(target_os = "linux")]

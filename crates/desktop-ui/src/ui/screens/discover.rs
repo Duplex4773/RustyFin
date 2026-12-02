@@ -597,7 +597,6 @@ impl Library {
     }
 
     pub(super) fn discover(&mut self, animate: bool, w: &Window, cx: &mut Context<Self>) -> Div {
-        self.advance_shelf(animate, w);
         let progress = self
             .state
             .continue_reflow
@@ -770,6 +769,7 @@ impl Library {
                     }
                     if matches!(event.delta, ScrollDelta::Pixels(_)) {
                         // Precision devices already provide their own momentum.
+                        s.state.wheel_motion = None;
                         s.state.shelf_motion = None;
                         let offset = horizontal.offset();
                         horizontal.set_offset(point(
@@ -952,7 +952,9 @@ impl Library {
                         .flex_col()
                         .gap(px(2.))
                         .child(title(removed.title().name.clone(), 14.).line_height(px(18.)))
-                        .child(label(home::home_edit_caption(removed), 12., BODY).line_height(px(16.))),
+                        .child(
+                            label(home::home_edit_caption(removed), 12., BODY).line_height(px(16.)),
+                        ),
                 )
                 .child(
                     pill("undo-continue-removal", "Undo", None, PillStyle::Primary)

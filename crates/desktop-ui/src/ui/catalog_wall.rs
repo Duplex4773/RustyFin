@@ -9,6 +9,7 @@ pub(super) struct CatalogWall {
     pub rail_scroll: ScrollHandle,
     pub visible: Range<usize>,
     pub needs_prefetch: bool,
+    last_scroll_y: Pixels,
     pub columns: usize,
     pub card_width: f32,
     page_job: Option<Task<()>>,
@@ -27,6 +28,7 @@ impl Default for CatalogWall {
             rail_scroll: ScrollHandle::new(),
             visible: 0..0,
             needs_prefetch: true,
+            last_scroll_y: px(0.),
             columns: 1,
             card_width: 0.,
             page_job: None,
@@ -72,6 +74,14 @@ impl CatalogWall {
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.pages.index_of(id)
+    }
+
+    pub fn prefetch_due(&mut self, animating: bool) -> bool {
+        let position = self.scroll.0.borrow().base_handle.offset().y;
+        let moved = std::mem::replace(&mut self.last_scroll_y, position) != position;
+        // Visible range changes and completed requests make work available.
+        // A wheel tick on the same rows does not, even with a request in flight.
+        std::mem::take(&mut self.needs_prefetch) || !(animating || moved)
     }
 
     pub fn near_items(&self) -> impl Iterator<Item = &Item> {
@@ -385,7 +395,7 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{CatalogWall, Page, catalog_initial};
+    use super::{CatalogWall, Page, catalog_initial, point, px};
 
     fn page(start: usize, end: usize, total: usize) -> Page {
         let items = (start..end)
@@ -400,6 +410,22 @@ mod tests {
             items,
             total_record_count: total,
         }
+    }
+
+    #[test]
+    fn prefetch_revisits_visible_rows_and_retry_capacity_during_scroll() {
+        let mut wall = CatalogWall::default();
+        assert!(wall.prefetch_due(true));
+        assert!(!wall.prefetch_due(true));
+
+        let handle = wall.scroll.0.borrow().base_handle.clone();
+        handle.set_offset(point(px(0.), px(-4.)));
+        assert!(!wall.prefetch_due(false));
+
+        wall.needs_prefetch = true;
+        assert!(wall.prefetch_due(true));
+        assert!(!wall.prefetch_due(true));
+        assert!(wall.prefetch_due(false));
     }
 
     #[test]

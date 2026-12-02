@@ -144,10 +144,6 @@ impl Artwork {
         self.requests.clear();
     }
 
-    pub fn loading(&self) -> bool {
-        self.requests.loading()
-    }
-
     pub fn retry(&mut self) {
         self.cache.retry();
     }
@@ -356,6 +352,7 @@ impl Library {
                             (image, bytes)
                         });
                         s.artwork.cache.insert(key, entry);
+                        s.state.wall.needs_prefetch = true;
                         cx.notify();
                     }
                 });
