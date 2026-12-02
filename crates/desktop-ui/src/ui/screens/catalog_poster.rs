@@ -263,14 +263,26 @@ impl Library {
                 .map(|y| y.to_string())
                 .unwrap_or_default()
         };
-        let formats = self.formats.for_item(item).filter(|f| !f.mixed());
+        let formats = self
+            .prefs
+            .appearance
+            .show_technical_badges
+            .then(|| self.formats.for_item(item).filter(|f| !f.mixed()))
+            .flatten();
         let watched = item.user_data.as_ref().and_then(|u| u.played) == Some(true);
         let progress = item
             .run_time_ticks
             .filter(|&n| n > 0)
             .map_or(0., |n| (item.position() as f32 / n as f32).clamp(0., 1.));
         let missing = art.is_none();
-        let ratings = PosterRatings::from(item);
+        let ratings = if self.prefs.appearance.show_rating_badges {
+            PosterRatings::from(item)
+        } else {
+            PosterRatings {
+                critic: None,
+                community: None,
+            }
+        };
         let score_bottom = if progress > 0. { 11. } else { 5. };
         let playable = item.playable();
         let resume = item.position() > 0;
@@ -307,7 +319,7 @@ impl Library {
                 pointer: true,
                 focus: None,
                 duration: (0.205, 0.175),
-                draw: Box::new(move |t| {
+                draw: Box::new(move |t, animate| {
                     let mut overlay = if t > 0. {
                         overlay.children(poster_scores(ratings, score_bottom))
                     } else {
@@ -326,7 +338,7 @@ impl Library {
                         |_, _, _| (),
                         move |bounds, _, w, cx| {
                             let slot = Bounds::new(bounds.origin, size(bounds.size.width, height));
-                            let picture = raised_bounds(slot, t);
+                            let picture = raised_bounds(slot, t, animate);
                             if picture.intersects(&w.content_mask().bounds) {
                                 w.with_content_mask(Some(ContentMask { bounds: picture }), |w| {
                                     if let Some(image) = art {
@@ -410,7 +422,7 @@ impl Library {
                     .inset_0()
                     .size_full();
                     let slot = Bounds::new(Point::default(), size(px(width), height));
-                    let art = raised_bounds(slot, t);
+                    let art = raised_bounds(slot, t, animate);
                     div()
                         .relative()
                         .size_full()

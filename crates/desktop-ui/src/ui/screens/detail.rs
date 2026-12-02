@@ -389,8 +389,12 @@ impl Library {
                 .w_full()
                 .h(px(height + NAV_HEIGHT))
                 .overflow_hidden()
-                .bg(rgb(BG))
-                .child(self.marquee_backdrop(item, w, size(px(width), px(height + NAV_HEIGHT))))
+                .bg(rgb(if self.prefs.appearance.oled_surfaces {
+                    DISCOVER_HERO_BG
+                } else {
+                    BG
+                }))
+                .child(self.marquee_backdrop(item, w, size(px(width), px(height + NAV_HEIGHT)), cx))
                 .children(self.theme_backdrop().map(|image| {
                     img(image)
                         .absolute()
@@ -398,7 +402,11 @@ impl Library {
                         .size_full()
                         .object_fit(ObjectFit::Cover)
                 }))
-                .child(hero_scrim())
+                .child(if self.prefs.appearance.oled_surfaces {
+                    discover_hero_scrim()
+                } else {
+                    hero_scrim()
+                })
                 .child(
                     div()
                         .absolute()
@@ -473,6 +481,7 @@ impl Library {
                         ),
                     "detail-actions-reveal",
                     point(px(0.), px(-4.)),
+                    cx,
                 ));
             }
             Some(DetailPanel::Editions) => {
@@ -483,6 +492,7 @@ impl Library {
                         .child(self.edition_choices(item, cx).px(px(inset)).py_3()),
                     "detail-editions-reveal",
                     point(px(0.), px(-4.)),
+                    cx,
                 ))
             }
             None => {}

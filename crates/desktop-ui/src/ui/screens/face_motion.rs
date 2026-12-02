@@ -8,7 +8,7 @@ pub(super) struct MotionFace {
     pub pointer: bool,
     pub focus: Option<FocusHandle>,
     pub duration: (f32, f32),
-    pub draw: Box<dyn FnOnce(f32) -> Div>,
+    pub draw: Box<dyn FnOnce(f32, bool) -> Div>,
 }
 
 // Exact critically damped spring in wall-clock time. Carry velocity across
@@ -81,7 +81,7 @@ impl RenderOnce for MotionFace {
                 .focus
                 .as_ref()
                 .is_some_and(|h| h.contains_focused(w, cx));
-        let animate = scrolling::animations_enabled();
+        let animate = scrolling::animations_enabled(cx);
         let (inside, value) = w.with_global_id("face-motion".into(), |id, w| {
             w.with_element_state(id, |last: Option<Travel>, w| {
                 let now = Instant::now();
@@ -101,7 +101,7 @@ impl RenderOnce for MotionFace {
                 ((state.inside.clone(), value), state)
             })
         });
-        (self.draw)(value)
+        (self.draw)(value, animate)
             .id("face-pointer")
             .when(self.pointer, |d| {
                 d.on_hover(move |hot, w, _| {
@@ -113,8 +113,8 @@ impl RenderOnce for MotionFace {
     }
 }
 
-pub(super) fn raised_bounds(slot: Bounds<Pixels>, value: f32) -> Bounds<Pixels> {
-    if value == 0. || !scrolling::animations_enabled() {
+pub(super) fn raised_bounds(slot: Bounds<Pixels>, value: f32, animate: bool) -> Bounds<Pixels> {
+    if value == 0. || !animate {
         return slot;
     }
     lift_bounds(slot, value)
@@ -177,9 +177,9 @@ pub(super) fn art_actions(
             pointer: true,
             focus: None,
             duration: (0.205, 0.175),
-            draw: Box::new(move |t| {
+            draw: Box::new(move |t, animate| {
                 div().relative().size_full().child(
-                    raised_art(art, raised_bounds(slot, t), t)
+                    raised_art(art, raised_bounds(slot, t, animate), t)
                         .when_some(action.filter(|_| t > 0.), |d, button| {
                             d.child(
                                 div()

@@ -10,7 +10,7 @@ struct Link {
     active: bool,
 }
 
-fn nav_button(id: ElementId, width: f32, active: bool) -> Stateful<Div> {
+fn nav_button(id: ElementId, width: f32, active: bool, accent: Option<Rgba>) -> Stateful<Div> {
     div()
         .id(id)
         .focusable()
@@ -33,18 +33,25 @@ fn nav_button(id: ElementId, width: f32, active: bool) -> Stateful<Div> {
             pointer: false,
             focus: None,
             duration: (0.20, 0.16),
-            draw: Box::new(|t| {
+            draw: Box::new(move |t, _| {
                 div().size_full().rounded_md().when(t > 0., |d| {
-                    d.bg(rgba(MICRO_FILL)).opacity(t).child(
-                        div()
-                            .absolute()
-                            .bottom(px(2.))
-                            .left(relative(0.5 - t * 0.37))
-                            .right(relative(0.5 - t * 0.37))
-                            .h(px(2.))
-                            .rounded_full()
-                            .bg(rgb(TEXT)),
-                    )
+                    let background = if accent.is_some() {
+                        rgb(SELECTED)
+                    } else {
+                        rgba(MICRO_FILL)
+                    };
+                    d.bg(background)
+                        .when(accent.is_none(), |d| d.opacity(t))
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(2.))
+                                .left(relative(0.5 - t * 0.37))
+                                .right(relative(0.5 - t * 0.37))
+                                .h(px(2.))
+                                .rounded_full()
+                                .bg(accent.unwrap_or_else(|| rgb(TEXT))),
+                        )
                 })
             }),
         }))
@@ -72,10 +79,11 @@ impl Link {
         id: ElementId,
         width: f32,
         show_name: bool,
+        accent: Option<Rgba>,
         cx: &Context<Library>,
     ) -> Stateful<Div> {
         let target = self.screen.clone();
-        let button = nav_button(id, width, self.active)
+        let button = nav_button(id, width, self.active, accent)
             .child(
                 svg()
                     .path(self.glyph)
@@ -129,8 +137,14 @@ impl Library {
             Screen::Library(tab, q) => Some((*tab, q)),
             _ => None,
         };
-        let home = nav_button("nav-home".into(), 112., matches!(section, Screen::Discover))
-            .child(crate::navigation_icons::waterline(96., 24.));
+        let accent = self.artwork.glass.featured_accent();
+        let home = nav_button(
+            "nav-home".into(),
+            112.,
+            matches!(section, Screen::Discover),
+            accent,
+        )
+        .child(crate::navigation_icons::waterline(96., 24.));
         let mut tabs = vec![
             Link::new(
                 "Favourites",
@@ -245,6 +259,7 @@ impl Library {
                     ("nav-tab", i).into(),
                     tab_width,
                     show_name,
+                    accent,
                     cx,
                 ));
                 remaining -= tab_width + 4.;
@@ -302,7 +317,7 @@ impl Library {
         let active = overflow.iter().any(|link| link.active);
         let more = ElementId::from("more-navigation");
         let open = self.popup_menu.as_ref().is_some_and(|(id, _)| *id == more);
-        let more_button = nav_button(more.clone(), 76., active)
+        let more_button = nav_button(more.clone(), 76., active, accent)
             .when(open, |d| d.bg(rgb(SELECTED)))
             .text_size(px(14.))
             .child("More")
@@ -398,7 +413,7 @@ impl Library {
             ),
         ] {
             bar = bar.child(space(4.)).child(
-                link.button(link.glyph.into(), 36., false, cx)
+                link.button(link.glyph.into(), 36., false, accent, cx)
                     .when(matches!(link.screen, Screen::Search(_)), |b| {
                         accessibility::focus(b, &self.search_link_focus)
                     }),
@@ -419,9 +434,10 @@ impl Library {
             .size(px(1.)),
         );
         let height = NAV_HEIGHT + 48.;
-        let background = if matches!(screen, Screen::Discover)
-            && self.featured.get(self.hero).is_some()
-            && self.state.organizer.is_none()
+        let background = if self.prefs.appearance.oled_surfaces
+            || (matches!(screen, Screen::Discover)
+                && self.featured.get(self.hero).is_some()
+                && self.state.organizer.is_none())
         {
             DISCOVER_HERO_BG
         } else {

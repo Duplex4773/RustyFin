@@ -14,6 +14,8 @@ Pass the host's actual build version. Settings and the Jellyfin client identity 
 
 **Settings → Appearance → Featured background** is saved per profile and included in settings backups. **OLED Black** is the default. **Artwork Halo** adds local colour while keeping a black perimeter. **Artwork Wash** blends colours across the banner. Both colour modes fall back to black when the featured image is missing or has no usable colour.
 
+The Appearance page also controls OLED page backgrounds, artwork accents, shelf lighting, title logos, poster badges, reduced motion and playback dock blur. Existing profiles inherit their current appearance. Each switch is saved with the active profile and included in settings backups. Artwork accents use a 4.5:1 contrast floor for active indicators and return to white when no usable featured artwork is available.
+
 ## Adopt a desktop revision
 
 In a RustyFin worktree, merge the handoff SHA and build from the workspace root. The launcher already depends on `rustyfin-desktop-ui = { path = "crates/desktop-ui" }`. Port outstanding host changes against `src/platform/linux` in this crate. Check any existing edits to the old screen paths against the corresponding shared screen before resolving merge conflicts.

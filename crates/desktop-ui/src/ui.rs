@@ -1089,7 +1089,8 @@ impl Library {
             cx.notify();
             return;
         }
-        if matches!(self.state.screen, Screen::Detail(..))
+        if !self.prefs.appearance.reduce_motion
+            && matches!(self.state.screen, Screen::Detail(..))
             && self
                 .history
                 .back
@@ -1630,7 +1631,7 @@ impl Library {
             .related_items()
             .iter()
             .position(|i| i.id == item.id && i.origin == item.origin);
-        let cover = self.catalog_cover_for(&item, w);
+        let cover = self.catalog_cover_for(&item, w, cx);
         if matches!(self.state.screen, Screen::Library(..))
             && let Some(index) = self.state.wall.index_of(&item.id)
         {
@@ -1737,7 +1738,7 @@ impl Library {
                     self.fullscreen_before_video
                         .get_or_insert_with(|| window.is_fullscreen());
                 }
-                self.controls.animate_chrome = scrolling::animations_enabled();
+                self.controls.animate_chrome = scrolling::animations_enabled(cx);
                 self.controls.volume_hovered = false;
                 self.player = Some(player);
                 self.update_caption_height();

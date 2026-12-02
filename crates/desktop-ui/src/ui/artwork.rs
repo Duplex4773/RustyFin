@@ -212,7 +212,9 @@ impl Library {
             Screen::Discover => {
                 if let Some(item) = self.featured.get(self.hero) {
                     plan.extend(super::screens::marquee_art(item, w));
-                    plan.extend(item.art(ArtKind::Logo));
+                    if self.prefs.appearance.show_title_logos {
+                        plan.extend(item.art(ArtKind::Logo));
+                    }
                 }
                 plan.extend(self.artwork.marquee.current.iter().cloned());
                 plan.extend(self.artwork.marquee.outgoing.iter().cloned());
@@ -230,7 +232,9 @@ impl Library {
                 if self.featured.len() > 1 {
                     let next = &self.featured[(self.hero + 1) % self.featured.len()];
                     plan.extend(super::screens::marquee_art(next, w));
-                    plan.extend(next.art(ArtKind::Logo));
+                    if self.prefs.appearance.show_title_logos {
+                        plan.extend(next.art(ArtKind::Logo));
+                    }
                 }
             }
             Screen::Detail(item, _) => {
@@ -247,7 +251,9 @@ impl Library {
                 } else {
                     plan.extend(background(item));
                 }
-                plan.extend(item.art(ArtKind::Logo));
+                if self.prefs.appearance.show_title_logos {
+                    plan.extend(item.art(ArtKind::Logo));
+                }
                 if let Some(ep) = &self.state.series_target {
                     plan.extend(ep.landscape());
                 }
@@ -288,7 +294,7 @@ impl Library {
                     plan.extend(super::screens::preview_art(item, &self.state.screen, w));
                     plan.extend(self.artwork.marquee.current.iter().cloned());
                     plan.extend(self.artwork.marquee.outgoing.iter().cloned());
-                    if self.state.screen.spotlight() {
+                    if self.state.screen.spotlight() && self.prefs.appearance.show_title_logos {
                         plan.extend(item.art(ArtKind::Logo));
                     }
                     plan.extend(item.art(poster));
@@ -316,6 +322,12 @@ impl Library {
                     plan.extend(page.items.iter().filter_map(|i| i.art(ArtKind::Poster)));
                 }
             }
+        }
+        if self.prefs.appearance.artwork_accent_colours
+            && !matches!(self.state.screen, Screen::Discover)
+            && let Some(item) = self.featured.get(self.hero)
+        {
+            plan.extend(super::screens::marquee_art(item, w));
         }
         self.artwork
             .cache

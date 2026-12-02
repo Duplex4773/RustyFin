@@ -206,7 +206,7 @@ pub(super) fn primary_action(button: Stateful<Div>) -> Stateful<Div> {
         .shadow(vec![panel_shadow()])
         .relative()
         .hover(|s| s.bg(rgb(0xe9ecf1)))
-        .when(super::scrolling::animations_enabled(), |d| {
+        .when(super::scrolling::system_animations_enabled(), |d| {
             d.hover(|s| s.top(px(-1.)))
         })
 }

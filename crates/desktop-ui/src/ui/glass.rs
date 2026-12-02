@@ -1,4 +1,4 @@
-use super::theme::{AMBIENT_BASE, AMBIENT_INDIGO, AMBIENT_MIDNIGHT, BG, SURFACE};
+use super::theme::{AMBIENT_BASE, AMBIENT_INDIGO, AMBIENT_MIDNIGHT, BG, SELECTED, SURFACE, TEXT};
 use crate::preferences::FeaturedBackground;
 use gpui::{App, Div, Hsla, ImageId, RenderImage, Rgba, Window, hsla, rgb};
 use gpui::{Bounds, ObjectFit, canvas, div, img, point, prelude::*, px, relative, size};
@@ -18,6 +18,26 @@ struct Palette {
     tint: Hsla,
     accent: Hsla,
     main_x: f32,
+}
+
+fn relative_luminance(colour: Rgba) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b)
+}
+
+fn featured_accent_colour(palette: Palette) -> Option<Rgba> {
+    if palette.tint == Hsla::from(rgb(NEUTRAL)) {
+        return None;
+    }
+    let colour = hsla(palette.tint.h, palette.tint.s.min(0.38), 0.84, 1.).into();
+    let contrast = (relative_luminance(colour) + 0.05) / (relative_luminance(rgb(SELECTED)) + 0.05);
+    Some(if contrast >= 4.5 { colour } else { rgb(TEXT) })
 }
 
 // Bake the diffuse light once at palette changes. Every translucent panel sees
@@ -328,6 +348,7 @@ fn ease(t: f32) -> f32 {
 
 pub(super) struct ArtworkGlass {
     source: Option<(ImageId, Option<FeaturedBackground>)>,
+    featured_accent: Option<(ImageId, Option<Rgba>)>,
     start: Instant,
     duration: f32,
     layers: Option<ArtworkLayers>,
@@ -338,6 +359,7 @@ impl Default for ArtworkGlass {
     fn default() -> Self {
         Self {
             source: None,
+            featured_accent: None,
             start: Instant::now(),
             duration: 1.,
             layers: None,
@@ -347,6 +369,27 @@ impl Default for ArtworkGlass {
 }
 
 impl ArtworkGlass {
+    pub fn sample_featured_accent(&mut self, image: Option<&RenderImage>) {
+        if self.featured_accent.as_ref().map(|(id, _)| *id) == image.map(|image| image.id) {
+            return;
+        }
+        self.featured_accent = image.map(|image| {
+            let colour = image.as_bytes(0).and_then(|bytes| {
+                let size = image.size(0);
+                featured_accent_colour(artwork_palette(
+                    bytes,
+                    size.width.0 as usize,
+                    size.height.0 as usize,
+                ))
+            });
+            (image.id, colour)
+        });
+    }
+
+    pub fn featured_accent(&self) -> Option<Rgba> {
+        self.featured_accent.and_then(|(_, colour)| colour)
+    }
+
     fn transition_progress(&self) -> f32 {
         if self.duration > 0. {
             ease((self.start.elapsed().as_secs_f32() / self.duration).min(1.))
@@ -600,6 +643,23 @@ mod tests {
             artwork_palette(warm.as_flattened(), 40, 24).tint,
             Hsla::from(rgb(NEUTRAL))
         );
+    }
+
+    #[test]
+    fn featured_accents_follow_the_palette_and_meet_the_readability_floor() {
+        let backing = relative_luminance(rgb(SELECTED));
+        for bin in 0..24 {
+            let colour = featured_accent_colour(Palette {
+                tint: hsla(bin as f32 / 24., 0.38, 0.19, 1.),
+                accent: hsla(0., 0., 0.32, 1.),
+                main_x: 0.5,
+            })
+            .unwrap();
+            assert_ne!(colour, rgb(TEXT));
+            assert!((relative_luminance(colour) + 0.05) / (backing + 0.05) >= 4.5);
+        }
+        let grey = artwork_palette(&[155, 155, 155, 255], 1, 1);
+        assert!(featured_accent_colour(grey).is_none());
     }
 
     #[test]

@@ -271,7 +271,7 @@ impl Library {
         let mut opacity = if selected || hover.is_some() { 1. } else { 0. };
         if !selected
             && let Some((_, since)) = hover
-            && scrolling::animations_enabled()
+            && scrolling::animations_enabled(cx)
         {
             opacity = (since.elapsed().as_secs_f32() / 0.14).min(1.);
             if opacity < 1. {

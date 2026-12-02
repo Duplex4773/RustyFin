@@ -81,8 +81,8 @@ fn spotlight_scrim() -> impl IntoElement {
     .size_full()
 }
 
-fn entering(layer: Div, key: &str, stage: &'static str, delay: f32) -> AnyElement {
-    if !scrolling::animations_enabled() {
+fn entering(layer: Div, key: &str, stage: &'static str, delay: f32, cx: &App) -> AnyElement {
+    if !scrolling::animations_enabled(cx) {
         return layer.into_any_element();
     }
     layer
@@ -131,7 +131,11 @@ impl Library {
             .flex_none()
             .h(px(height))
             .overflow_hidden()
-            .bg(rgb(BG))
+            .bg(rgb(if self.prefs.appearance.oled_surfaces {
+                0
+            } else {
+                BG
+            }))
             .when(!spot, |d| {
                 d.mx(px(CONTENT_GUTTER))
                     .my(px(7.))
@@ -290,8 +294,8 @@ impl Library {
             .flex_col()
             .items_start()
             .gap(px(if short { 5. } else { 8. }))
-            .child(entering(info, &key, "spotlight-copy", 0.))
-            .child(entering(actions, &key, "spotlight-actions", 0.14));
+            .child(entering(info, &key, "spotlight-copy", 0., cx))
+            .child(entering(actions, &key, "spotlight-actions", 0.14, cx));
         Some(div().relative().flex_none().child(panel.child(copy)))
     }
 }
@@ -313,7 +317,12 @@ impl CatalogCover {
 }
 
 impl Library {
-    pub(in crate::ui) fn catalog_cover_for(&self, item: &Item, w: &Window) -> Option<CatalogCover> {
+    pub(in crate::ui) fn catalog_cover_for(
+        &self,
+        item: &Item,
+        w: &Window,
+        cx: &App,
+    ) -> Option<CatalogCover> {
         if !self.catalog_preview_visible() {
             return None;
         }
@@ -330,7 +339,7 @@ impl Library {
                         .is_some_and(|s| s.id == item.id && s.origin == item.origin)
             })
             .filter(|_| {
-                scrolling::animations_enabled() && self.artwork.get(item.art(kind)).is_some()
+                scrolling::animations_enabled(cx) && self.artwork.get(item.art(kind)).is_some()
             })
             .map(|(_, bounds)| (Instant::now(), bounds));
         Some(CatalogCover {

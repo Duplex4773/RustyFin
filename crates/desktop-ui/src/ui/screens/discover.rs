@@ -13,9 +13,9 @@ struct ShelfLight {
 }
 
 impl RenderOnce for ShelfLight {
-    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         use face_motion::Spring;
-        let animate = scrolling::animations_enabled();
+        let animate = scrolling::animations_enabled(cx);
         let strength = if self.active { 1. } else { 0.20 };
         let (center, strength) = w.with_global_id("continue-shelf-light".into(), |id, w| {
             w.with_element_state(id, |last: Option<(Spring, Spring)>, w| {
@@ -68,7 +68,8 @@ fn wash_start(shelves: &[Shelf], row: usize) -> f32 {
     }
 }
 
-fn frosted_panel(texture: Div, light: ShelfLight) -> Div {
+fn frosted_panel(lighting: Option<(Div, ShelfLight)>) -> Div {
+    let (texture, light) = lighting.unzip();
     div()
         .relative()
         .overflow_hidden()
@@ -76,9 +77,9 @@ fn frosted_panel(texture: Div, light: ShelfLight) -> Div {
         .bg(rgba(0x14181d26))
         .px(px(GLASS_INSET))
         .py(px(12.))
-        .child(texture)
+        .children(texture)
         .child(coat(112., 0xe3eaf50c, 0x11161916, 0., 1.).rounded(px(16.)))
-        .child(light)
+        .children(light)
         .child(
             div()
                 .absolute()
@@ -211,13 +212,24 @@ impl Library {
             .or_else(|| self.artwork.get(background(item)))
     }
 
-    pub(super) fn marquee_backdrop(&self, item: &Item, w: &Window, banner: Size<Pixels>) -> Div {
+    pub(super) fn marquee_backdrop(
+        &self,
+        item: &Item,
+        w: &Window,
+        banner: Size<Pixels>,
+        cx: &App,
+    ) -> Div {
         let base = div().absolute().inset_0().overflow_hidden();
         let Some(image) = self.marquee_image(item, w) else {
             return base;
         };
-        let layer = Self::marquee_layer(image, banner, BG);
-        if !scrolling::animations_enabled() {
+        let background = if self.prefs.appearance.oled_surfaces {
+            DISCOVER_HERO_BG
+        } else {
+            BG
+        };
+        let layer = Self::marquee_layer(image, banner, background);
+        if !scrolling::animations_enabled(cx) {
             return base.child(layer);
         }
         base.child(layer.with_animation(
@@ -329,6 +341,8 @@ impl Library {
     }
 
     fn marquee_pagination(&self, align_right: bool, cx: &mut Context<Self>) -> Div {
+        let reduce_motion = self.prefs.appearance.reduce_motion;
+        let accent = self.artwork.glass.featured_accent();
         let mut controls = div()
             .flex()
             .items_center()
@@ -336,25 +350,31 @@ impl Library {
             .px(px(4.))
             .bg(rgba(ART_CONTROL_BG))
             .text_color(rgb(0xffffff))
-            .child(
-                glyph_button(
-                    if self.rotate {
-                        "Pause slideshow"
-                    } else {
-                        "Start slideshow"
-                    },
-                    if self.rotate { PAUSE } else { PLAY },
+            .when(!reduce_motion, |d| {
+                d.child(
+                    glyph_button(
+                        if self.rotate {
+                            "Pause slideshow"
+                        } else {
+                            "Start slideshow"
+                        },
+                        if self.rotate { PAUSE } else { PLAY },
+                    )
+                    .size(px(28.))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.rotate = !s.rotate;
+                        s.dwell.advance(s.carousel_running(w, cx), Instant::now());
+                        cx.notify();
+                    })),
                 )
-                .size(px(28.))
-                .on_click(cx.listener(|s, _, w, cx| {
-                    s.rotate = !s.rotate;
-                    s.dwell.advance(s.carousel_running(w, cx), Instant::now());
-                    cx.notify();
-                })),
-            );
+            });
         for (i, feature) in self.featured.iter().enumerate() {
             let active = self.hero == i;
-            let progress = self.dwell.fraction();
+            let progress = if reduce_motion {
+                1.
+            } else {
+                self.dwell.fraction()
+            };
             controls = controls.child(
                 tip(
                     div()
@@ -371,13 +391,17 @@ impl Library {
                             pointer: false,
                             focus: None,
                             duration: (0.16, 0.16),
-                            draw: Box::new(move |t| {
+                            draw: Box::new(move |t, _| {
                                 div()
                                     .w(px(6. + 16. * t))
                                     .h(px(6.))
                                     .rounded_full()
                                     .overflow_hidden()
-                                    .bg(rgba(if active { 0xffffff66 } else { 0xffffff55 }))
+                                    .bg(if active && accent.is_some() {
+                                        rgb(SELECTED)
+                                    } else {
+                                        rgba(if active { 0xffffff66 } else { 0xffffff55 })
+                                    })
                                     .when(active, |d| {
                                         d.child(
                                             div()
@@ -385,7 +409,7 @@ impl Library {
                                                 .w(relative(progress))
                                                 .min_w(px(6.))
                                                 .rounded_full()
-                                                .bg(rgb(TEXT)),
+                                                .bg(accent.unwrap_or_else(|| rgb(TEXT))),
                                         )
                                     })
                             }),
@@ -555,7 +579,7 @@ impl Library {
         if self.carousel_running(w, cx) {
             w.request_animation_frame();
         }
-        let drift = if scrolling::animations_enabled() {
+        let drift = if scrolling::animations_enabled(cx) {
             0.016 * self.dwell.fraction()
         } else {
             0.
@@ -639,7 +663,13 @@ impl Library {
             .overflow_y_scroll()
             .size_full()
             .pb(px(32.))
-            .when(self.featured.get(self.hero).is_some(), |d| d.bg(rgb(BG)));
+            .when(self.featured.get(self.hero).is_some(), |d| {
+                d.bg(rgb(if self.prefs.appearance.oled_surfaces {
+                    0
+                } else {
+                    BG
+                }))
+            });
         scroll.style().restrict_scroll_to_axis = Some(true);
         let mut header = div().w_full();
         let pins = self.home_shortcuts(cx);
@@ -837,7 +867,10 @@ impl Library {
                     item,
                     accessibility::Poster::Home { row, index: i },
                     selected,
-                    &self.formats,
+                    self.prefs
+                        .appearance
+                        .show_technical_badges
+                        .then_some(&self.formats),
                 );
                 if frosted {
                     let reflow = self
@@ -922,36 +955,38 @@ impl Library {
             }
             let mut section = div().relative().pt(px(if row == 0 { 12. } else { 18. }));
             let start = wash_start(&self.shelves, row);
-            if start < 1. {
+            if self.prefs.appearance.ambient_shelf_lighting && start < 1. {
                 let end = wash_start(&self.shelves, row + 1);
                 section = section.child(self.artwork.glass.wash(start, end));
             }
             let panel = if frosted {
                 section = section.px(px(CONTENT_GUTTER - GLASS_INSET));
-                let center = |slot: f32| {
-                    slot * (width + SHELF_GAP) + width / 2. + f32::from(handle.offset().x)
-                };
-                let active = active_slot
-                    .map(center)
-                    .filter(|&x| x > -width / 2. && x < available + width / 2.);
-                let resting =
-                    (available * 0.24).min(center(shelf.items.len().saturating_sub(1) as f32));
-                let shelf_width = (available + 2. * GLASS_INSET).max(1.);
-                frosted_panel(
-                    self.artwork
-                        .glass
-                        .diffuse_art(0.07)
-                        .rounded(px(16.))
-                        .overflow_hidden(),
-                    ShelfLight {
-                        center: ((GLASS_INSET + active.unwrap_or(resting)) / shelf_width)
-                            .clamp(0., 1.),
-                        active: active.is_some(),
-                        card_width: width,
-                        shelf_width,
-                        texture: self.artwork.glass.shelf_light(),
-                    },
-                )
+                frosted_panel(self.prefs.appearance.ambient_shelf_lighting.then(|| {
+                    let center = |slot: f32| {
+                        slot * (width + SHELF_GAP) + width / 2. + f32::from(handle.offset().x)
+                    };
+                    let active = active_slot
+                        .map(center)
+                        .filter(|&x| x > -width / 2. && x < available + width / 2.);
+                    let resting =
+                        (available * 0.24).min(center(shelf.items.len().saturating_sub(1) as f32));
+                    let shelf_width = (available + 2. * GLASS_INSET).max(1.);
+                    (
+                        self.artwork
+                            .glass
+                            .diffuse_art(0.07)
+                            .rounded(px(16.))
+                            .overflow_hidden(),
+                        ShelfLight {
+                            center: ((GLASS_INSET + active.unwrap_or(resting)) / shelf_width)
+                                .clamp(0., 1.),
+                            active: active.is_some(),
+                            card_width: width,
+                            shelf_width,
+                            texture: self.artwork.glass.shelf_light(),
+                        },
+                    )
+                }))
             } else {
                 section = section.px(px(CONTENT_GUTTER));
                 div().relative()
@@ -1026,6 +1061,7 @@ impl Library {
                         notice,
                         "continue-undo-notice",
                         point(px(0.), px(6.)),
+                        cx,
                     )),
             );
         }

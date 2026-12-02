@@ -1,5 +1,5 @@
 use super::*;
-use crate::preferences::FeaturedBackground;
+use crate::preferences::{AppearancePreferences, FeaturedBackground};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum SettingsPage {
@@ -61,7 +61,7 @@ struct SectionBody {
 }
 
 impl RenderOnce for SectionBody {
-    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         use std::{cell::Cell, rc::Rc};
         let target = if self.open { 1. } else { 0. };
         let (t, measured) = w.with_global_id("disclosure".into(), |id, w| {
@@ -75,8 +75,12 @@ impl RenderOnce for SectionBody {
                             Default::default(),
                         )
                     });
-                    let (t, moving) =
-                        spring.advance(target, now, (0.20, 0.16), scrolling::animations_enabled());
+                    let (t, moving) = spring.advance(
+                        target,
+                        now,
+                        (0.20, 0.16),
+                        scrolling::animations_enabled(cx),
+                    );
                     if moving {
                         w.request_animation_frame();
                     }
@@ -195,7 +199,10 @@ impl Library {
         let name = name.into();
         let (trailing, state) = match trailing.into() {
             SettingAdornment::Navigate => (Some(arrow()), None),
-            SettingAdornment::Switch(on) => (Some(draw_toggle(on)), Some(on)),
+            SettingAdornment::Switch(on) => (
+                Some(draw_toggle(on, scrolling::animations_enabled(cx))),
+                Some(on),
+            ),
             SettingAdornment::Action => (None, None),
             SettingAdornment::Value(value) => (Some(value), None),
         };
@@ -258,9 +265,8 @@ pub(super) fn toggle(on: bool) -> SettingAdornment {
     SettingAdornment::Switch(on)
 }
 
-fn draw_toggle(on: bool) -> Div {
+fn draw_toggle(on: bool, animate: bool) -> Div {
     let target = if on { 1. } else { 0. };
-    let animate = scrolling::animations_enabled();
     div().w(px(38.)).h(px(22.)).child(
         canvas(
             |_, _, _| (),
@@ -556,7 +562,7 @@ impl Library {
         let description = choices
             .iter()
             .find_map(|&(mode, _, description)| (current == mode).then_some(description));
-        group().child(
+        let background = group().child(
             div()
                 .p_3()
                 .flex()
@@ -589,7 +595,81 @@ impl Library {
                         )),
                 )
                 .children(description.map(|text| label(text, 14., BODY))),
-        )
+        );
+        let mut appearance = self.prefs.appearance;
+        let mut row =
+            |id, name, description, field: fn(&mut AppearancePreferences) -> &mut bool| {
+                self.settings_row(
+                    cx,
+                    id,
+                    "\u{e790}",
+                    name,
+                    description,
+                    toggle(*field(&mut appearance)),
+                )
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.update_settings(cx, |settings| {
+                        let value = field(&mut settings.appearance);
+                        *value = !*value;
+                    });
+                }))
+            };
+        let artwork = rows([
+            row(
+                "oled-surfaces",
+                "OLED dark surfaces",
+                "Use pure black behind desktop pages and keep cards and menus distinct",
+                |p| &mut p.oled_surfaces,
+            ),
+            row(
+                "artwork-accents",
+                "Use artwork accent colours",
+                "Tint the active tab and carousel indicator using the featured artwork",
+                |p| &mut p.artwork_accent_colours,
+            ),
+            row(
+                "ambient-shelf-lighting",
+                "Show ambient shelf lighting",
+                "Show artwork lighting behind shelves on Discover",
+                |p| &mut p.ambient_shelf_lighting,
+            ),
+            row(
+                "show-title-logos",
+                "Use artwork title logos",
+                "Show supplied title logos where available",
+                |p| &mut p.show_title_logos,
+            ),
+            row(
+                "show-technical-badges",
+                "Show technical badges",
+                "Show resolution, dynamic range and codec on artwork cards",
+                |p| &mut p.show_technical_badges,
+            ),
+            row(
+                "show-rating-badges",
+                "Show rating badges",
+                "Show score badges on posters",
+                |p| &mut p.show_rating_badges,
+            ),
+        ]);
+        let motion = rows([
+            row(
+                "reduce-motion",
+                "Reduce motion",
+                "Use immediate transitions and pause automatic featured rotation",
+                |p| &mut p.reduce_motion,
+            ),
+            row(
+                "blur-player-dock",
+                "Blur the player dock",
+                "Soften the picture behind the playback controls when supported",
+                |p| &mut p.blur_player_dock,
+            ),
+        ]);
+        section_stack()
+            .child(background)
+            .child(self.settings_section("Artwork and surfaces", artwork, cx))
+            .child(self.settings_section("Motion and player", motion, cx))
     }
 
     fn profile_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -749,6 +829,7 @@ impl Library {
                                     }),
                                     px(0.),
                                 ),
+                                cx,
                             )),
                     ),
                 ),

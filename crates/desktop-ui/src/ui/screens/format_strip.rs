@@ -43,6 +43,9 @@ impl Library {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if !self.prefs.appearance.show_technical_badges {
+            return None;
+        }
         let formats = self.formats.for_item(item)?;
         let compact = width < 155.;
         let inset = px(if compact { 4. } else { 7. });
@@ -96,7 +99,7 @@ impl Library {
                 );
             }
             panel = panel
-                .child(if scrolling::animations_enabled() {
+                .child(if scrolling::animations_enabled(cx) {
                     rows.with_animation(
                         "format-breakdown",
                         Animation::new(Duration::from_millis(145)).with_easing(ease_out_quint()),

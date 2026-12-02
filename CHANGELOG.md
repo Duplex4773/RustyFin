@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.62 - 2026-12-02
+
+- Add per-profile Appearance switches for OLED page backgrounds, artwork accent colours, technical and rating badges, shelf lighting, title logos, reduced motion, and playback dock blur. Existing profiles keep the current appearance.
+
 ## 0.1.61 - 2026-12-02
 
 - Add Featured background under Settings → Appearance. Keep OLED Black by default, or choose Artwork Halo with black edges or Artwork Wash across the banner. Both use colours from the featured artwork.

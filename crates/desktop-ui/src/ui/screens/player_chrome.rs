@@ -225,7 +225,7 @@ impl Library {
             let back = page == PlayerMenu::Settings
                 || (page == PlayerMenu::Episodes
                     && self.controls.menu == PlayerMenu::EpisodeSeasons);
-            self.controls.menu_page_motion = scrolling::animations_enabled()
+            self.controls.menu_page_motion = scrolling::animations_enabled(cx)
                 .then(|| (Instant::now(), if back { -1. } else { 1. }));
         }
         self.controls.menu = page;
@@ -899,7 +899,10 @@ impl Library {
                 PLAYER_GLASS_EDGE,
                 stable,
             ))
-            .when(!stable && dock_backdrop_blur(), |d| d.backdrop_blur(px(8.)));
+            .when(
+                !stable && self.prefs.appearance.blur_player_dock && dock_backdrop_blur(),
+                |d| d.backdrop_blur(px(8.)),
+            );
         dock.flex_none()
             .mx(px(OSD_MARGIN_X))
             .mb(px(OSD_MARGIN_BOTTOM))
@@ -1217,6 +1220,7 @@ impl Library {
                 } else {
                     point(px(0.), px(10.))
                 },
+                cx,
             )));
         } else if let Some(next) = credits {
             let bottom = CONTROLS_HEIGHT + p.caption_height + EDGE;

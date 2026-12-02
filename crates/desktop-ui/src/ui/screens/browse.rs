@@ -134,6 +134,7 @@ impl Library {
                                 div().child(menu.clone()),
                                 ("popup-reveal", menu.entity_id()),
                                 point(px(0.), px(-5.)),
+                                cx,
                             ),
                         ))
                         .with_priority(2),
@@ -340,6 +341,7 @@ impl Library {
                 self.browse_filters(tab, q, cx),
                 "browse-filters-reveal",
                 point(px(0.), px(-4.)),
+                cx,
             ));
         } else {
             let mut chips = Vec::new();

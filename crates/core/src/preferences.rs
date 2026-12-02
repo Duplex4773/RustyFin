@@ -189,9 +189,38 @@ pub struct MpvSettings {
     pub subtitle: SubtitleStyle,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearancePreferences {
+    pub oled_surfaces: bool,
+    pub show_technical_badges: bool,
+    pub show_rating_badges: bool,
+    pub ambient_shelf_lighting: bool,
+    pub show_title_logos: bool,
+    pub reduce_motion: bool,
+    pub blur_player_dock: bool,
+    pub artwork_accent_colours: bool,
+}
+
+impl Default for AppearancePreferences {
+    fn default() -> Self {
+        Self {
+            oled_surfaces: false,
+            show_technical_badges: true,
+            show_rating_badges: true,
+            ambient_shelf_lighting: true,
+            show_title_logos: true,
+            reduce_motion: false,
+            blur_player_dock: true,
+            artwork_accent_colours: false,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub appearance: AppearancePreferences,
     pub saved_views: std::collections::BTreeMap<String, crate::jellyfin::CatalogQuery>,
     pub audio_endpoint: Option<String>,
     pub fullscreen_display: Option<String>,
@@ -234,6 +263,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            appearance: Default::default(),
             saved_views: Default::default(),
             audio_endpoint: None,
             fullscreen_display: None,

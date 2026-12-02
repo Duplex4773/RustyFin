@@ -214,7 +214,9 @@ impl Library {
                         }
                     }),
                 );
-                if self.formats.for_item(item).is_some_and(|f| f.mixed()) {
+                if self.prefs.appearance.show_technical_badges
+                    && self.formats.for_item(item).is_some_and(|f| f.mixed())
+                {
                     face = face.children(self.card_format_strip(item, &id, layout.card_width, cx));
                 }
                 if selected && preview {
@@ -243,7 +245,10 @@ impl Library {
                         item,
                         accessibility::Poster::Browse(i),
                         focused && self.state.selection == i,
-                        &self.formats,
+                        self.prefs
+                            .appearance
+                            .show_technical_badges
+                            .then_some(&self.formats),
                     )
                     .on_mouse_down(
                         MouseButton::Right,

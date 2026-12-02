@@ -2,7 +2,7 @@ use anyhow::Result;
 use rustyfin_core::{
     jellyfin::{CatalogQuery, TranscodeCodec},
     preferences::{
-        HomePreferences, MAX_BUFFER_SECONDS, MpvSettings, PosterSize,
+        AppearancePreferences, HomePreferences, MAX_BUFFER_SECONDS, MpvSettings, PosterSize,
         Preferences as ProfilePreferences,
     },
     session::ResumeRewind,
@@ -14,6 +14,7 @@ use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(from = "ProfilePreferences", into = "ProfilePreferences")]
 pub struct DesktopSettings {
+    pub appearance: AppearancePreferences,
     pub video: VideoSettings,
     pub playback: PlaybackSettings,
     pub network: NetworkSettings,
@@ -74,6 +75,7 @@ impl Default for DesktopSettings {
 impl From<ProfilePreferences> for DesktopSettings {
     fn from(profile: ProfilePreferences) -> Self {
         let ProfilePreferences {
+            appearance,
             mpv,
             match_refresh,
             windows_dolby,
@@ -105,6 +107,7 @@ impl From<ProfilePreferences> for DesktopSettings {
             home,
         } = profile;
         Self {
+            appearance,
             video: VideoSettings {
                 transcoding: TranscodingSettings {
                     force_av1: transcode_av1,
@@ -149,6 +152,7 @@ impl From<ProfilePreferences> for DesktopSettings {
 impl From<DesktopSettings> for ProfilePreferences {
     fn from(settings: DesktopSettings) -> Self {
         Self {
+            appearance: settings.appearance,
             mpv: settings.video.mpv,
             match_refresh: settings.video.match_refresh,
             windows_dolby: settings.video.windows_dolby,
@@ -242,6 +246,7 @@ mod tests {
             6_000_000
         );
         assert!(desktop.network.all_servers);
+        assert_eq!(desktop.appearance, AppearancePreferences::default());
         assert_eq!(
             desktop.home.featured.background,
             FeaturedBackground::OledBlack
@@ -297,6 +302,43 @@ mod tests {
         assert_eq!(
             restored.home.featured.background,
             FeaturedBackground::ArtworkWash
+        );
+    }
+
+    #[test]
+    fn appearance_overrides_are_profile_local_and_portable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = DesktopSettings::default();
+        settings.appearance = AppearancePreferences {
+            oled_surfaces: true,
+            show_technical_badges: false,
+            show_rating_badges: false,
+            ambient_shelf_lighting: false,
+            show_title_logos: false,
+            reduce_motion: true,
+            blur_player_dock: false,
+            artwork_accent_colours: true,
+        };
+        let profile = dir.path().join("first/settings.json");
+        preferences::save(&profile, &settings).unwrap();
+        assert_eq!(
+            preferences::load::<DesktopSettings>(&profile)
+                .unwrap()
+                .appearance,
+            settings.appearance
+        );
+        let other = dir.path().join("second/settings.json");
+        assert_eq!(
+            preferences::load::<DesktopSettings>(&other)
+                .unwrap()
+                .appearance,
+            AppearancePreferences::default()
+        );
+        let backup = dir.path().join("appearance-backup.json");
+        settings.export(&backup).unwrap();
+        assert_eq!(
+            DesktopSettings::import(&backup).unwrap().appearance,
+            settings.appearance
         );
     }
 }

@@ -126,8 +126,13 @@ fn section_heading(text: impl Into<SharedString>, size: f32) -> Div {
     accessibility::heading(title(text.clone(), size), text, 2)
 }
 
-fn reveal_panel(view: Div, id: impl Into<ElementId>, offset: Point<Pixels>) -> AnyElement {
-    if !scrolling::animations_enabled() {
+fn reveal_panel(
+    view: Div,
+    id: impl Into<ElementId>,
+    offset: Point<Pixels>,
+    cx: &App,
+) -> AnyElement {
+    if !scrolling::animations_enabled(cx) {
         return view.into_any_element();
     }
     view.relative()
@@ -287,7 +292,7 @@ fn named_pill(
             pointer: false,
             focus: None,
             duration: (0.16, 0.16),
-            draw: Box::new(move |t| {
+            draw: Box::new(move |t, _| {
                 div().size_full().relative().child(
                     div()
                         .absolute()
@@ -789,6 +794,9 @@ impl Library {
     }
 
     fn title_logo(&self, item: &Item, width: f32, height: f32) -> Option<Div> {
+        if !self.prefs.appearance.show_title_logos {
+            return None;
+        }
         let logo = self.artwork.get(item.art(ArtKind::Logo))?;
         let fitted = ObjectFit::Contain.get_bounds(
             Bounds::new(Point::default(), size(px(width), px(height))),
@@ -1611,6 +1619,7 @@ impl Library {
 
 impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        scrolling::apply_motion_preference(self.prefs.appearance.reduce_motion, cx);
         self.sync_theme_media(w, cx);
         if matches!(
             self.state.screen,
@@ -1777,7 +1786,8 @@ impl Render for Library {
                         .child(self.playback_screen(video, p, w, opacity, cx)),
                 );
         }
-        let root = root.bg(rgb(AMBIENT_BASE));
+        let oled_surfaces = self.prefs.appearance.oled_surfaces;
+        let root = root.bg(rgb(if oled_surfaces { 0 } else { AMBIENT_BASE }));
         if std::mem::take(&mut self.state.search.restore_after_playback) {
             self.state.search.restore_focus(w, cx);
         }
@@ -1791,7 +1801,7 @@ impl Render for Library {
         {
             self.load(w, cx);
         }
-        let motion = scrolling::animations_enabled();
+        let motion = scrolling::animations_enabled(cx);
         if matches!(self.state.screen, Screen::Discover) && self.adding_connection.is_none() {
             self.advance_shelf(motion, w);
         }
@@ -1834,6 +1844,20 @@ impl Render for Library {
                     .and_then(|item| self.marquee_image(item, w))
             }
         };
+        let featured_artwork = if self.prefs.appearance.artwork_accent_colours {
+            if discover {
+                artwork.clone()
+            } else {
+                self.featured
+                    .get(self.hero)
+                    .and_then(|item| self.marquee_image(item, w))
+            }
+        } else {
+            None
+        };
+        self.artwork
+            .glass
+            .sample_featured_accent(featured_artwork.as_deref());
         self.artwork.glass.sample(
             artwork.as_deref(),
             discover.then_some(self.prefs.home.featured.background),
@@ -1865,9 +1889,10 @@ impl Render for Library {
                 || (self.state.screen.spotlight() && self.catalog_preview_visible())
                 || matches!(self.state.screen, Screen::Discover)
                     && self.featured.get(self.hero).is_some());
-        root.when(!discover || self.featured.get(self.hero).is_none(), |d| {
-            d.child(self.artwork.glass.ambient())
-        })
+        root.when(
+            !oled_surfaces && (!discover || self.featured.get(self.hero).is_none()),
+            |d| d.child(self.artwork.glass.ambient()),
+        )
         .when(connecting && titlebar::visible(w), |d| {
             d.child(titlebar::strip(w, cx))
         })

@@ -6,7 +6,7 @@ pub(super) use crate::jellyfin::carousel::DwellClock;
 impl Library {
     pub(super) fn carousel_running(&self, w: &Window, cx: &App) -> bool {
         self.rotate
-            && scrolling::animations_enabled()
+            && scrolling::animations_enabled(cx)
             && w.is_window_active()
             && self.popup_menu.is_none()
             && !self.keyboard
@@ -134,9 +134,9 @@ impl Library {
         self.home_dirty = true;
     }
 
-    fn capture_continue_positions(&mut self) {
+    fn capture_continue_positions(&mut self, cx: &App) {
         let previous = self.state.continue_reflow.take();
-        if !matches!(self.state.screen, Screen::Discover) || !scrolling::animations_enabled() {
+        if !matches!(self.state.screen, Screen::Discover) || !scrolling::animations_enabled(cx) {
             return;
         }
         let now = Instant::now();
@@ -263,7 +263,7 @@ impl Library {
         let Some(edit) = self.prefs.home.dismiss_continue(item, scope) else {
             return;
         };
-        self.capture_continue_positions();
+        self.capture_continue_positions(cx);
         self.home_undo = Some(edit);
         self.continue_hover = None;
         self.save_home(cx);
@@ -280,7 +280,7 @@ impl Library {
     }
 
     pub(super) fn restore_continue(&mut self, title: &DismissedTitle, cx: &mut Context<Self>) {
-        self.capture_continue_positions();
+        self.capture_continue_positions(cx);
         self.prefs.home.restore_continue(title);
         if matches!(&self.home_undo, Some(HomeEdit::Continue(t)) if t == title) {
             self.home_undo = None;
@@ -329,7 +329,7 @@ impl Library {
         };
         self.focus.focus(w, cx);
         if matches!(action, HomeEdit::Continue(_)) {
-            self.capture_continue_positions();
+            self.capture_continue_positions(cx);
         }
         action.undo(&mut self.prefs.home);
         if matches!(action, HomeEdit::MoreLike(_)) {

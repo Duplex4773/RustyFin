@@ -387,7 +387,7 @@ impl Library {
                         pointer: true,
                         focus: Some(scope),
                         duration: (0.1, 0.08),
-                        draw: Box::new(move |t| {
+                        draw: Box::new(move |t, _| {
                             div()
                                 .w_full()
                                 .flex()

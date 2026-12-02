@@ -83,7 +83,25 @@ impl WheelMotion {
     }
 }
 
-pub(super) fn animations_enabled() -> bool {
+#[derive(Default)]
+struct ReduceMotion(bool);
+
+impl Global for ReduceMotion {}
+
+pub(super) fn apply_motion_preference(reduce: bool, cx: &mut App) {
+    if cx
+        .try_global::<ReduceMotion>()
+        .is_none_or(|current| current.0 != reduce)
+    {
+        cx.set_global(ReduceMotion(reduce));
+    }
+}
+
+pub(super) fn animations_enabled(cx: &App) -> bool {
+    !cx.try_global::<ReduceMotion>().is_some_and(|value| value.0) && system_animations_enabled()
+}
+
+pub(super) fn system_animations_enabled() -> bool {
     // Every visible card uses this preference. Refresh it periodically to respect
     // Windows changes without a system call for every card on every frame.
     thread_local! { static CACHED: std::cell::Cell<Option<(Instant, bool)>> = const { std::cell::Cell::new(None) }; }
@@ -124,11 +142,12 @@ impl ViewState {
         delta: ScrollDelta,
         before: Pixels,
         now: Instant,
+        animate: bool,
     ) {
         let previous = self.wheel_motion.take();
         self.shelf_motion = None;
         let offset = handle.offset();
-        if !matches!(delta, ScrollDelta::Lines(_)) || offset.y == before || !animations_enabled() {
+        if !matches!(delta, ScrollDelta::Lines(_)) || offset.y == before || !animate {
             return;
         }
         // GPUI has already picked the scroll target and converted lines to
@@ -160,7 +179,7 @@ impl Library {
         let offset = handle.offset();
         let limit = handle.max_offset().x;
         self.state.wheel_motion = None;
-        self.state.shelf_motion = if animations_enabled() {
+        self.state.shelf_motion = if animations_enabled(cx) {
             WheelMotion::push(
                 self.state.shelf_motion.take(),
                 Surface::Shelf(kind),
@@ -221,8 +240,11 @@ impl Library {
             && motion.surface == surface
             && motion.position == handle.offset().y
         {
-            let moving =
-                motion.advance(Instant::now(), handle.max_offset().y, animations_enabled());
+            let moving = motion.advance(
+                Instant::now(),
+                handle.max_offset().y,
+                animations_enabled(cx),
+            );
             handle.set_offset(point(handle.offset().x, motion.position));
             if moving {
                 self.state.wheel_motion = Some(motion);
@@ -253,6 +275,7 @@ impl Library {
                                     event.delta,
                                     before,
                                     Instant::now(),
+                                    animations_enabled(cx),
                                 );
                                 if s.state.wheel_motion.is_some() {
                                     cx.notify();
@@ -327,6 +350,7 @@ mod tests {
             ScrollDelta::Pixels(point(px(0.), px(-4.5))),
             px(-24.),
             now,
+            true,
         );
         assert!(view.wheel_motion.is_none());
         assert_eq!(handle.offset(), native);
