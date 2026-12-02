@@ -1,0 +1,88 @@
+diff --git a/video/out/vo_dmabuf_wayland.c b/video/out/vo_dmabuf_wayland.c
+index 9f16b5e..49e43f4 100644
+--- a/video/out/vo_dmabuf_wayland.c
++++ b/video/out/vo_dmabuf_wayland.c
+@@ -1108,6 +1108,7 @@ static int preinit(struct vo *vo)
+     return 0;
+
+ err:
++    vo_wayland_host_failure(vo->wl, RF_WL_INIT);
+     uninit(vo);
+     return -1;
+ }
+diff --git a/video/out/wayland_common.c b/video/out/wayland_common.c
+index c97d8ea..f7e68d2 100644
+--- a/video/out/wayland_common.c
++++ b/video/out/wayland_common.c
+@@ -4819,13 +4819,16 @@ bool vo_wayland_init(struct vo *vo)
+         goto err;
+     }
+
++    if (wl->rustyfin && (!wl->dmabuf || !wl->subcompositor || !wl->shm)) {
++        MP_VERBOSE(wl, "Hosted video requires linux-dmabuf v4, wl_subcompositor and wl_shm.\n");
++        goto err;
++    }
++
+     /* Can't be initialized during registry due to multi-protocol dependence */
+     if (!create_viewports(wl))
+         goto err;
+
+     if (wl->rustyfin) {
+-        if (!wl->subcompositor)
+-            goto err;
+         wl->host_subsurface = wl_subcompositor_get_subsurface(
+             wl->subcompositor, wl->surface, wl->rustyfin->parent);
+         wl_subsurface_place_below(wl->host_subsurface, wl->rustyfin->parent);
+@@ -4849,7 +4852,7 @@ bool vo_wayland_init(struct vo *vo)
+         wl_subsurface_place_above(wl->video_subsurface, wl->surface);
+     }
+
+-    if (wl->rustyfin && wl->dmabuf) {
++    if (wl->rustyfin) {
+         wl->dmabuf_feedback = zwp_linux_dmabuf_v1_get_surface_feedback(wl->dmabuf, wl->video_surface);
+         zwp_linux_dmabuf_feedback_v1_add_listener(wl->dmabuf_feedback, &dmabuf_feedback_listener, wl);
+         if (roundtrip(wl) < 0)
+@@ -5094,8 +5097,8 @@ void vo_wayland_uninit(struct vo *vo)
+
+     mp_input_put_key(wl->vo->input_ctx, MP_INPUT_RELEASE_ALL);
+
+-    // Ensure that any in-flight vo_wayland_preferred_description_info get deallocated.
+-    if (wl->display)
++    // Drain pending color descriptions without dispatching the host's default queue.
++    if (wl->display && (!wl->rustyfin || wl->host_queue))
+         roundtrip(wl);
+
+     if (wl->compositor)
+@@ -5209,22 +5212,22 @@ void vo_wayland_uninit(struct vo *vo)
+         wp_fifo_v1_destroy(wl->host_fifo);
+     if (wl->host_fifo_manager)
+         wp_fifo_manager_v1_destroy(wl->host_fifo_manager);
+-    if (wl->host_subsurface)
+-        wl_subsurface_destroy(wl->host_subsurface);
+-    if (wl->surface)
+-        wl_surface_destroy(wl->surface);
+-
+-    if (wl->osd_surface)
+-        wl_surface_destroy(wl->osd_surface);
+-
++    // Destroy each subsurface role before its surface, from the leaves
++    // towards the parent. A protocol error disconnects the borrowed display.
+     if (wl->osd_subsurface)
+         wl_subsurface_destroy(wl->osd_subsurface);
++    if (wl->osd_surface)
++        wl_surface_destroy(wl->osd_surface);
+
++    if (wl->video_subsurface)
++        wl_subsurface_destroy(wl->video_subsurface);
+     if (wl->video_surface)
+         wl_surface_destroy(wl->video_surface);
+
+-    if (wl->video_subsurface)
+-        wl_subsurface_destroy(wl->video_subsurface);
++    if (wl->host_subsurface)
++        wl_subsurface_destroy(wl->host_subsurface);
++    if (wl->surface)
++        wl_surface_destroy(wl->surface);
+
+     if (wl->wm_base)
+         xdg_wm_base_destroy(wl->wm_base);

@@ -13,12 +13,13 @@ work=$(mktemp -d "$output/.mpv-wayland.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
 base=b0841e8c4d156b8403dc1876c4cbd9011eb583f3
-patched_tree=c32de29996d334b4c643f6a5b81da4d5efea86f9
+patched_tree=53536c8b1de947954f8aafcade04fbfe5edf59ae
 source="$work/source"
 git init -q --object-format=sha1 "$source"
 git -C "$source" fetch -q --no-tags --depth=1 https://github.com/mpv-player/mpv.git "$base"
 git -C "$source" -c advice.detachedHead=false checkout -q --detach "$base"
 git -C "$source" apply --index --whitespace=error "$recipe/embedded-wayland.patch"
+git -C "$source" apply --index --whitespace=error "$recipe/wayland-fallback-teardown.patch"
 if [[ $(git -C "$source" write-tree) != "$patched_tree" ]]; then
     echo "The Wayland libmpv patch does not reproduce the pinned source tree." >&2
     exit 1

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.55 - 2026-12-02
+
+- Fix the Linux player closing on Wayland compositors that lack DMA-BUF. Decline direct presentation before assigning surface roles when a required protocol is missing, and release each subsurface role before destroying its surface so the embedded renderer can take over.
+
 ## 0.1.54 - 2026-12-02
 
 - Prefer direct Wayland DMA-BUF presentation on compatible Linux hardware. The new libmpv path sends VA-API decoder buffers to the compositor below the embedded GPUI controls.
