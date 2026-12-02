@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.59 - 2026-12-02
+
+- Show resolution, dynamic range and video codec next to the metadata on Discover’s featured titles, using the same format badge as Details.
+
 ## 0.1.58 - 2026-12-02
 
 - Give the Linux desktop window the same application ID as its Flatpak launcher so Wayland and X11 desktops can match the running window to its icon.

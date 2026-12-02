@@ -473,10 +473,23 @@ impl Library {
                 .on_click(cx.listener(move |s, _, w, cx| s.open_item(target.clone(), w, cx))),
             )
             .child(
-                label(hero_metadata(item), 14., BODY)
+                div()
+                    .max_w_full()
                     .mt(px(if compact { 4. } else { 8. }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate(),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        label(hero_metadata(item), 14., BODY)
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .children(
+                        self.formats
+                            .for_item(item)
+                            .and_then(|formats| format_strip::strip(&formats, false)),
+                    ),
             )
             .when_some(item.featured_reason.as_ref(), |d, reason| {
                 d.child(

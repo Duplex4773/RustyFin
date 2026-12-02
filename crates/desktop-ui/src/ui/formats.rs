@@ -24,15 +24,21 @@ impl Library {
             return;
         }
         let items: Box<dyn Iterator<Item = &Item> + '_> = match &self.state.screen {
-            Screen::Discover => Box::new(self.shelves.iter().zip(&self.shelf_scroll).flat_map(
-                |(shelf, scroll)| {
-                    let layout = home::ShelfLayout::new(
-                        shelf.kind,
-                        f32::from(w.viewport_size().width) - 2. * crate::ui::theme::CONTENT_GUTTER,
-                    );
-                    shelf.items[layout.range(scroll.offset().x, shelf.items.len())].iter()
-                },
-            )),
+            Screen::Discover => Box::new(
+                self.featured.get(self.hero).into_iter().chain(
+                    self.shelves
+                        .iter()
+                        .zip(&self.shelf_scroll)
+                        .flat_map(|(shelf, scroll)| {
+                            let layout = home::ShelfLayout::new(
+                                shelf.kind,
+                                f32::from(w.viewport_size().width)
+                                    - 2. * crate::ui::theme::CONTENT_GUTTER,
+                            );
+                            shelf.items[layout.range(scroll.offset().x, shelf.items.len())].iter()
+                        }),
+                ),
+            ),
             Screen::Library(..) => Box::new(self.state.wall.near_items()),
             Screen::Search(_) => {
                 Box::new(self.state.search.groups.iter().flat_map(|g| {
