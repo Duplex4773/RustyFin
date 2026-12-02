@@ -4,7 +4,8 @@ mod organize;
 pub(in crate::ui) use organize::Organizer;
 mod catalog;
 mod catalog_preview;
-pub(super) use catalog_preview::{CatalogCover, preview_art};
+use catalog_preview::CoverOrigin;
+pub(super) use catalog_preview::{CatalogCover, CoverAnchors, CoverReturn, preview_art};
 mod catalog_poster;
 mod credits;
 pub(super) use credits::credit_ranges;
@@ -27,6 +28,7 @@ mod playback_settings;
 mod search;
 pub(super) use controller_search::SearchKeyboard;
 mod series;
+pub(super) use series::SeasonSwap;
 mod settings;
 mod settings_navigation;
 pub(super) use search::{SearchState, search_grid};
@@ -547,6 +549,7 @@ impl Library {
         layout: CardLayout,
         selected: bool,
         id: ElementId,
+        origin: Option<CoverOrigin>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let face = self.shelf_face(item, width, layout, selected, &id, cx);
@@ -580,9 +583,15 @@ impl Library {
                 )
             },
         );
-        card.on_click(cx.listener(move |s, _, w, cx| match layout {
-            CardLayout::Shelf(kind) => s.activate_home_item(kind, target.clone(), w, cx),
-            CardLayout::Recommendation { .. } => s.open_item(target.clone(), w, cx),
+        card.on_click(cx.listener(move |s, _, w, cx| {
+            if let Some(CoverOrigin::Discover(row, index)) = origin {
+                s.state.shelf = Some(row);
+                s.state.selection = index;
+            }
+            match layout {
+                CardLayout::Shelf(kind) => s.activate_home_item(kind, target.clone(), w, cx),
+                CardLayout::Recommendation { .. } => s.open_item(target.clone(), w, cx),
+            }
         }))
     }
 
@@ -632,31 +641,10 @@ impl Library {
         } else {
             picture = picture.child(icon(VIDEO, 23.).text_color(rgb(MUTED)));
         }
-        if continued
-            && let Some(progress) = item
-                .run_time_ticks
-                .filter(|v| *v > 0)
-                .map(|d| item.position() as f32 / d as f32)
-            && progress > 0.
-        {
-            picture = picture.child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(3.))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .bg(rgba(0xffffff5c))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(progress.clamp(0., 1.)))
-                            .bg(rgb(TEXT)),
-                    ),
-            );
-        }
+        let progress = item
+            .run_time_ticks
+            .filter(|ticks| *ticks > 0 && item.position() > 0)
+            .map(|ticks| (item.position() as f32 / ticks as f32).clamp(0., 1.));
         let format_width = if continued { width - 36. } else { width };
         picture = picture
             .child(poster_edge(div().absolute().inset_0(), selected, px(8.)))
@@ -753,7 +741,7 @@ impl Library {
         };
         let name = title(primary.clone(), CARD_TITLE_SIZE).truncate();
         let detail = label(secondary, 13., META).line_height(px(18.));
-        let quick = (item.playable() && !continued && !live).then(|| {
+        let quick = (item.playable() && !live).then(|| {
             let target = item.clone();
             quick_play_button(
                 &item.name,
@@ -767,8 +755,8 @@ impl Library {
         });
         div()
             .relative()
-            .child(face_motion::art_actions(
-                picture, width, height, selected, quick,
+            .child(face_motion::art_card(
+                picture, width, height, selected, quick, progress,
             ))
             .child(name.line_height(px(20.)).mt(px(7.)))
             .child(detail.truncate())
@@ -1816,10 +1804,11 @@ impl Render for Library {
         self.load_extras(w, cx);
         let discover = matches!(self.state.screen, Screen::Discover);
         let mode = self.prefs.home.featured.background;
+        let intensity = self.prefs.home.featured.colour_intensity;
         let surface = if discover {
-            ArtworkSurface::Discover(mode)
+            ArtworkSurface::Discover(mode, intensity)
         } else if self.state.screen.cinematic_detail() {
-            ArtworkSurface::Details(mode)
+            ArtworkSurface::Details(mode, intensity)
         } else {
             ArtworkSurface::Ambient
         };
@@ -1830,7 +1819,7 @@ impl Render for Library {
                 .and_then(|item| self.artwork.update_marquee(item, w, motion)),
             Screen::Detail(item, _) => {
                 self.artwork.reset_marquee();
-                if matches!(surface, ArtworkSurface::Details(_)) {
+                if matches!(surface, ArtworkSurface::Details(..)) {
                     self.artwork
                         .detail_has_backdrop(item, w)
                         .then(|| self.marquee_image(item, w))
@@ -1865,13 +1854,24 @@ impl Render for Library {
         } else {
             None
         };
-        self.artwork
-            .glass
-            .sample_featured_accent(featured_artwork.as_deref());
+        self.artwork.glass.sample_featured_accent(
+            featured_artwork.as_deref(),
+            discover && motion && self.prefs.appearance.artwork_accent_colours,
+        );
         self.artwork
             .glass
             .sample(artwork.as_deref(), surface, motion, w, cx);
         let connecting = self.server.is_none() || self.adding_connection.is_some();
+        self.state.cover_anchors.clear();
+        if self
+            .state
+            .season_swap
+            .as_ref()
+            .is_some_and(SeasonSwap::finished)
+            || !motion
+        {
+            self.state.season_swap = None;
+        }
         let content = if connecting {
             self.connection(cx)
         } else if let Some(panel) = &self.state.organizer {

@@ -1,6 +1,94 @@
 use super::*;
 use crate::jellyfin::Stream;
 
+pub(in crate::ui) struct SeasonSwap {
+    previous: Page,
+    top: Pixels,
+    bottom: Pixels,
+    pub arrived: Option<Instant>,
+}
+
+impl SeasonSwap {
+    pub fn new(previous: Page, rows: &ScrollHandle) -> Option<Self> {
+        let top = rows.bounds_for_item(1)?.top() - rows.bounds().top();
+        let bottom = rows.bounds_for_item(previous.items.len())?.bottom() - rows.bounds().top();
+        (!previous.items.is_empty() && bottom > top).then_some(Self {
+            previous,
+            top,
+            bottom,
+            arrived: None,
+        })
+    }
+
+    fn progress(&self) -> f32 {
+        self.arrived
+            .map_or(0., |at| (at.elapsed().as_secs_f32() / 0.20).min(1.))
+    }
+
+    pub fn finished(&self) -> bool {
+        self.progress() >= 1.
+    }
+}
+
+struct SeasonUnderline {
+    from: (Pixels, Pixels),
+    to: (Pixels, Pixels),
+    start: Instant,
+}
+
+fn season_marker(handle: ScrollHandle, selected: usize, animate: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, w, _| {
+            let Some(bounds) = handle.bounds_for_item(selected) else {
+                return;
+            };
+            let target = (bounds.left(), bounds.size.width);
+            w.with_global_id("selected-season-underline".into(), |id, w| {
+                w.with_element_state(id, |previous: Option<SeasonUnderline>, w| {
+                    let now = Instant::now();
+                    let mut marker = previous.unwrap_or(SeasonUnderline {
+                        from: target,
+                        to: target,
+                        start: now,
+                    });
+                    let progress = (now.duration_since(marker.start).as_secs_f32() / 0.18).min(1.);
+                    let t = 1. - (1. - progress).powi(3);
+                    let (x, width) = if animate {
+                        (
+                            marker.from.0 + (marker.to.0 - marker.from.0) * t,
+                            marker.from.1 + (marker.to.1 - marker.from.1) * t,
+                        )
+                    } else {
+                        target
+                    };
+                    if marker.to != target {
+                        marker = SeasonUnderline {
+                            from: (x, width),
+                            to: target,
+                            start: now,
+                        };
+                        if animate {
+                            w.request_animation_frame();
+                        }
+                    } else if animate && progress < 1. && marker.from != marker.to {
+                        w.request_animation_frame();
+                    }
+                    let track = Bounds::new(
+                        point(x + handle.offset().x + px(9.), bounds.bottom() + px(2.)),
+                        size((width - px(18.)).max(px(1.)), px(2.)),
+                    );
+                    w.paint_quad(fill(track, rgb(0xb4deff)).corner_radii(px(1.)));
+                    ((), marker)
+                });
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
+}
+
 pub(super) fn content_width(w: &Window) -> f32 {
     (f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER).clamp(1., SERIES_MAX_WIDTH)
 }
@@ -208,11 +296,15 @@ fn technical_specs(episode: &Item) -> Option<Div> {
 }
 
 impl Library {
-    fn season_selector(&self, season: Option<&str>, cx: &mut Context<Self>) -> Div {
+    fn season_selector(&self, item: &Item, season: Option<&str>, cx: &mut Context<Self>) -> Div {
         let mut header = div().child(section_heading("Episodes", 22.));
         if !self.state.seasons.is_empty() {
             let seasons = div()
-                .id("seasons")
+                .id(SharedString::from(format!(
+                    "seasons-{}-{}",
+                    item.origin.as_deref().unwrap_or_default(),
+                    item.id
+                )))
                 .track_scroll(&self.state.season_scroll)
                 .w_full()
                 .overflow_x_scroll()
@@ -237,10 +329,145 @@ impl Library {
                         s.focus.focus(w, cx);
                         s.select_season(&id, w, cx);
                     }))
-                }));
+                }))
+                .when_some(
+                    self.state
+                        .seasons
+                        .iter()
+                        .position(|part| season == Some(part.id.as_str())),
+                    |d, selected| {
+                        d.relative().child(season_marker(
+                            self.state.season_scroll.clone(),
+                            selected,
+                            scrolling::animations_enabled(cx),
+                        ))
+                    },
+                );
             header = header.child(seasons);
         }
         header
+    }
+
+    fn episode_spotlight(&self, episode: &Item, cx: &mut Context<Self>) -> Div {
+        let still = self.artwork.get(episode.landscape());
+        let accent = still
+            .as_deref()
+            .and_then(|art| self.artwork.episode_accent(art))
+            .unwrap_or_else(|| rgb(0xb4deff));
+        let (time, progress) = detail::episode_timing(episode);
+        let target = episode.clone();
+        let episode_name = match (episode.parent_index_number, episode.index_number) {
+            (Some(season), Some(number)) => format!("S{season} E{number} · {}", episode.name),
+            _ => episode.name.clone(),
+        };
+        div()
+            .w_full()
+            .relative()
+            .overflow_hidden()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(rgba(GLASS_EDGE))
+            .bg(rgb(0x101824))
+            .children(still.map(|art| {
+                div()
+                    .absolute()
+                    .right_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(relative(0.70))
+                    .child(img(art).size_full().object_fit(ObjectFit::Cover))
+                    .child(coat(90., 0x101824ff, 0x10182400, 0., 0.82))
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .p_4()
+                    .max_w(px(400.))
+                    .child(
+                        label(
+                            if progress.is_some() {
+                                "Continue watching"
+                            } else {
+                                "Next episode"
+                            },
+                            13.,
+                            TEXT,
+                        )
+                        .text_color(accent),
+                    )
+                    .child(title(episode_name, 20.).line_clamp(2))
+                    .when_some(time, |d, time| d.child(label(time, 13., BODY)))
+                    .when_some(progress, |d, progress| {
+                        d.child(
+                            div()
+                                .w(px(150.))
+                                .max_w_full()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(rgba(0xffffff40))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(progress))
+                                        .rounded_full()
+                                        .bg(accent),
+                                ),
+                        )
+                    })
+                    .child(
+                        pill(
+                            "episode-spotlight-play",
+                            episode_play_label(episode),
+                            Some(PLAY),
+                            true,
+                        )
+                        .on_click(
+                            cx.listener(move |s, _, w, cx| s.play_item(target.clone(), w, cx)),
+                        ),
+                    ),
+            )
+    }
+
+    fn outgoing_episode(&self, episode: &Item, width: f32) -> Div {
+        let image_width = EPISODE_IMAGE_WIDTH.min((width * 0.34).max(72.));
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_4()
+            .p(px(12.))
+            .border_1()
+            .border_color(rgba(0))
+            .rounded(px(10.))
+            .bg(rgba(0xffffff08))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(image_width))
+                    .h(px((image_width * 9. / 16.).round()))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .bg(rgb(SURFACE))
+                    .children(
+                        self.artwork
+                            .get(episode.landscape())
+                            .map(|image| img(image).size_full().object_fit(ObjectFit::Cover)),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(title(episode.name.clone(), EPISODE_TITLE_SIZE).line_clamp(2))
+                    .when_some(episode.overview.as_ref(), |d, overview| {
+                        d.child(label(overview.clone(), 13., META).line_clamp(2))
+                    }),
+            )
     }
 
     fn series_episode_row(
@@ -448,7 +675,19 @@ impl Library {
             .filter(|ep| episodes.iter().any(|it| it.id == ep.id))
             .chain(episodes)
             .find_map(technical_specs);
-        let has_sidebar = cast.is_some() || info.is_some() || specs.is_some();
+        let swap = self
+            .state
+            .season_swap
+            .as_ref()
+            .filter(|swap| !swap.finished() && (self.busy || swap.arrived.is_some()));
+        let has_sidebar = cast.is_some()
+            || info.is_some()
+            || specs.is_some()
+            || swap.is_some_and(|swap| {
+                swap.previous.items.iter().any(|episode| {
+                    crate::jellyfin::title_summary::SeriesSpecs::for_episode(episode).is_some()
+                })
+            });
         let gap = if wide && has_sidebar {
             width * SERIES_GAP_FRACTION
         } else {
@@ -459,31 +698,76 @@ impl Library {
         } else {
             width
         };
+        let alpha = swap.map_or(1., SeasonSwap::progress);
+        if swap.is_some_and(|swap| swap.arrived.is_some()) {
+            w.request_animation_frame();
+        }
         let mut rows = div()
             .id("series-rows")
             .track_scroll(&self.state.series_rows)
+            .relative()
             .w(px(main))
             .flex_none()
             .min_w_0()
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.season_selector(season, cx));
+            .child(self.season_selector(item, season, cx));
         for (i, ep) in episodes.iter().enumerate() {
-            rows = rows.child(self.series_episode_row(ep, i, main, w, cx));
+            rows = rows.child(self.series_episode_row(ep, i, main, w, cx).opacity(alpha));
         }
         rows = if episodes.is_empty() {
-            rows.child(self.empty("No episodes in this selection."))
+            rows.when(swap.is_none() || !self.busy, |d| {
+                d.child(self.empty("No episodes in this selection.").opacity(alpha))
+            })
         } else {
-            rows.child(self.paging(cx))
+            rows.child(self.paging(cx).opacity(alpha))
         };
+        if let Some(swap) = swap {
+            rows = rows.min_h(swap.bottom).child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(swap.top)
+                    .h(swap.bottom - swap.top)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .opacity(1. - alpha)
+                    .children(
+                        swap.previous
+                            .items
+                            .iter()
+                            .map(|episode| self.outgoing_episode(episode, main)),
+                    ),
+            );
+        }
+        let main_column = div()
+            .w(px(main))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(
+                self.state
+                    .series_target
+                    .as_ref()
+                    .filter(|episode| {
+                        episode.playable()
+                            && episode.user_data.as_ref().and_then(|d| d.played) != Some(true)
+                    })
+                    .map(|episode| self.episode_spotlight(episode, cx)),
+            )
+            .child(rows);
         let layout = div()
             .w(px(width))
             .flex()
             .items_start()
             .gap(px(if wide { gap } else { 24. }))
             .when(!wide, |d| d.flex_col())
-            .child(rows)
+            .child(main_column)
             .when(has_sidebar, |d| {
                 d.child(
                     div()

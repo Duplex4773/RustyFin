@@ -423,6 +423,14 @@ pub enum FeaturedBackground {
     ArtworkWash,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArtworkColourIntensity {
+    #[default]
+    Subtle,
+    Vivid,
+    Bold,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeaturedPreferences {
@@ -430,6 +438,7 @@ pub struct FeaturedPreferences {
     pub modes: BTreeSet<FeaturedMode>,
     pub media: FeaturedMedia,
     pub background: FeaturedBackground,
+    pub colour_intensity: ArtworkColourIntensity,
     pub include_continue: bool,
     pub prefer_disc: bool,
     pub genres: Vec<String>,
@@ -443,6 +452,7 @@ impl Default for FeaturedPreferences {
             modes: [FeaturedMode::CurrentMix].into(),
             media: FeaturedMedia::All,
             background: FeaturedBackground::default(),
+            colour_intensity: ArtworkColourIntensity::default(),
             include_continue: true,
             prefer_disc: false,
             genres: Vec::new(),

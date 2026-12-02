@@ -2,6 +2,13 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.66 - 2026-12-02
+
+- Animate movie and TV posters into Details and back to their original card on Discover and Browse. Add stronger card focus, animated play buttons and progress indicators.
+- Add Subtle, Vivid and Bold artwork colour intensity. Synchronize featured artwork and accent changes, and animate the featured title copy.
+- Highlight the next episode on series Details with artwork, progress and a play or resume action. Slide the season indicator and crossfade the episode list.
+- Animate playback settings and the Episodes drawer in and out. Show a countdown ring on Up next when playback is about to advance or skip the credits.
+
 ## 0.1.65 - 2026-12-02
 
 - Apply the profile’s Featured background setting to movie and TV show Details. OLED Black, Artwork Halo and Artwork Wash use the same banner treatment as Discover.

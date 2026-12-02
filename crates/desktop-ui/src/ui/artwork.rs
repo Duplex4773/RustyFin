@@ -4,9 +4,10 @@ use super::{Library, Screen};
 use crate::jellyfin::{Art, ArtKind, Item};
 use gpui::*;
 use rustyfin_core::artwork_cache::{ArtworkRequests, DecodedArtwork};
-use std::{sync::Arc, time::Instant};
+use std::{cell::Cell, sync::Arc, time::Instant};
 
 const DECODED_BUDGET: usize = 192 * 1024 * 1024;
+pub(super) const FEATURED_DISSOLVE: f32 = 0.42;
 
 #[derive(Default)]
 pub(super) struct Artwork {
@@ -14,6 +15,7 @@ pub(super) struct Artwork {
     pub(super) glass: super::glass::ArtworkGlass,
     marquee: MarqueeArtwork,
     cache: DecodedArtwork<Arc<RenderImage>>,
+    episode_accent: Cell<Option<(ImageId, Option<Rgba>)>>,
     requests: ArtworkRequests,
 }
 
@@ -32,7 +34,7 @@ impl MarqueeArtwork {
             if self.preview {
                 1. - (1. - (seconds / 0.20).min(1.)).powi(5)
             } else {
-                ease_in_out((seconds / 0.36).min(1.))
+                ease_in_out((seconds / FEATURED_DISSOLVE).min(1.))
             }
         })
     }
@@ -50,6 +52,15 @@ impl Artwork {
 
     pub fn get(&self, key: Option<Art>) -> Option<Arc<RenderImage>> {
         self.cache.get(&key?)
+    }
+
+    pub fn episode_accent(&self, image: &RenderImage) -> Option<Rgba> {
+        if let Some((_, colour)) = self.episode_accent.get().filter(|(id, _)| *id == image.id) {
+            return colour;
+        }
+        let colour = super::glass::artwork_accent(image);
+        self.episode_accent.set(Some((image.id, colour)));
+        colour
     }
 
     pub fn update_marquee(

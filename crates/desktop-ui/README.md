@@ -14,6 +14,8 @@ Pass the host's actual build version. Settings and the Jellyfin client identity 
 
 **Settings → Appearance → Featured background** applies to Discover and the banners on movie and TV show Details. It is saved per profile and included in settings backups. **OLED Black** is the default. **Artwork Halo** adds local colour while keeping a black perimeter. **Artwork Wash** blends colours across the banner. Each banner uses its own artwork. Both colour modes fall back to black when there is no usable artwork colour.
 
+**Artwork colour intensity** adjusts Halo and Wash with **Subtle**, **Vivid** or **Bold** and is saved with the same profile. **Reduce motion** disables poster transitions, featured motion, season slides and playback menu motion.
+
 The Appearance page also controls OLED page backgrounds, artwork accents, shelf lighting, title logos, poster badges, reduced motion and playback dock blur. Existing profiles inherit their current appearance. Each switch is saved with the active profile and included in settings backups. Artwork accents use a 4.5:1 contrast floor for active indicators and return to white when no usable featured artwork is available.
 
 ## Adopt a desktop revision

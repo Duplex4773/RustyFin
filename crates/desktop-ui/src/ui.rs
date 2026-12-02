@@ -148,6 +148,7 @@ struct ViewState {
     series_focus: SeriesFocus,
     season_scroll: ScrollHandle,
     series_rows: ScrollHandle,
+    season_swap: Option<screens::SeasonSwap>,
     hovered_episode: Option<(String, Instant)>,
     cast_start: usize,
     extra_start: usize,
@@ -170,6 +171,7 @@ struct ViewState {
     continue_reflow: Option<home::ContinueReflow>,
     wall: catalog_wall::CatalogWall,
     catalog_cover: Option<screens::CatalogCover>,
+    cover_anchors: screens::CoverAnchors,
 }
 
 type RetryAction = Box<dyn FnOnce(&mut Library, &mut Window, &mut Context<Library>)>;
@@ -211,6 +213,7 @@ impl ViewState {
             series_focus: SeriesFocus::Hero,
             season_scroll: ScrollHandle::new(),
             series_rows: ScrollHandle::new(),
+            season_swap: None,
             hovered_episode: None,
             cast_start: 0,
             extra_start: 0,
@@ -233,6 +236,7 @@ impl ViewState {
             continue_reflow: None,
             wall: Default::default(),
             catalog_cover: None,
+            cover_anchors: Default::default(),
         }
     }
 }
@@ -273,6 +277,7 @@ pub struct Library {
     state: ViewState,
     history: history::History,
     return_fade: Option<LibraryReturn>,
+    cover_return: Option<screens::CoverReturn>,
     shelves: Vec<Shelf>,
     libraries: Vec<Item>,
     library_list_job: Option<Task<()>>,
@@ -480,6 +485,7 @@ impl Library {
             state: ViewState::new(Screen::Discover),
             history: Default::default(),
             return_fade: None,
+            cover_return: None,
             shelves: vec![],
             libraries: vec![],
             library_list_job: None,
@@ -976,6 +982,7 @@ impl Library {
         self.similar_job = None;
         self.extras_jobs = Default::default();
         self.return_fade = None;
+        self.cover_return = None;
         self.stop();
         self.failed_action = None;
         self.rebind = None;
@@ -1048,6 +1055,7 @@ impl Library {
         self.similar_job = None;
         self.extras_jobs = Default::default();
         self.return_fade = None;
+        self.cover_return = None;
         self.search_target_job = None;
         self.search_delay = None;
         self.job = None;
@@ -1110,7 +1118,15 @@ impl Library {
             cx.notify();
             return;
         }
-        if !self.prefs.appearance.reduce_motion
+        if scrolling::animations_enabled(cx)
+            && let Some(cover) = self.prepare_cover_return(window)
+        {
+            self.restore_view(NavigationDirection::Back, window, cx);
+            self.cover_return = Some(cover);
+            cx.notify();
+            return;
+        }
+        if scrolling::animations_enabled(cx)
             && matches!(self.state.screen, Screen::Detail(..))
             && self
                 .history
@@ -1532,6 +1548,9 @@ impl Library {
         Self::receive_page(self, page, w, cx)
     }
     fn receive_page(&mut self, page: Page, _: &mut Window, _: &mut Context<Self>) -> Result<()> {
+        if let Some(swap) = &mut self.state.season_swap {
+            swap.arrived = Some(Instant::now());
+        }
         self.state.page = Some(page);
         Ok(())
     }

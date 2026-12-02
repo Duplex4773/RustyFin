@@ -472,6 +472,7 @@ impl Library {
             .children(self.detail_synopsis(item, w, cx))
             .child(self.detail_actions_row(item, actions, cx))
             .children(episode_context);
+        let copy = self.settle_cover_copy(copy);
         let back = glyph_button("Back", BACK)
             .size(px(36.))
             .rounded_full()
@@ -490,6 +491,7 @@ impl Library {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
+                .children(self.measure_cover_banner())
                 .child(self.marquee_backdrop(item, w, size(px(width), px(height + NAV_HEIGHT)), cx))
                 .children(self.theme_backdrop().map(|image| {
                     img(image)
@@ -516,7 +518,16 @@ impl Library {
                         .items_end()
                         .gap_4()
                         .children(
-                            self.detail_catalog_poster(item, (height * 0.32).clamp(78., 174.)),
+                            self.state
+                                .catalog_cover
+                                .as_ref()
+                                .filter(|cover| cover.keep_poster)
+                                .and_then(|_| {
+                                    self.detail_catalog_poster(
+                                        item,
+                                        (height * 0.32).clamp(78., 174.),
+                                    )
+                                }),
                         )
                         .child(copy),
                 )
@@ -689,14 +700,22 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Screen::Detail(_, season) = &mut self.state.screen else {
+        let Screen::Detail(item, season) = &mut self.state.screen else {
             return;
         };
         if season.as_deref() != Some(id) {
+            if item.kind == "Series" && scrolling::animations_enabled(cx) {
+                if let Some(page) = self.state.page.take() {
+                    self.state.season_swap = SeasonSwap::new(page, &self.state.series_rows);
+                } else if let Some(swap) = &mut self.state.season_swap {
+                    swap.arrived = None;
+                }
+            }
             *season = Some(id.to_owned());
             self.state.offset = 0;
             self.state.selection = 0;
             self.state.page = None;
+            self.state.hovered_episode = None;
             self.load(w, cx);
         }
     }

@@ -226,10 +226,11 @@ fn paint_format_strip(
     }
 }
 
-fn paint_progress(picture: Bounds<Pixels>, progress: f32, w: &mut Window) {
+fn paint_progress(picture: Bounds<Pixels>, progress: f32, focus: f32, w: &mut Window) {
+    let height = px(2. + 2. * focus);
     let track = Bounds::new(
-        point(picture.left() + px(6.), picture.bottom() - px(7.)),
-        size(picture.size.width - px(12.), px(3.)),
+        point(picture.left() + px(6.), picture.bottom() - px(4.) - height),
+        size(picture.size.width - px(12.), height),
     );
     w.paint_quad(fill(track, rgba(0x000000aa)).corner_radii(px(1.5)));
     w.paint_quad(
@@ -327,11 +328,11 @@ impl Library {
                     };
                     if t > 0. && playable {
                         overlay = overlay.child(
-                            quick_play_button(&name, resume, on_play)
+                            face_motion::action_reveal(t)
                                 .absolute()
                                 .left(px(6.))
-                                .bottom(px(score_bottom))
-                                .opacity(t),
+                                .bottom(px(score_bottom + 2.))
+                                .child(quick_play_button(&name, resume, on_play)),
                         );
                     }
                     let paint = canvas(
@@ -361,7 +362,7 @@ impl Library {
                                         fill(picture, poster_scrim()).corner_radii(px(8.)),
                                     );
                                     if progress > 0. {
-                                        paint_progress(picture, progress, w);
+                                        paint_progress(picture, progress, t, w);
                                     }
                                 });
                             }
@@ -386,7 +387,7 @@ impl Library {
                                             rgb(FOCUS)
                                         } else {
                                             Rgba {
-                                                a: 0.10 + 0.15 * t,
+                                                a: 0.10 + 0.58 * t,
                                                 ..rgb(0xffffff)
                                             }
                                         };

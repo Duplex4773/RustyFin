@@ -192,6 +192,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Div {
         let focused = self.keyboard && self.focus.is_focused(w);
+        let animate = scrolling::animations_enabled(cx);
         let mut line = div()
             .size_full()
             .flex()
@@ -219,29 +220,21 @@ impl Library {
                 {
                     face = face.children(self.card_format_strip(item, &id, layout.card_width, cx));
                 }
-                if selected && preview {
-                    let source = self.state.wall.selected_bounds.clone();
-                    face = face.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w_full()
-                            .h(catalog_poster::image_height(item, layout.card_width))
-                            .child(
-                                canvas(
-                                    move |bounds, _, _| source.set(Some((i, bounds))),
-                                    |_, _, _, _| {},
-                                )
-                                .absolute()
-                                .inset_0()
-                                .size_full(),
-                            ),
-                    );
-                }
+                let origin = CoverOrigin::Browse(i);
+                let card = card_frame(face, layout.card_width, id).when(
+                    animate && (preview || matches!(item.kind.as_str(), "Movie" | "Series")),
+                    |card| {
+                        card.relative()
+                            .child(self.state.cover_anchors.measure(
+                                origin,
+                                catalog_poster::image_height(item, layout.card_width),
+                            ))
+                            .when(self.returning_to_card(origin), |card| card.opacity(0.))
+                    },
+                );
                 line.child(
                     accessibility::poster_button(
-                        card_frame(face, layout.card_width, id),
+                        card,
                         item,
                         accessibility::Poster::Browse(i),
                         focused && self.state.selection == i,

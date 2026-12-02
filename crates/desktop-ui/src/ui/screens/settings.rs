@@ -1,5 +1,5 @@
 use super::*;
-use crate::preferences::{AppearancePreferences, FeaturedBackground};
+use crate::preferences::{AppearancePreferences, ArtworkColourIntensity, FeaturedBackground};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum SettingsPage {
@@ -599,7 +599,45 @@ impl Library {
                             },
                         )),
                 )
-                .children(description.map(|text| label(text, 14., BODY))),
+                .children(description.map(|text| label(text, 14., BODY)))
+                .when(current != FeaturedBackground::OledBlack, |panel| {
+                    let current = self.prefs.home.featured.colour_intensity;
+                    panel
+                        .child(section_heading("Artwork colour intensity", 15.))
+                        .child(
+                            div().flex().flex_wrap().gap_2().children(
+                                [
+                                    (ArtworkColourIntensity::Subtle, "Subtle"),
+                                    (ArtworkColourIntensity::Vivid, "Vivid"),
+                                    (ArtworkColourIntensity::Bold, "Bold"),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(
+                                    |(index, (intensity, name))| {
+                                        self.settings_choice(
+                                            cx,
+                                            ("artwork-intensity", index),
+                                            name,
+                                            current == intensity,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |s, _, _, cx| {
+                                                if s.prefs.home.featured.colour_intensity
+                                                    != intensity
+                                                {
+                                                    s.update_settings(cx, |settings| {
+                                                        settings.home.featured.colour_intensity =
+                                                            intensity;
+                                                    });
+                                                }
+                                            }),
+                                        )
+                                    },
+                                ),
+                            ),
+                        )
+                }),
         );
         let mut appearance = self.prefs.appearance;
         let mut row =

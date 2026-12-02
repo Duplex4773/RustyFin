@@ -128,6 +128,7 @@ impl Library {
                 },
                 focus.is_focused(w),
                 ("similar-title", i).into(),
+                None,
                 cx,
             );
             row = row.child(

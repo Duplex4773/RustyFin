@@ -223,7 +223,7 @@ impl DesktopSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preferences::{self, FeaturedBackground};
+    use crate::preferences::{self, ArtworkColourIntensity, FeaturedBackground};
 
     #[test]
     fn desktop_settings_keep_the_existing_profile_schema() {
@@ -252,6 +252,10 @@ mod tests {
             FeaturedBackground::OledBlack
         );
         assert_eq!(
+            desktop.home.featured.colour_intensity,
+            ArtworkColourIntensity::Subtle
+        );
+        assert_eq!(
             serde_json::to_value(&desktop).unwrap(),
             serde_json::to_value(&profile).unwrap(),
         );
@@ -272,6 +276,7 @@ mod tests {
         desktop.playback.autoplay = false;
         desktop.video.transcoding.force_hevc = true;
         desktop.home.featured.background = FeaturedBackground::ArtworkWash;
+        desktop.home.featured.colour_intensity = ArtworkColourIntensity::Bold;
         desktop.discord_app = Some("device-setting".into());
         desktop.anime_sync = true;
         preferences::save(&path, &desktop).unwrap();
@@ -302,6 +307,10 @@ mod tests {
         assert_eq!(
             restored.home.featured.background,
             FeaturedBackground::ArtworkWash
+        );
+        assert_eq!(
+            restored.home.featured.colour_intensity,
+            ArtworkColourIntensity::Bold
         );
     }
 

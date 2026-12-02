@@ -20,6 +20,65 @@ pub(super) const CONTROLS_HEIGHT: f32 = OSD_MARGIN_BOTTOM
     + OSD_TARGET;
 const SEEK_HIT_HEIGHT: f32 = 32.;
 const CLOCK_HEIGHT: f32 = 20.;
+const MENU_REVEAL: f32 = 0.18;
+const MENU_DISMISS: f32 = 0.13;
+
+fn panel_reveal(at: Instant) -> f32 {
+    let t = (at.elapsed().as_secs_f32() / MENU_REVEAL).min(1.);
+    1. - (1. - t).powi(3)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct CreditsCountdown {
+    pub seconds: u64,
+    pub ring: u8,
+    skipping: bool,
+}
+
+fn countdown_ring(countdown: CreditsCountdown, colour: Rgba) -> Div {
+    let size = px(40.);
+    let ring = canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let center = bounds.center();
+            for (fraction, shade) in [
+                (1., rgba(0xffffff36)),
+                (f32::from(countdown.ring) / 100., colour),
+            ] {
+                if fraction <= 0. {
+                    continue;
+                }
+                let mut ring = PathBuilder::stroke(px(2.5));
+                let point_at = |step: f32| {
+                    let angle = std::f32::consts::TAU * step;
+                    center + point(px(17. * angle.sin()), px(-17. * angle.cos()))
+                };
+                let steps = (fraction * 36.).ceil() as usize;
+                ring.move_to(point_at(0.));
+                for i in 1..=steps {
+                    ring.line_to(point_at(fraction * i as f32 / steps as f32));
+                }
+                if let Ok(path) = ring.build() {
+                    w.paint_path(path, shade);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full();
+    div()
+        .relative()
+        .flex_none()
+        .size(size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x090c12c9))
+        .rounded_full()
+        .child(ring)
+        .child(label(countdown.seconds.to_string(), 13., TEXT).font_weight(FontWeight::SEMIBOLD))
+}
 
 pub(in crate::ui) const PREVIEW_WIDTH: f32 = 196.;
 const PREVIEW_HEIGHT: f32 = PREVIEW_WIDTH * 9. / 16.;
@@ -209,6 +268,9 @@ impl Library {
             self.enter_player_menu(page, cx);
             if !already_open {
                 self.controls.menu_page_motion = None;
+                self.controls.menu_closing = None;
+                self.controls.menu_revealed_at =
+                    scrolling::animations_enabled(cx).then(Instant::now);
             }
             if page == PlayerMenu::Episodes {
                 self.load_episode_drawer(w, cx);
@@ -239,9 +301,13 @@ impl Library {
             p.keyboard_controls()
         });
         self.controls.menu_page_motion = None;
-        if self.controls.menu.episode_drawer() {
-            self.controls.episodes = Default::default();
-        }
+        let opacity = self
+            .controls
+            .menu_revealed_at
+            .take()
+            .map_or(1., panel_reveal);
+        self.controls.menu_closing =
+            scrolling::animations_enabled(cx).then(|| (Instant::now(), opacity));
         self.menu_focus.entering.set(false);
         if keyboard {
             self.menu_focus
@@ -968,26 +1034,57 @@ impl Library {
         )
     }
 
-    fn credits_heading(&self, p: &Player) -> String {
+    fn credits_countdown(&self, p: &Player) -> Option<CreditsCountdown> {
+        if p.status.paused {
+            return None;
+        }
         let time = p.status.position;
         let duration = p.status.duration;
+        let speed = self.controls.speed.max(0.25);
         let auto = self.prefs.playback.autoplay
             || self.controls.queue.is_some()
             || self.downloads.playing.is_some();
-        let left = ((duration - time).max(0.) / self.controls.speed.max(0.25)).ceil() as u64;
-        if !p.status.paused
-            && let Some((_, at)) = self.controls.session.outro_deadline()
+        let outro = self
+            .controls
+            .segments
+            .iter()
+            .find(|segment| segment.kind == "Outro" && segment.active(time));
+        let (remaining, total, skipping) = if let Some((start, at)) =
+            self.controls.session.outro_deadline()
             && at > time
             && at < duration
         {
-            format!(
-                "Skipping credits in {}s",
-                ((at - time) / self.controls.speed.max(0.25)).ceil() as u64
+            (
+                at - time,
+                at - rustyfin_core::timeline::seconds_from_ticks(start),
+                true,
             )
-        } else if auto && !p.status.paused && left <= 30 {
-            format!("Up next in {left}s")
         } else {
-            "Up next".into()
+            let remaining = duration - time;
+            if !auto || remaining <= 0. || remaining / speed > 30. {
+                return None;
+            }
+            let credit_duration = outro.map_or(15_f64.min(duration * 0.1), |segment| {
+                duration - rustyfin_core::timeline::seconds_from_ticks(segment.start_ticks)
+            });
+            (remaining, credit_duration.min(30. * speed), false)
+        };
+        Some(CreditsCountdown {
+            seconds: (remaining / speed).ceil() as u64,
+            ring: (100. * (remaining / total.max(0.001)).clamp(0., 1.)).round() as u8,
+            skipping,
+        })
+    }
+
+    fn credits_heading(&self, countdown: Option<CreditsCountdown>) -> String {
+        match countdown {
+            Some(CreditsCountdown {
+                seconds,
+                skipping: true,
+                ..
+            }) => format!("Skipping credits in {seconds}s"),
+            Some(CreditsCountdown { seconds, .. }) => format!("Up next in {seconds}s"),
+            None => "Up next".into(),
         }
     }
 
@@ -1112,7 +1209,13 @@ impl Library {
             .items_start()
             .gap(px(8.));
         if show_bar && !p.audio_only {
-            upper = upper.child(self.playback_title(p, width, cx).opacity(chrome_opacity));
+            upper = upper.child(
+                self.playback_title(p, width, cx)
+                    .opacity(chrome_opacity)
+                    .when(chrome_opacity < 1., |d| {
+                        d.layer_translate(point(px(0.), px(-5. * (1. - chrome_opacity))))
+                    }),
+            );
             if p.silent_audio_output() {
                 let message = "No audio device available. Video is playing without sound.";
                 upper = upper.child(
@@ -1171,6 +1274,17 @@ impl Library {
                     .child(skip),
             );
         }
+        let panel_opacity = if p.panel_open {
+            self.controls
+                .menu_revealed_at
+                .map(panel_reveal)
+                .or(Some(1.))
+        } else {
+            self.controls.menu_closing.and_then(|(start, opacity)| {
+                let t = (start.elapsed().as_secs_f32() / MENU_DISMISS).min(1.);
+                (t < 1.).then_some(opacity * (1. - t * t))
+            })
+        };
         if p.panel_open {
             root = root.child(div().absolute().inset_0().occlude().on_mouse_down(
                 MouseButton::Left,
@@ -1184,7 +1298,7 @@ impl Library {
                 self.transport(p, w, cx)
                     .relative()
                     .when(chrome_opacity < 1., |d| {
-                        d.layer_translate(point(px(0.), px((1. - chrome_opacity) * 6.)))
+                        d.layer_translate(point(px(0.), px((1. - chrome_opacity) * 8.)))
                     })
                     .opacity(chrome_opacity),
             );
@@ -1194,7 +1308,10 @@ impl Library {
                 root = root.child(preview.opacity(chrome_opacity));
             }
         }
-        if p.panel_open {
+        if let Some(opacity) = panel_opacity {
+            if opacity < 1. {
+                w.request_animation_frame();
+            }
             let edge = rail(width).0;
             let episodes = self.controls.menu.episode_drawer();
             let panel_width = match self.controls.menu {
@@ -1212,19 +1329,37 @@ impl Library {
                 ),
                 size(px(panel_width), px(panel_height)),
             );
-            root = root.child(floating(bounds).child(reveal_panel(
-                div().size_full().occlude().child(menu),
-                ("playback-menu-reveal", self.generation as usize),
-                if episodes {
-                    point(px(22.), px(0.))
-                } else {
-                    point(px(0.), px(10.))
-                },
-                cx,
-            )));
+            let offset = (1. - opacity) * if episodes { 22. } else { 10. };
+            root = root.child(
+                floating(bounds)
+                    .opacity(opacity)
+                    .when(opacity < 1., |d| {
+                        d.layer_translate(if episodes {
+                            point(px(offset), px(0.))
+                        } else {
+                            point(px(0.), px(offset))
+                        })
+                    })
+                    .child(div().size_full().occlude().child(menu))
+                    .when(!p.panel_open, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                        )
+                    }),
+            );
         } else if let Some(next) = credits {
             let bottom = CONTROLS_HEIGHT + p.caption_height + EDGE;
-            let heading = self.credits_heading(p);
+            let countdown = self.credits_countdown(p);
+            let heading = self.credits_heading(countdown);
+            let art = self.artwork.get(next.landscape());
+            let accent = art
+                .as_deref()
+                .and_then(|image| self.artwork.episode_accent(image))
+                .unwrap_or_else(|| rgb(TEXT));
             let mut info = div()
                 .flex_1()
                 .min_w_0()
@@ -1251,7 +1386,7 @@ impl Library {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .when_some(self.artwork.get(next.landscape()), |d, art| {
+                        .when_some(art, |d, art| {
                             d.child(
                                 img(art)
                                     .w(px(96.))
@@ -1260,7 +1395,10 @@ impl Library {
                                     .object_fit(ObjectFit::Cover),
                             )
                         })
-                        .child(info),
+                        .child(info)
+                        .when_some(countdown, |d, countdown| {
+                            d.child(countdown_ring(countdown, accent))
+                        }),
                 )
                 .child(
                     div()

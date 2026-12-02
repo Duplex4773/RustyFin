@@ -166,6 +166,17 @@ pub(super) fn art_actions(
     selected: bool,
     action: Option<AnyElement>,
 ) -> Div {
+    art_card(art, width, height, selected, action, None)
+}
+
+pub(super) fn art_card(
+    art: Div,
+    width: f32,
+    height: f32,
+    selected: bool,
+    action: Option<AnyElement>,
+    progress: Option<f32>,
+) -> Div {
     let slot = Bounds::new(Point::default(), size(px(width), px(height)));
     div()
         .relative()
@@ -180,13 +191,26 @@ pub(super) fn art_actions(
             draw: Box::new(move |t, animate| {
                 div().relative().size_full().child(
                     raised_art(art, raised_bounds(slot, t, animate), t)
-                        .when_some(action.filter(|_| t > 0.), |d, button| {
+                        .when_some(progress, |d, progress| {
                             d.child(
                                 div()
                                     .absolute()
+                                    .left(px(4.))
+                                    .right(px(4.))
+                                    .bottom(px(3.))
+                                    .h(px(2. + t * 2.))
+                                    .overflow_hidden()
+                                    .rounded_full()
+                                    .bg(rgba(0x000000b0))
+                                    .child(div().h_full().w(relative(progress)).bg(rgb(TEXT))),
+                            )
+                        })
+                        .when_some(action.filter(|_| t > 0.), |d, button| {
+                            d.child(
+                                action_reveal(t)
+                                    .absolute()
                                     .bottom(px(7.))
                                     .right(px(7.))
-                                    .opacity(t)
                                     .child(button),
                             )
                         })
@@ -198,7 +222,7 @@ pub(super) fn art_actions(
                                     .rounded(px(8.))
                                     .border_1()
                                     .border_color(Rgba {
-                                        a: 0.10 + 0.15 * t,
+                                        a: 0.10 + 0.58 * t,
                                         ..rgb(0xffffff)
                                     }),
                             )
@@ -206,6 +230,12 @@ pub(super) fn art_actions(
                 )
             }),
         })
+}
+
+pub(super) fn action_reveal(progress: f32) -> Div {
+    div().opacity(progress).when(progress < 1., |d| {
+        d.layer_translate(point(px(0.), px(5. * (1. - progress))))
+    })
 }
 
 #[cfg(test)]

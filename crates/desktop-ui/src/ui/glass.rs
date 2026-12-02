@@ -1,7 +1,7 @@
 use super::theme::{
     AMBIENT_BASE, AMBIENT_INDIGO, AMBIENT_MIDNIGHT, BG, SELECTED, SURFACE, TEXT, artwork_hero_scrim,
 };
-use crate::preferences::FeaturedBackground;
+use crate::preferences::{ArtworkColourIntensity, FeaturedBackground};
 use gpui::{App, Div, Hsla, ImageId, RenderImage, Rgba, Window, hsla, rgb};
 use gpui::{Bounds, ObjectFit, canvas, div, img, point, prelude::*, px, relative, size};
 use std::{
@@ -40,6 +40,15 @@ fn featured_accent_colour(palette: Palette) -> Option<Rgba> {
     let colour = hsla(palette.tint.h, palette.tint.s.min(0.38), 0.84, 1.).into();
     let contrast = (relative_luminance(colour) + 0.05) / (relative_luminance(rgb(SELECTED)) + 0.05);
     Some(if contrast >= 4.5 { colour } else { rgb(TEXT) })
+}
+
+pub(super) fn artwork_accent(image: &RenderImage) -> Option<Rgba> {
+    let size = image.size(0);
+    featured_accent_colour(artwork_palette(
+        image.as_bytes(0)?,
+        size.width.0 as usize,
+        size.height.0 as usize,
+    ))
 }
 
 // Bake the diffuse light once at palette changes. Every translucent panel sees
@@ -223,11 +232,17 @@ fn wash_frame(palette: &Palette) -> image::RgbaImage {
 fn featured_background_frame(
     palette: &Palette,
     mode: FeaturedBackground,
+    intensity: ArtworkColourIntensity,
 ) -> Option<image::RgbaImage> {
     if mode == FeaturedBackground::OledBlack || palette.tint == Hsla::from(rgb(NEUTRAL)) {
         return None;
     }
-    let light = |hue: Hsla| Rgba::from(hsla(hue.h, hue.s.min(0.48), 0.39, 1.));
+    let (saturation, luminance, strength) = match intensity {
+        ArtworkColourIntensity::Subtle => (1., 0.39, 1.),
+        ArtworkColourIntensity::Vivid => (1.4, 0.44, 1.18),
+        ArtworkColourIntensity::Bold => (1.85, 0.49, 1.40),
+    };
+    let light = |hue: Hsla| Rgba::from(hsla(hue.h, (hue.s * saturation).min(0.84), luminance, 1.));
     let (left, right) = if palette.main_x < 0.5 {
         (light(palette.tint), light(palette.accent))
     } else {
@@ -257,7 +272,8 @@ fn featured_background_frame(
                 a: r / opacity.max(f32::EPSILON),
                 ..right
             });
-            image::Rgba([ink.b, ink.g, ink.r, vertical * opacity].map(|c| (255. * c).round() as u8))
+            let alpha = (vertical * opacity * strength).min(1.);
+            image::Rgba([ink.b, ink.g, ink.r, alpha].map(|c| (255. * c).round() as u8))
         },
     ))
 }
@@ -350,14 +366,15 @@ fn ease(t: f32) -> f32 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ArtworkSurface {
-    Discover(FeaturedBackground),
-    Details(FeaturedBackground),
+    Discover(FeaturedBackground, ArtworkColourIntensity),
+    Details(FeaturedBackground, ArtworkColourIntensity),
     Ambient,
 }
 
 pub(super) struct ArtworkGlass {
     source: (Option<ImageId>, ArtworkSurface),
     featured_accent: Option<(ImageId, Option<Rgba>)>,
+    accent_from: Option<Rgba>,
     start: Instant,
     duration: f32,
     layers: Option<ArtworkLayers>,
@@ -369,6 +386,7 @@ impl Default for ArtworkGlass {
         Self {
             source: (None, ArtworkSurface::Ambient),
             featured_accent: None,
+            accent_from: None,
             start: Instant::now(),
             duration: 1.,
             layers: None,
@@ -378,30 +396,38 @@ impl Default for ArtworkGlass {
 }
 
 impl ArtworkGlass {
-    pub fn sample_featured_accent(&mut self, image: Option<&RenderImage>) {
+    pub fn sample_featured_accent(&mut self, image: Option<&RenderImage>, animate: bool) {
+        let previous = self.featured_accent();
+        if !animate {
+            self.accent_from = None;
+        }
         if self.featured_accent.as_ref().map(|(id, _)| *id) == image.map(|image| image.id) {
             return;
         }
-        self.featured_accent = image.map(|image| {
-            let colour = image.as_bytes(0).and_then(|bytes| {
-                let size = image.size(0);
-                featured_accent_colour(artwork_palette(
-                    bytes,
-                    size.width.0 as usize,
-                    size.height.0 as usize,
-                ))
-            });
-            (image.id, colour)
-        });
+        self.featured_accent = image.map(|image| (image.id, artwork_accent(image)));
+        self.accent_from = animate.then(|| previous.unwrap_or_else(|| rgb(TEXT)));
     }
 
     pub fn featured_accent(&self) -> Option<Rgba> {
-        self.featured_accent.and_then(|(_, colour)| colour)
+        let target = self.featured_accent.and_then(|(_, colour)| colour);
+        let t = self.transition_progress();
+        if let Some(from) = self.accent_from.filter(|_| t < 1.) {
+            return Some(from.blend(Rgba {
+                a: t,
+                ..target.unwrap_or_else(|| rgb(TEXT))
+            }));
+        }
+        target
     }
 
     fn transition_progress(&self) -> f32 {
         if self.duration > 0. {
-            ease((self.start.elapsed().as_secs_f32() / self.duration).min(1.))
+            let progress = (self.start.elapsed().as_secs_f32() / self.duration).min(1.);
+            if matches!(self.source.1, ArtworkSurface::Discover(..)) {
+                gpui::ease_in_out(progress)
+            } else {
+                ease(progress)
+            }
         } else {
             1.
         }
@@ -425,7 +451,7 @@ impl ArtworkGlass {
         w: &mut Window,
         cx: &mut App,
     ) {
-        let discover = matches!(surface, ArtworkSurface::Discover(_));
+        let discover = matches!(surface, ArtworkSurface::Discover(..));
         let source = (image.map(|im| im.id), surface);
         if self.source != source {
             if let Some(old) = self.outgoing.take() {
@@ -441,8 +467,9 @@ impl ArtworkGlass {
                 let palette = artwork_palette(bytes, width, height);
                 let texture = |pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
                 let background = match surface {
-                    ArtworkSurface::Discover(mode) | ArtworkSurface::Details(mode) => {
-                        featured_background_frame(&palette, mode).map(texture)
+                    ArtworkSurface::Discover(mode, intensity)
+                    | ArtworkSurface::Details(mode, intensity) => {
+                        featured_background_frame(&palette, mode, intensity).map(texture)
                     }
                     ArtworkSurface::Ambient => None,
                 };
@@ -457,7 +484,11 @@ impl ArtworkGlass {
                     diffuse: texture(frosted_frame(bytes, width, height)),
                 });
             }
-            self.duration = if discover { 1. } else { 0.20 };
+            self.duration = if discover {
+                super::artwork::FEATURED_DISSOLVE
+            } else {
+                0.20
+            };
             self.start = Instant::now();
         }
         if !animate {
@@ -540,7 +571,7 @@ impl ArtworkGlass {
         if mode == FeaturedBackground::OledBlack {
             return scrim;
         }
-        if matches!(self.source.1, ArtworkSurface::Discover(_)) {
+        if matches!(self.source.1, ArtworkSurface::Discover(..)) {
             return scrim.children(self.visible_layers().filter_map(|(layers, weight)| {
                 Some(padded_image(layers.featured_background.clone()?).opacity(weight))
             }));
@@ -696,13 +727,14 @@ mod tests {
             accent: hsla(0.58, 0.48, 0.32, 1.),
             main_x: 0.23,
         };
-        assert!(featured_background_frame(&palette, OledBlack).is_none());
+        let subtle = ArtworkColourIntensity::Subtle;
+        assert!(featured_background_frame(&palette, OledBlack, subtle).is_none());
         let neutral = artwork_palette(&[128, 128, 128, 255], 1, 1);
-        assert!(featured_background_frame(&neutral, ArtworkHalo).is_none());
-        assert!(featured_background_frame(&neutral, ArtworkWash).is_none());
+        assert!(featured_background_frame(&neutral, ArtworkHalo, subtle).is_none());
+        assert!(featured_background_frame(&neutral, ArtworkWash, subtle).is_none());
 
-        let halo = featured_background_frame(&palette, ArtworkHalo).unwrap();
-        let wash = featured_background_frame(&palette, ArtworkWash).unwrap();
+        let halo = featured_background_frame(&palette, ArtworkHalo, subtle).unwrap();
+        let wash = featured_background_frame(&palette, ArtworkWash, subtle).unwrap();
         for texture in [&halo, &wash] {
             let middle = texture.height() / 2;
             let [left_b, _, left_r, left_a] = texture[(32, middle)].0;
@@ -717,6 +749,19 @@ mod tests {
         assert_eq!(halo[(halo.width() - 1, row)][3], 0);
         assert!(wash[(0, row)][3] > 0);
         assert!(wash[(wash.width() - 1, row)][3] > 0);
+        for mode in [ArtworkHalo, ArtworkWash] {
+            let samples = [
+                subtle,
+                ArtworkColourIntensity::Vivid,
+                ArtworkColourIntensity::Bold,
+            ]
+            .map(|intensity| featured_background_frame(&palette, mode, intensity).unwrap());
+            assert!(samples[0][(114, row)][3] < samples[1][(114, row)][3]);
+            assert!(samples[1][(114, row)][3] < samples[2][(114, row)][3]);
+            if mode == ArtworkHalo {
+                assert!(samples.iter().all(|sample| sample[(0, row)][3] == 0));
+            }
+        }
     }
 
     #[test]

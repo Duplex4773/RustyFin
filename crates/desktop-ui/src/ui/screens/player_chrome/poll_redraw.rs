@@ -25,7 +25,7 @@ struct Overlay {
     caption: String,
     notice: Option<&'static str>,
     skip: Option<u64>,
-    credits: Option<String>,
+    credits: Option<Option<CreditsCountdown>>,
     preview: Option<EpisodeDirection>,
     mini_clock: Option<(u64, u64)>,
     lyric: Option<usize>,
@@ -127,7 +127,7 @@ impl PollRedraw {
         let dock = !mini && p.dock_visible();
         let status = &p.status;
         let menu = (!mini && p.panel_open).then_some(s.controls.menu);
-        let credits = s.credits_prompt().map(|_| s.credits_heading(p));
+        let credits = s.credits_prompt().map(|_| s.credits_countdown(p));
         let perf = !mini && p.performance.enabled;
         let overlay = Overlay {
             ready: status.ready,

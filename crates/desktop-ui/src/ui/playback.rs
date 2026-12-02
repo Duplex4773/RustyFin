@@ -152,6 +152,8 @@ pub(super) struct Controls {
     pub subtitle_delay: f64,
     pub menu: PlayerMenu,
     pub menu_page_motion: Option<(Instant, f32)>,
+    pub menu_revealed_at: Option<Instant>,
+    pub menu_closing: Option<(Instant, f32)>,
     pub episodes: super::episodes::EpisodeDrawer,
     pub next_episode: Option<Item>,
     pub previous_episode: Option<Item>,

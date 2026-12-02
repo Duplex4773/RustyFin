@@ -1,7 +1,6 @@
 use super::*;
 use crate::jellyfin::{LIBRARY_PAGE_SIZE, catalog_initial, catalog_pages::CatalogPages};
 use std::ops::Range;
-use std::{cell::Cell, rc::Rc};
 
 pub(super) struct CatalogWall {
     pub pages: CatalogPages,
@@ -17,7 +16,6 @@ pub(super) struct CatalogWall {
     pub page_error: Option<String>,
     pub index_error: Option<String>,
     pub rail_focus: Option<char>,
-    pub selected_bounds: Rc<Cell<Option<(usize, Bounds<Pixels>)>>>,
 }
 
 impl Default for CatalogWall {
@@ -36,7 +34,6 @@ impl Default for CatalogWall {
             page_error: None,
             index_error: None,
             rail_focus: None,
-            selected_bounds: Default::default(),
         }
     }
 }
@@ -62,7 +59,6 @@ impl CatalogWall {
     // Preserve the viewport while refreshing membership or metadata.
     pub fn invalidate(&mut self) {
         self.suspend();
-        self.selected_bounds.set(None);
         self.pages.invalidate();
         self.page_error = None;
         self.index_error = None;

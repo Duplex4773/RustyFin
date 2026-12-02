@@ -566,6 +566,29 @@ impl Library {
                         ),
                     ),
             );
+        let copy = if scrolling::animations_enabled(cx) {
+            let direction = if self.hero_enters_from_right { 1. } else { -1. };
+            copy.with_animation(
+                SharedString::from(format!(
+                    "featured-copy-{}-{}",
+                    item.origin.as_deref().unwrap_or(""),
+                    item.id
+                )),
+                Animation::new(Duration::from_secs_f32(artwork::FEATURED_DISSOLVE))
+                    .with_easing(|p| ease_out_quint()(((p - 0.10) / 0.90).clamp(0., 1.))),
+                move |copy, t| {
+                    copy.opacity(t).when(t < 1., |copy| {
+                        copy.layer_translate(point(
+                            px(direction * 12. * (1. - t)),
+                            px(4. * (1. - t)),
+                        ))
+                    })
+                },
+            )
+            .into_any_element()
+        } else {
+            copy.into_any_element()
+        };
         if self.carousel_running(w, cx) {
             w.request_animation_frame();
         }
@@ -877,7 +900,21 @@ impl Library {
                     CardLayout::Shelf(shelf.kind),
                     selected,
                     key.clone().into(),
+                    Some(CoverOrigin::Discover(row, i)),
                     cx,
+                );
+                let origin = CoverOrigin::Discover(row, i);
+                let card = card.when(
+                    animate && matches!(item.kind.as_str(), "Movie" | "Series"),
+                    |card| {
+                        card.relative()
+                            .child(
+                                self.state
+                                    .cover_anchors
+                                    .measure(origin, px((width * 1.5).round())),
+                            )
+                            .when(self.returning_to_card(origin), |card| card.opacity(0.))
+                    },
                 );
                 let card = accessibility::poster_button(
                     card,
