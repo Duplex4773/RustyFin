@@ -223,7 +223,7 @@ impl Library {
                         ),
                     );
                 }
-                if ready && self.prefs.transcode_above_display && d.item.kind != "Audio" {
+                if ready && self.prefs.video.transcoding.above_display && d.item.kind != "Audio" {
                     let target = d.clone();
                     row = row.child(
                         pill(("stream-download", i), "Stream from Jellyfin", None, false).on_click(

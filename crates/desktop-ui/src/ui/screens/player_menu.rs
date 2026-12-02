@@ -284,6 +284,7 @@ impl Library {
         if crate::player::PLAYBACK_CAPS.audio_endpoints {
             let device = self
                 .prefs
+                .playback
                 .audio_endpoint
                 .as_ref()
                 .and_then(|id| self.audio_devices.iter().find(|(key, _)| key == id))
@@ -310,7 +311,7 @@ impl Library {
                 if let Some(player) = &mut s.player {
                     let enabled = !player.performance.enabled;
                     player.performance.set_enabled(enabled);
-                    s.prefs.performance_overlay = enabled;
+                    s.prefs.playback.performance_overlay = enabled;
                     s.save_preferences(cx);
                     cx.notify();
                 }
@@ -389,10 +390,10 @@ impl Library {
                 "autoplay-next",
                 "Auto-Play Next",
                 Some("\u{e893}"),
-                Some(self.prefs.autoplay),
+                Some(self.prefs.playback.autoplay),
             )
             .on_click(cx.listener(|s, _, _, cx| {
-                s.prefs.autoplay = !s.prefs.autoplay;
+                s.prefs.playback.autoplay = !s.prefs.playback.autoplay;
                 s.save_preferences(cx);
             }))
             .into_any_element(),
@@ -597,7 +598,7 @@ impl Library {
                     )
                     .enumerate()
                     .map(|(i, (id, name))| {
-                        let active = id == self.prefs.audio_endpoint;
+                        let active = id == self.prefs.playback.audio_endpoint;
                         selection(("osd-output", i), name, active)
                             .when(active, |row| self.initial_menu_button(row))
                             .on_click(cx.listener(move |s, _, w, cx| {
@@ -987,6 +988,7 @@ impl Library {
         };
         let custom = self
             .prefs
+            .video
             .mpv
             .custom_shaders
             .iter()

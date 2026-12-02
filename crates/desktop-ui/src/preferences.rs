@@ -1,5 +1,8 @@
 use anyhow::{Context, Result};
 pub use rustyfin_core::preferences::*;
+
+mod settings;
+pub(crate) use settings::DesktopSettings;
 use std::{fs, path::PathBuf};
 #[cfg(target_os = "windows")]
 pub(crate) fn directory() -> Result<PathBuf> {

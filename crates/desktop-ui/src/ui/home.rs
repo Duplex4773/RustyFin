@@ -423,7 +423,7 @@ impl Library {
                 .is_none_or(|a| a.key() != origin);
         let worker = cx.background_executor().spawn(async move {
             if secondary {
-                let source_prefs: crate::preferences::Preferences =
+                let source_prefs: crate::preferences::DesktopSettings =
                     crate::preferences::load(&server.profile_path()?.join("preferences.json"))?;
                 prefs.recommendations = source_prefs.home.recommendations;
             }

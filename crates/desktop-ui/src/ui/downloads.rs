@@ -337,7 +337,7 @@ impl Library {
                 request.restore_position(position);
                 request.resume_checkpoint = checkpoint;
             } else {
-                request.rewind_resume(self.prefs.resume_rewind);
+                request.rewind_resume(self.prefs.playback.resume_rewind);
             }
             let mut prefs = self.prefs.clone();
             if request
@@ -345,7 +345,7 @@ impl Library {
                 .as_ref()
                 .is_some_and(|t| t.bitmap_subtitle() && !t.is_external)
             {
-                prefs.windows_dolby = false;
+                prefs.video.windows_dolby = false;
             }
             crate::player::prepare_route(&mut request, crate::player::sdr_output(w), &prefs);
             self.stop();
@@ -361,8 +361,8 @@ impl Library {
             if request.route.native_profile().is_some() {
                 self.controls.captions = super::captions::Captions::parse(&vtt);
             }
-            request.allow_passthrough = self.prefs.passthrough;
-            request.subtitle_size = self.prefs.subtitle_size;
+            request.allow_passthrough = self.prefs.playback.passthrough;
+            request.subtitle_size = self.prefs.playback.subtitle_size;
             self.playing = Some(item);
             self.downloads.playing = Some(d);
             self.downloads.coordinator.started(Instant::now());

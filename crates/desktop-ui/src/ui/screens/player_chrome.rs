@@ -877,7 +877,7 @@ impl Library {
                     crate::window_placement::fullscreen(
                         w,
                         cx,
-                        s.prefs.fullscreen_display.as_deref(),
+                        s.prefs.video.fullscreen_display.as_deref(),
                     )
                 })),
             );
@@ -968,7 +968,7 @@ impl Library {
     fn credits_heading(&self, p: &Player) -> String {
         let time = p.status.position;
         let duration = p.status.duration;
-        let auto = self.prefs.autoplay
+        let auto = self.prefs.playback.autoplay
             || self.controls.queue.is_some()
             || self.downloads.playing.is_some();
         let left = ((duration - time).max(0.) / self.controls.speed.max(0.25)).ceil() as u64;
@@ -1071,7 +1071,7 @@ impl Library {
                             crate::window_placement::fullscreen(
                                 w,
                                 cx,
-                                s.prefs.fullscreen_display.as_deref(),
+                                s.prefs.video.fullscreen_display.as_deref(),
                             );
                         }
                     })),
@@ -1094,7 +1094,7 @@ impl Library {
                             .child(
                                 outlined_text(text, |d| d.text_center().line_clamp(2))
                                     .w_full()
-                                    .text_size(px(self.prefs.subtitle_size as f32 * 0.8)),
+                                    .text_size(px(self.prefs.playback.subtitle_size as f32 * 0.8)),
                             ),
                     );
                 }

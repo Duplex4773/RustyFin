@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.56 - 2026-12-02
+
+- Organise desktop playback settings into Video quality, Streaming and buffer, and Audio and subtitles. Give switches and navigation rows distinct controls, improve settings contrast, and adapt the card layout to the window.
+- Use typed desktop settings for video, playback and networking. Keep existing profile JSON and version 1 backups compatible, with immediate updates after a successful save or import.
+
 ## 0.1.55 - 2026-12-02
 
 - Fix the Linux player closing on Wayland compositors that lack DMA-BUF. Decline direct presentation before assigning surface roles when a required protocol is missing, and release each subsurface role before destroying its surface so the embedded renderer can take over.

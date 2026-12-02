@@ -23,6 +23,7 @@ mod live;
 mod music;
 mod navigation;
 mod options;
+mod playback_settings;
 mod search;
 pub(super) use controller_search::SearchKeyboard;
 mod series;
@@ -1611,8 +1612,10 @@ impl Library {
 impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme_media(w, cx);
-        if matches!(self.state.screen, Screen::Settings(SettingsPage::Playback))
-            && self.custom_mpv.enabled
+        if matches!(
+            self.state.screen,
+            Screen::Settings(SettingsPage::VideoQuality)
+        ) && self.custom_mpv.enabled
             && self.custom_mpv_editor.is_none()
         {
             self.custom_mpv_editor = Some(cx.new(|cx| {

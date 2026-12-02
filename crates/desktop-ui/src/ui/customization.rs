@@ -16,12 +16,20 @@ pub(super) const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("preview", "Preview seek position", "t"),
 ];
 
+enum SettingsFileResult {
+    Exported,
+    Imported(DesktopSettings),
+}
+
 trait ValidateShortcuts {
     fn validate(&self) -> Result<()>;
 }
-impl ValidateShortcuts for Preferences {
+impl ValidateShortcuts for DesktopSettings {
     fn validate(&self) -> Result<()> {
-        self.validate_portable()?;
+        anyhow::ensure!(
+            (16..=72).contains(&self.playback.subtitle_size),
+            "Subtitle size must be between 16 and 72."
+        );
         let mut used = HashSet::new();
         for &(id, _, default) in SHORTCUTS {
             let key = self.binding(id, default);
@@ -48,15 +56,14 @@ impl Library {
             self.rebind = None;
         } else {
             let mut prefs = self.prefs.clone();
+            prefs.rotate = self.rotate;
             prefs
                 .shortcuts
                 .insert(action.to_owned(), key.unparse(crate::DESKTOP_OS));
-            match prefs.validate() {
+            match prefs.validate().and_then(|_| self.commit_settings(prefs)) {
                 Ok(()) => {
-                    self.prefs = prefs;
                     self.rebind = None;
                     self.message.clear();
-                    self.save_preferences(cx);
                 }
                 Err(e) => self.message = e.to_string(),
             }
@@ -83,15 +90,18 @@ impl Library {
         cx.notify();
     }
     pub(super) fn settings_file(&mut self, export: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let server = self
+        use gpui_component::{WindowExt as _, notification::Notification};
+
+        let profile = self
             .server
             .as_ref()
             .and_then(Server::identity)
             .map(|a| a.key());
-        let settings = self.prefs.portable_copy();
+        let settings = self.prefs.clone();
         let save = export.then(|| {
+            let start = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
             cx.prompt_for_new_path(
-                &PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()),
+                &start.map_or_else(|| PathBuf::from("."), PathBuf::from),
                 Some("rustyfin-settings.json"),
             )
         });
@@ -104,40 +114,60 @@ impl Library {
             })
         });
         cx.spawn_in(w, async move |view, cx| {
-            let result: Result<Option<Preferences>> = async {
+            let result: Result<Option<SettingsFileResult>> = async {
                 if let Some(save) = save {
-                    if let Some(path) = save.await?? {
-                        settings.export(&path)?;
-                    }
-                    return Ok(None);
+                    let Some(path) = save.await?? else {
+                        return Ok(None);
+                    };
+                    cx.background_executor()
+                        .spawn(async move { settings.export(&path) })
+                        .await?;
+                    return Ok(Some(SettingsFileResult::Exported));
                 }
                 let Some(path) = open.unwrap().await??.and_then(|v| v.into_iter().next()) else {
                     return Ok(None);
                 };
-                let settings = Preferences::import(&path)?;
+                let settings = cx
+                    .background_executor()
+                    .spawn(async move { DesktopSettings::import(&path) })
+                    .await?;
                 settings.validate()?;
-                Ok(Some(settings))
+                Ok(Some(SettingsFileResult::Imported(settings)))
             }
             .await;
-            let _ = view.update_in(cx, |s, _, cx| {
+            let _ = view.update_in(cx, |s, w, cx| {
                 if s.server
                     .as_ref()
                     .and_then(Server::identity)
                     .map(|a| a.key())
-                    != server
+                    != profile
                 {
                     return;
                 }
                 match result {
-                    Ok(Some(mut prefs)) => {
-                        prefs.restore_device_settings(&s.prefs);
-                        s.rotate = prefs.rotate;
-                        s.prefs = prefs;
-                        s.reset_home_cache();
-                        s.save_preferences(cx);
+                    Ok(Some(SettingsFileResult::Exported)) => {
+                        s.message.clear();
+                        w.push_notification(Notification::success("Settings exported."), cx);
                     }
-                    Ok(None) => {}
-                    Err(e) => s.message = format!("Settings file error. {e:#}"),
+                    Ok(Some(SettingsFileResult::Imported(mut settings))) => {
+                        settings.restore_device_settings(&s.prefs);
+                        match s.commit_settings(settings) {
+                            Ok(()) => {
+                                s.reset_home_cache();
+                                s.dwell.reset();
+                                s.message.clear();
+                                w.push_notification(
+                                    Notification::success("Settings imported."),
+                                    cx,
+                                );
+                            }
+                            Err(error) => {
+                                s.message = format!("Could not apply settings. {error:#}")
+                            }
+                        }
+                    }
+                    Ok(None) => return,
+                    Err(error) => s.message = format!("Settings file error. {error:#}"),
                 }
                 cx.notify();
             });
@@ -148,25 +178,25 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{Preferences, ValidateShortcuts};
+    use super::{DesktopSettings, ValidateShortcuts};
     #[test]
     fn older_settings_fill_defaults_and_ambiguous_shortcuts_are_rejected() {
         use crate::preferences::ScalingQuality;
-        let mut settings: Preferences =
+        let mut settings: DesktopSettings =
             serde_json::from_str(r#"{"rotate":false,"mpv":{"normalize":true}}"#).unwrap();
-        assert_eq!(settings.mpv.scaling, ScalingQuality::Standard);
-        assert!(settings.mpv.normalize);
-        assert!(!settings.rotate && settings.autoplay && settings.passthrough);
-        assert!(settings.mel_to_81 && settings.windows_dolby);
+        assert_eq!(settings.video.mpv.scaling, ScalingQuality::Standard);
+        assert!(settings.video.mpv.normalize);
+        assert!(!settings.rotate && settings.playback.autoplay && settings.playback.passthrough);
+        assert!(settings.video.mel_to_81 && settings.video.windows_dolby);
         assert_eq!(settings.poster_size, crate::preferences::PosterSize::Medium);
         settings.poster_size = crate::preferences::PosterSize::Large;
-        settings.mel_to_81 = false;
-        settings.mpv.scaling = ScalingQuality::UltraHigh;
-        settings.windows_dolby = false;
-        let saved: Preferences =
+        settings.video.mel_to_81 = false;
+        settings.video.mpv.scaling = ScalingQuality::UltraHigh;
+        settings.video.windows_dolby = false;
+        let saved: DesktopSettings =
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
-        assert!(!saved.mel_to_81 && !saved.windows_dolby);
-        assert_eq!(saved.mpv.scaling, ScalingQuality::UltraHigh);
+        assert!(!saved.video.mel_to_81 && !saved.video.windows_dolby);
+        assert_eq!(saved.video.mpv.scaling, ScalingQuality::UltraHigh);
         assert_eq!(saved.poster_size, crate::preferences::PosterSize::Large);
         assert!(settings.validate().is_ok());
         settings.shortcuts.insert("pause".into(), "left".into());

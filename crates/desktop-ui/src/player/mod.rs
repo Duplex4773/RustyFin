@@ -21,11 +21,11 @@ pub(crate) const PLAYBACK_CAPS: PlaybackCapabilities = PlaybackCapabilities {
 };
 
 pub(crate) fn playback_display_limit(
-    prefs: &crate::preferences::Preferences,
+    prefs: &crate::preferences::DesktopSettings,
     window: &gpui::Window,
     #[cfg_attr(windows, allow(unused_variables))] cx: &gpui::App,
 ) -> Option<crate::jellyfin::VideoResolution> {
-    if !prefs.transcode_above_display {
+    if !prefs.video.transcoding.above_display {
         return None;
     }
     #[cfg(windows)]
@@ -216,15 +216,15 @@ pub fn sdr_output(window: &Window) -> Option<SdrOutput> {
 pub fn prepare_route(
     request: &mut PlayRequest,
     sdr: Option<SdrOutput>,
-    prefs: &crate::preferences::Preferences,
+    prefs: &crate::preferences::DesktopSettings,
 ) {
     match request.route {
         Route::Profile7 => {
             use crate::jellyfin::hdr::{Profile7Playback, profile7_playback};
             request.route = match profile7_playback(
                 local::profile7_is_fel(request.url.as_str()).ok(),
-                !prefs.mel_to_81,
-                prefs.windows_dolby && sdr.is_none(),
+                !prefs.video.mel_to_81,
+                prefs.video.windows_dolby && sdr.is_none(),
             ) {
                 Profile7Playback::ReconstructFel => Route::MpvProfile7 { fel: true },
                 Profile7Playback::Hdr10Base => Route::MelHdr10,
@@ -232,7 +232,7 @@ pub fn prepare_route(
                 Profile7Playback::DynamicMetadata => Route::MpvProfile7 { fel: false },
             };
         }
-        Route::Dolby(_) if !prefs.windows_dolby => request.route = Route::MpvDolby,
+        Route::Dolby(_) if !prefs.video.windows_dolby => request.route = Route::MpvDolby,
         _ => {}
     }
     if let Some(output) = sdr {
@@ -327,7 +327,7 @@ impl Player {
         window: &Window,
         request: &PlayRequest,
         item: &crate::jellyfin::Item,
-        prefs: &crate::preferences::Preferences,
+        prefs: &crate::preferences::DesktopSettings,
         custom_mpv: &mpv_config::MpvConfig,
         #[cfg(target_os = "linux")] wake: async_channel::Sender<()>,
         #[cfg(target_os = "linux")] allow_direct: bool,
@@ -361,16 +361,17 @@ impl Player {
         let seekable = request.seekable;
         let online = request.reporter.is_some();
         let endpoints = prefs
+            .playback
             .audio_endpoint
             .as_ref()
             .map(|_| audio_devices().unwrap_or_default());
-        let endpoint = prefs.audio_endpoint.as_deref().filter(|id| {
+        let endpoint = prefs.playback.audio_endpoint.as_deref().filter(|id| {
             endpoints
                 .iter()
                 .flatten()
                 .any(|(available, _)| available == id)
         });
-        let buffer_seconds = prefs.playback_buffer(!seekable);
+        let buffer_seconds = prefs.playback.buffer(!seekable);
         #[cfg(target_os = "windows")]
         let (engine, label) = match &request.route {
             Route::Mpv
@@ -383,7 +384,7 @@ impl Player {
                 Engine::Mpv(mpv::Mpv::open(
                     surface.0,
                     request,
-                    &prefs.mpv,
+                    &prefs.video.mpv,
                     custom_mpv,
                     endpoint,
                     buffer_seconds,
@@ -421,7 +422,7 @@ impl Player {
                 window,
                 allow_direct,
                 request,
-                &prefs.mpv,
+                &prefs.video.mpv,
                 custom_mpv,
                 endpoint,
                 buffer_seconds,
@@ -432,7 +433,7 @@ impl Player {
             (Engine::Mpv(mpv), label, None, route_notice)
         };
         let mut performance = performance::Performance::default();
-        performance.set_enabled(prefs.performance_overlay);
+        performance.set_enabled(prefs.playback.performance_overlay);
         Ok(Self {
             #[cfg(target_os = "linux")]
             render_wake_task: None,
@@ -440,7 +441,7 @@ impl Player {
             #[cfg(target_os = "windows")]
             refresh: request
                 .frame_rate
-                .filter(|_| prefs.match_refresh && !request.audio_only)
+                .filter(|_| prefs.video.match_refresh && !request.audio_only)
                 .map(refresh::RefreshMatch::new),
             engine,
             #[cfg(target_os = "windows")]

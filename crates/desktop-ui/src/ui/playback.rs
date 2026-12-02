@@ -208,7 +208,10 @@ enum StreamChange {
     Adaptive(NonZeroU32),
 }
 
-fn prefers_transcoding(source: &crate::jellyfin::Source, prefs: &preferences::Preferences) -> bool {
+fn prefers_transcoding(
+    source: &crate::jellyfin::Source,
+    prefs: &preferences::DesktopSettings,
+) -> bool {
     let mut video = source
         .media_streams
         .iter()
@@ -219,9 +222,9 @@ fn prefers_transcoding(source: &crate::jellyfin::Source, prefs: &preferences::Pr
         .find(|stream| stream.is_default)
         .or_else(|| video.next());
     match selected.and_then(|stream| stream.codec.as_deref()) {
-        Some(codec) if codec.eq_ignore_ascii_case("av1") => prefs.transcode_av1,
+        Some(codec) if codec.eq_ignore_ascii_case("av1") => prefs.video.transcoding.force_av1,
         Some(codec) if codec.eq_ignore_ascii_case("hevc") || codec.eq_ignore_ascii_case("h265") => {
-            prefs.transcode_hevc
+            prefs.video.transcoding.force_hevc
         }
         _ => false,
     }
@@ -231,7 +234,7 @@ fn prepare(
     server: &Server,
     item: Item,
     position: Option<f64>,
-    prefs: preferences::Preferences,
+    prefs: preferences::DesktopSettings,
     selected: crate::jellyfin::PlaybackSelection,
     sdr: Option<crate::player::SdrOutput>,
     policy: PlaybackPolicy,
@@ -250,11 +253,11 @@ fn prepare(
         selected,
         crate::jellyfin::PlaybackOptions {
             policy,
-            transcode_codec: prefs.transcode_codec,
+            transcode_codec: prefs.video.transcoding.codec,
         },
         PlaybackLimits {
             display: display_limit,
-            remote_bitrate: prefs.remote_streaming_bitrate,
+            remote_bitrate: prefs.network.remote_streaming_bitrate,
             detect_remote: !matches!(policy, PlaybackPolicy::RequireCappedServerSdr(_)),
         },
         |source| {
@@ -278,11 +281,11 @@ fn prepare(
             .as_ref()
             .is_some_and(|t| t.bitmap_subtitle() && !t.is_external)
     {
-        prefs.windows_dolby = false;
+        prefs.video.windows_dolby = false;
     }
     crate::player::prepare_route(&mut request, sdr, &prefs);
-    request.allow_passthrough = prefs.passthrough;
-    request.subtitle_size = prefs.subtitle_size;
+    request.allow_passthrough = prefs.playback.passthrough;
+    request.subtitle_size = prefs.playback.subtitle_size;
     let mut warning = String::new();
     let native = request.route.native_profile().is_some();
     if let Some(reason) = request
@@ -375,7 +378,7 @@ impl Library {
                 return;
             }
             Ok(true) => {
-                self.prefs.audio_endpoint = id;
+                self.prefs.playback.audio_endpoint = id;
                 self.save_preferences(cx);
                 return;
             }
@@ -385,7 +388,7 @@ impl Library {
         request.restore_position(player.resume_state());
         self.sync_native_subtitle_request(&mut request);
         self.release_player();
-        self.prefs.audio_endpoint = id;
+        self.prefs.playback.audio_endpoint = id;
         self.save_preferences(cx);
         if let Err(e) = self.start_player(request, w, cx) {
             self.message = e.to_string();
@@ -420,11 +423,11 @@ impl Library {
         match result {
             Ok(()) => {
                 if let Shader::Custom(path) = &shader
-                    && !self.prefs.mpv.custom_shaders.contains(path)
+                    && !self.prefs.video.mpv.custom_shaders.contains(path)
                 {
-                    self.prefs.mpv.custom_shaders.push(path.clone());
+                    self.prefs.video.mpv.custom_shaders.push(path.clone());
                 }
-                self.prefs.mpv.shader = shader;
+                self.prefs.video.mpv.shader = shader;
                 self.controls.warning.clear();
                 self.save_preferences(cx);
             }
@@ -571,14 +574,46 @@ impl Library {
             .map(|s| crate::jellyfin::federation::connections(s, &self.accounts))
             .unwrap_or_default();
     }
+    fn persist_preferences(&self, settings: &preferences::DesktopSettings) -> Result<()> {
+        if let Some(server) = &self.server {
+            preferences::save(&server.profile_path()?.join("preferences.json"), settings)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn commit_settings(&mut self, settings: preferences::DesktopSettings) -> Result<()> {
+        self.persist_preferences(&settings)?;
+        self.rotate = settings.rotate;
+        self.prefs = settings;
+        Ok(())
+    }
+
+    pub(super) fn update_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut preferences::DesktopSettings),
+    ) -> bool {
+        let mut next = self.prefs.clone();
+        next.rotate = self.rotate;
+        edit(&mut next);
+        let saved = match self.commit_settings(next) {
+            Ok(()) => {
+                self.message.clear();
+                true
+            }
+            Err(error) => {
+                self.message = format!("Could not save preferences. {error}");
+                false
+            }
+        };
+        cx.notify();
+        saved
+    }
+
     pub(super) fn save_preferences(&mut self, cx: &mut Context<Self>) {
         self.prefs.rotate = self.rotate;
-        if let Some(server) = &self.server
-            && let Err(e) = server
-                .profile_path()
-                .and_then(|p| preferences::save(&p.join("preferences.json"), &self.prefs))
-        {
-            self.message = format!("Could not save preferences. {e}");
+        if let Err(error) = self.persist_preferences(&self.prefs) {
+            self.message = format!("Could not save preferences. {error}");
         }
         cx.notify();
     }
@@ -626,7 +661,7 @@ impl Library {
             w,
             cx,
             move || {
-                let rewind = prefs.resume_rewind;
+                let rewind = prefs.playback.resume_rewind;
                 let mut prepared = prepare(
                     &server,
                     item,
@@ -678,7 +713,7 @@ impl Library {
             cx,
             move || {
                 let item = download.item_with_progress(&profile)?;
-                let rewind = prefs.resume_rewind;
+                let rewind = prefs.playback.resume_rewind;
                 let mut prepared = prepare(
                     &server,
                     item,
@@ -780,7 +815,7 @@ impl Library {
             w,
             cx,
             move || {
-                let rewind = prefs.resume_rewind;
+                let rewind = prefs.playback.resume_rewind;
                 Ok(prepare(
                     &server,
                     item,
@@ -1114,7 +1149,7 @@ impl Library {
             player.caption_height = if player.mpv() || self.controls.captions.is_empty() {
                 0.
             } else {
-                (self.prefs.subtitle_size as f32 * 1.7 + 12.).max(52.)
+                (self.prefs.playback.subtitle_size as f32 * 1.7 + 12.).max(52.)
             };
         }
     }
@@ -1236,13 +1271,13 @@ impl Library {
                     return;
                 }
                 if !track.is_external && track.bitmap_subtitle() {
-                    prefs.windows_dolby = false;
+                    prefs.video.windows_dolby = false;
                 }
             }
             crate::player::prepare_route(&mut request, crate::player::sdr_output(w), &prefs);
             request.restore_position(player.resume_state());
-            request.allow_passthrough = prefs.passthrough;
-            request.subtitle_size = prefs.subtitle_size;
+            request.allow_passthrough = prefs.playback.passthrough;
+            request.subtitle_size = prefs.playback.subtitle_size;
             let panel = player.panel_open;
             let menu = self.controls.menu;
             self.release_player();
@@ -1641,7 +1676,7 @@ impl Library {
             self.controls.sleep,
             Instant::now(),
         );
-        let search = self.prefs.autoplay && !self.controls.next_lookup_finished;
+        let search = self.prefs.playback.autoplay && !self.controls.next_lookup_finished;
         match advance_queue(
             sleeping,
             offline,
@@ -1769,7 +1804,7 @@ mod seek_rail_tests {
 
 #[cfg(test)]
 mod transcode_tests {
-    use super::{preferences::Preferences, prefers_transcoding};
+    use super::{preferences::DesktopSettings, prefers_transcoding};
     use serde_json::json;
 
     #[test]
@@ -1780,11 +1815,11 @@ mod transcode_tests {
             {"Type": "Video", "Codec": "hevc"}
         ]}))
         .unwrap();
-        let mut prefs = Preferences::default();
+        let mut prefs = DesktopSettings::default();
         assert!(!prefers_transcoding(&source, &prefs));
-        prefs.transcode_hevc = true;
+        prefs.video.transcoding.force_hevc = true;
         assert!(!prefers_transcoding(&source, &prefs));
-        prefs.transcode_av1 = true;
+        prefs.video.transcoding.force_av1 = true;
         assert!(prefers_transcoding(&source, &prefs));
         assert!(!prefers_transcoding(&Default::default(), &prefs));
     }

@@ -30,7 +30,7 @@ use explore::Explore;
 mod playback;
 use crate::{
     jellyfin::MediaChoice,
-    preferences::{self, Preferences},
+    preferences::{self, DesktopSettings},
 };
 use playback::{Controls, PlayerMenu};
 mod screens;
@@ -291,7 +291,7 @@ pub struct Library {
     view_name: Entity<InputState>,
     placement_save: Option<Task<()>>,
     audio_devices: Vec<(String, String)>,
-    prefs: Preferences,
+    prefs: DesktopSettings,
     custom_mpv: crate::player::mpv_config::MpvConfig,
     custom_mpv_editor: Option<Entity<TextareaState>>,
     hardware_codec_scan: crate::hardware_codecs::Scan,
@@ -855,7 +855,7 @@ impl Library {
                     let result = (|| -> Result<()> {
                         let server = crate::jellyfin::restore(account.clone())?;
                         if server.needs_new_profile_defaults(known) {
-                            let mut defaults = Preferences::default();
+                            let mut defaults = DesktopSettings::default();
                             defaults.home.featured.modes =
                                 [preferences::FeaturedMode::ForYou].into();
                             preferences::save(
@@ -877,7 +877,7 @@ impl Library {
                         s.connected =
                             crate::jellyfin::federation::connections(primary, &s.accounts);
                     }
-                    if s.prefs.all_servers {
+                    if s.prefs.network.all_servers {
                         s.reset_home_cache();
                     }
                     s.end_add_connection(w, cx);
@@ -1226,7 +1226,7 @@ impl Library {
         let offset = self.state.offset;
         match self.state.screen.clone() {
             Screen::Discover => self.load_home(window, cx),
-            Screen::Settings(SettingsPage::Display | SettingsPage::Playback)
+            Screen::Settings(SettingsPage::Display | SettingsPage::VideoQuality)
                 if crate::player::PLAYBACK_CAPS.display_controls =>
             {
                 self.read_display(window, cx)
@@ -1475,7 +1475,7 @@ impl Library {
 
     fn browse_servers(&self) -> Vec<Server> {
         let mut servers: Vec<_> = self.server.clone().into_iter().collect();
-        if self.prefs.all_servers {
+        if self.prefs.network.all_servers {
             servers.extend(self.connected.clone());
         }
         servers
@@ -1894,11 +1894,11 @@ impl Library {
                                 this.controls.sleep,
                                 Instant::now(),
                             );
-                            if let Some(action) =
-                                this.controls
-                                    .session
-                                    .on_end(this.prefs.autoplay, queued, sleeping)
-                            {
+                            if let Some(action) = this.controls.session.on_end(
+                                this.prefs.playback.autoplay,
+                                queued,
+                                sleeping,
+                            ) {
                                 this.anime_finished(window, cx);
                                 match action {
                                     rustyfin_core::session::EndAction::Advance => {
@@ -1943,7 +1943,9 @@ impl Library {
                             {
                                 this.controls.profile_notice = Some((message, Instant::now()));
                             }
-                            if this.prefs.auto_skip && player.status.ready && !player.status.paused
+                            if this.prefs.playback.auto_skip
+                                && player.status.ready
+                                && !player.status.paused
                             {
                                 let offer_choice =
                                     this.playing.as_ref().is_some_and(|i| i.kind == "Episode")
@@ -2109,7 +2111,7 @@ impl Library {
             && request.can_request_server_sdr()
         {
             let mut retry = request.clone();
-            let codec = self.prefs.transcode_codec;
+            let codec = self.prefs.video.transcoding.codec;
             self.work(
                 window,
                 cx,
@@ -2191,7 +2193,7 @@ impl Library {
         {
             let mut retry = request.clone();
             retry.allow_passthrough =
-                self.prefs.passthrough && matches!(reason, OutputLost::DeviceChanged);
+                self.prefs.playback.passthrough && matches!(reason, OutputLost::DeviceChanged);
             if let Err(e) = self.start_player(retry, window, cx) {
                 self.message = format!("{e:#}");
             }
@@ -2748,7 +2750,7 @@ impl Library {
                 "fullscreen" => crate::window_placement::fullscreen(
                     window,
                     cx,
-                    self.prefs.fullscreen_display.as_deref(),
+                    self.prefs.video.fullscreen_display.as_deref(),
                 ),
                 "preview" => self.start_preview(window, cx),
                 "options" => self.toggle_player_menu(PlayerMenu::Settings, window, cx),

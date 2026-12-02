@@ -4,6 +4,9 @@ use super::*;
 pub(in crate::ui) enum SettingsPage {
     Overview,
     Playback,
+    VideoQuality,
+    Streaming,
+    Tracks,
     Codecs,
     Display,
     Services,
@@ -17,6 +20,9 @@ impl SettingsPage {
         match self {
             Self::Overview => "Settings",
             Self::Playback => "Video playback",
+            Self::VideoQuality => "Video quality",
+            Self::Streaming => "Streaming and buffer",
+            Self::Tracks => "Audio and subtitles",
             Self::Codecs => "Supported codecs",
             Self::Display => "Playback display",
             Self::Services => "Services",
@@ -33,8 +39,8 @@ pub(super) fn group() -> Div {
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(2.))
-        .p(px(7.))
+        .gap(px(3.))
+        .p(px(8.))
 }
 
 pub(super) fn rows<const N: usize>(items: [Stateful<Div>; N]) -> Div {
@@ -108,16 +114,19 @@ impl Library {
             .tab_stop(true)
             .cursor_pointer()
             .w_full()
-            .h(px(32.))
-            .mb(px(5.))
+            .min_h(px(36.))
+            .mb(px(6.))
             .px(px(4.))
             .rounded_md()
+            .border_1()
+            .border_color(transparent_black())
             .flex()
             .items_center()
             .justify_between()
             .hover(|d| d.bg(rgba(HOVER_FILL)))
-            .focus(|d| d.border_1().border_color(rgb(FOCUS)))
-            .child(section_heading(name, 16.))
+            .active(|d| d.bg(rgba(PRESS_FILL)))
+            .focus(|d| d.bg(rgba(MICRO_FILL)).border_color(rgb(FOCUS)))
+            .child(section_heading(name, 18.).font_weight(FontWeight::BOLD))
             .child(icon(if open { "\u{e70e}" } else { "\u{e70d}" }, 11.).text_color(rgb(META)))
             .aria_expanded(open);
         let header = accessibility::button(
@@ -152,18 +161,20 @@ pub(super) fn settings_columns(wide: bool, first: Div, second: Div) -> Div {
         .gap(px(20.))
         .items_start()
         .when(!wide, |d| d.flex_col())
-        .child(first.when(wide, |d| d.flex_1().w_auto()))
-        .child(second.when(wide, |d| d.flex_1().w_auto()))
+        .child(first.when(wide, |d| d.flex_1().min_w_0().w_auto()))
+        .child(second.when(wide, |d| d.flex_1().min_w_0().w_auto()))
 }
 
 pub(super) enum SettingAdornment {
-    Content(Div),
+    Navigate,
     Switch(bool),
+    Action,
+    Value(Div),
 }
 
 impl From<Div> for SettingAdornment {
     fn from(value: Div) -> Self {
-        Self::Content(value)
+        Self::Value(value)
     }
 }
 
@@ -180,8 +191,10 @@ impl Library {
         let description = description.into();
         let name = name.into();
         let (trailing, state) = match trailing.into() {
-            SettingAdornment::Content(div) => (div, None),
-            SettingAdornment::Switch(on) => (draw_toggle(on), Some(on)),
+            SettingAdornment::Navigate => (Some(arrow()), None),
+            SettingAdornment::Switch(on) => (Some(draw_toggle(on)), Some(on)),
+            SettingAdornment::Action => (None, None),
+            SettingAdornment::Value(value) => (Some(value), None),
         };
         let button = div()
             .id(id)
@@ -190,9 +203,9 @@ impl Library {
             .tab_stop(true)
             .flex_none()
             .w_full()
-            .min_h(px(60.))
-            .px(px(13.))
-            .py(px(10.))
+            .min_h(px(64.))
+            .px(px(14.))
+            .py(px(11.))
             .flex()
             .items_center()
             .gap_3()
@@ -203,18 +216,20 @@ impl Library {
             .hover(|d| d.bg(rgba(HOVER_FILL)).border_color(rgba(REST_EDGE)))
             .active(|d| d.bg(rgba(PRESS_FILL)))
             .focus(|d| d.bg(rgba(MICRO_FILL)).border_color(rgb(FOCUS)))
-            .child(
-                div()
-                    .size(px(32.))
-                    .rounded(px(8.))
-                    .bg(rgba(HOVER_FILL))
-                    .text_color(rgb(BODY))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(glyph, 19.)),
-            )
+            .when(state.is_none(), |d| {
+                d.child(
+                    div()
+                        .size(px(34.))
+                        .rounded(px(8.))
+                        .bg(rgba(HOVER_FILL))
+                        .text_color(rgb(BODY))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(glyph, 18.)),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -224,10 +239,10 @@ impl Library {
                     .gap(px(2.))
                     .child(title(name.clone(), 15.).line_height(px(20.)))
                     .when(!description.is_empty(), |d| {
-                        d.child(label(description, 13., META).line_height(px(17.)))
+                        d.child(label(description, 14., BODY).line_height(px(19.)))
                     }),
             )
-            .child(trailing.flex_none());
+            .children(trailing.map(|control| control.flex_none()));
         let button = match state {
             Some(on) => accessibility::switch(button, name, on, None),
             None => accessibility::button(button, name, None, false),
@@ -286,8 +301,11 @@ fn draw_toggle(on: bool) -> Div {
 
 fn arrow() -> Div {
     div()
-        .size(px(28.))
+        .size(px(30.))
         .rounded_full()
+        .border_1()
+        .border_color(rgba(REST_EDGE))
+        .bg(rgba(MICRO_FILL))
         .flex()
         .items_center()
         .justify_center()
@@ -310,15 +328,22 @@ impl Library {
         description: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        self.settings_row(cx, page.title(), glyph, page.title(), description, arrow())
-            .on_click(cx.listener(move |s, _, w, cx| {
-                s.navigate(Screen::Settings(page), w, cx);
-                if page == SettingsPage::Codecs
-                    && matches!(s.hardware_codec_scan, crate::hardware_codecs::Scan::Pending)
-                {
-                    s.scan_hardware_codecs(w, cx);
-                }
-            }))
+        self.settings_row(
+            cx,
+            page.title(),
+            glyph,
+            page.title(),
+            description,
+            SettingAdornment::Navigate,
+        )
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.navigate(Screen::Settings(page), w, cx);
+            if page == SettingsPage::Codecs
+                && matches!(s.hardware_codec_scan, crate::hardware_codecs::Scan::Pending)
+            {
+                s.scan_hardware_codecs(w, cx);
+            }
+        }))
     }
 
     fn settings_overview(&self, wide: bool, cx: &mut Context<Self>) -> Div {
@@ -329,9 +354,9 @@ impl Library {
                 Playback,
                 PLAY,
                 if crate::player::PLAYBACK_CAPS.native_dolby {
-                    "Dolby Vision, audio output and subtitles"
+                    "Video quality, Dolby Vision, audio and streaming"
                 } else {
-                    "Video scaling, audio and subtitles"
+                    "Video quality, audio and streaming"
                 },
                 cx,
             ))
@@ -354,9 +379,9 @@ impl Library {
                     toggle(self.rotate),
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
-                    s.rotate = !s.rotate;
-                    s.dwell.reset();
-                    s.save_preferences(cx);
+                    if s.update_settings(cx, |settings| settings.rotate = !settings.rotate) {
+                        s.dwell.reset();
+                    }
                 })),
             );
         let theme_media = rows([
@@ -369,8 +394,9 @@ impl Library {
                 toggle(self.prefs.detail_theme_songs),
             )
             .on_click(cx.listener(|s, _, _, cx| {
-                s.prefs.detail_theme_songs = !s.prefs.detail_theme_songs;
-                s.save_preferences(cx);
+                s.update_settings(cx, |settings| {
+                    settings.detail_theme_songs = !settings.detail_theme_songs
+                });
             })),
             self.settings_row(
                 cx,
@@ -381,8 +407,9 @@ impl Library {
                 toggle(self.prefs.detail_theme_backdrops),
             )
             .on_click(cx.listener(|s, _, _, cx| {
-                s.prefs.detail_theme_backdrops = !s.prefs.detail_theme_backdrops;
-                s.save_preferences(cx);
+                s.update_settings(cx, |settings| {
+                    settings.detail_theme_backdrops = !settings.detail_theme_backdrops
+                });
             })),
         ]);
         let connections = rows([
@@ -393,7 +420,7 @@ impl Library {
                 "\u{e710}",
                 "Add connection",
                 "Connect another Jellyfin account or server",
-                arrow(),
+                SettingAdornment::Navigate,
             )
             .on_click(cx.listener(|s, _, w, cx| s.add_connection(w, cx))),
             self.category(Profiles, ACCOUNT, format!("Manage accounts · {host}"), cx),
@@ -403,12 +430,14 @@ impl Library {
                 SEARCH,
                 "Use all servers in Discover and Search",
                 "Include libraries from your other connected servers",
-                toggle(self.prefs.all_servers),
+                toggle(self.prefs.network.all_servers),
             )
             .on_click(cx.listener(|s, _, _, cx| {
-                s.prefs.all_servers = !s.prefs.all_servers;
-                s.reset_home_cache();
-                s.save_preferences(cx);
+                if s.update_settings(cx, |settings| {
+                    settings.network.all_servers = !settings.network.all_servers;
+                }) {
+                    s.reset_home_cache();
+                }
             })),
         ]);
         let downloads = rows([self
@@ -418,7 +447,7 @@ impl Library {
                 "\u{e8b7}",
                 "Offline library",
                 "View saved media and manage downloads",
-                arrow(),
+                SettingAdornment::Navigate,
             )
             .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)))])
         .child(
@@ -431,8 +460,8 @@ impl Library {
                 .child(section_heading("Download codec", 15.))
                 .child(label(
                     "Video format Jellyfin uses for new 1080p and 720p downloads",
-                    13.,
-                    MUTED,
+                    14.,
+                    BODY,
                 ))
                 .child(
                     div().flex().flex_wrap().gap_2().children(
@@ -451,8 +480,9 @@ impl Library {
                             )
                             .on_click(cx.listener(
                                 move |s, _, _, cx| {
-                                    s.prefs.download_transcode_codec = codec;
-                                    s.save_preferences(cx);
+                                    s.update_settings(cx, |settings| {
+                                        settings.download_transcode_codec = codec
+                                    });
                                 },
                             ))
                         }),
@@ -469,7 +499,7 @@ impl Library {
                 "\u{e898}",
                 "Export settings",
                 "Save this profile’s preferences to a file",
-                arrow(),
+                SettingAdornment::Action,
             )
             .on_click(cx.listener(|s, _, w, cx| s.settings_file(true, w, cx))),
             self.settings_row(
@@ -478,7 +508,7 @@ impl Library {
                 "\u{e896}",
                 "Import settings",
                 "Restore preferences from a RustyFin settings file",
-                arrow(),
+                SettingAdornment::Action,
             )
             .on_click(cx.listener(|s, _, w, cx| s.settings_file(false, w, cx))),
         ]);
@@ -491,7 +521,7 @@ impl Library {
                 .child(self.settings_section("Downloads", downloads, cx)),
             section_stack()
                 .child(self.settings_section("Connections", connections, cx))
-                .child(self.settings_section("Advanced", advanced, cx)),
+                .child(self.settings_section("Settings backup", advanced, cx)),
         )
     }
 
@@ -514,9 +544,9 @@ impl Library {
                         .unwrap_or_else(|| "Jellyfin".into()),
                     account.server.clone(),
                     if selected {
-                        icon("\u{e73e}", 16.)
+                        SettingAdornment::Value(icon("\u{e73e}", 16.))
                     } else {
-                        arrow()
+                        SettingAdornment::Action
                     },
                 )
                 .on_click(cx.listener(move |s, _, w, cx| s.choose_account(&key, w, cx))),
@@ -529,7 +559,7 @@ impl Library {
                 "\u{f3b1}",
                 "Sign out",
                 "Disconnect the current Jellyfin account",
-                arrow(),
+                SettingAdornment::Action,
             )
             .on_click(cx.listener(|s, _, w, cx| s.sign_out(w, cx))),
         )
@@ -559,12 +589,12 @@ impl Library {
                 REFRESH,
                 "Restore default shortcuts",
                 "",
-                arrow(),
+                SettingAdornment::Action,
             )
             .on_click(cx.listener(|s, _, _, cx| {
-                s.rebind = None;
-                s.prefs.shortcuts.clear();
-                s.save_preferences(cx);
+                if s.update_settings(cx, |settings| settings.shortcuts.clear()) {
+                    s.rebind = None;
+                }
             })),
         )
     }
@@ -600,7 +630,10 @@ impl Library {
             SettingsPage::Shortcuts => self.shortcuts_settings(cx),
             SettingsPage::Home => self.home_settings(wide, cx),
             SettingsPage::Display => card(self.display_settings(cx).px_4().py_3()),
-            SettingsPage::Playback => self.playback_settings(cx),
+            SettingsPage::Playback => self.playback_settings(wide, cx),
+            SettingsPage::VideoQuality => self.video_quality_settings(wide, cx),
+            SettingsPage::Streaming => self.streaming_settings(wide, cx),
+            SettingsPage::Tracks => self.track_settings(wide, cx),
             SettingsPage::Codecs => self.hardware_codec_settings(cx),
             SettingsPage::Services => section_stack()
                 .child(card(self.seerr_settings(cx)))
@@ -622,7 +655,15 @@ impl Library {
                             .w_full()
                             .min_w_0()
                             .max_w(px(
-                                if matches!(page, SettingsPage::Overview | SettingsPage::Home) {
+                                if matches!(
+                                    page,
+                                    SettingsPage::Overview
+                                        | SettingsPage::Home
+                                        | SettingsPage::Playback
+                                        | SettingsPage::VideoQuality
+                                        | SettingsPage::Streaming
+                                        | SettingsPage::Tracks
+                                ) {
                                     1040.
                                 } else {
                                     800.
