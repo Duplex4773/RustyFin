@@ -47,6 +47,7 @@ import org.rustyfin.bridge.PlaybackInfo
 import org.rustyfin.bridge.PlaybackOptions
 import org.rustyfin.bridge.PlayerShader
 import org.rustyfin.bridge.PlayerStatus
+import org.rustyfin.bridge.StreamQuality
 import org.rustyfin.bridge.Title
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -425,7 +426,7 @@ private fun PlaybackSheet(
                             SettingSwitch("Performance overlay", options.performance) { enabled ->
                                 model.playbackOptions { it.copy(performance = enabled) }
                             }
-                            SettingRow(PlayerPane.QUALITY.title, qualityLabel(info)) { open(PlayerPane.QUALITY) }
+                            SettingRow(PlayerPane.QUALITY.title, qualityLabel(status?.quality)) { open(PlayerPane.QUALITY) }
                             SettingRow(PlayerPane.SLEEP.title, model.sleepTimerLabel()) { open(PlayerPane.SLEEP) }
                             if (model.playbackTracks.audio.isNotEmpty()) {
                                 SettingRow(PlayerPane.AUDIO_SYNC.title, offsetLabel(options.audioDelayMs)) { open(PlayerPane.AUDIO_SYNC) }
@@ -476,8 +477,13 @@ private fun PlaybackSheet(
                             }
                         }
                         PlayerPane.QUALITY -> {
-                            Readout("Source", "Original file")
-                            if (info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
+                            val quality = status?.quality
+                            Readout("Source", when {
+                                quality?.adaptive == true -> "Adaptive remote stream"
+                                quality?.serverSdr == true -> "Jellyfin SDR stream"
+                                else -> "Original file"
+                            })
+                            if (quality?.serverSdr != true && info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
                                 Readout("Video output", "Dolby Vision → SDR")
                             }
                             status?.hardwareDecoder?.takeIf { status.playing && status.videoOutput != null }?.let { decoder ->
@@ -488,8 +494,10 @@ private fun PlaybackSheet(
                                     else -> decoder
                                 })
                             }
-                            info?.format?.takeIf { it.isNotBlank() }?.let { Readout("Container", it.uppercase(Locale.ROOT)) }
-                            info?.bitrate?.takeIf { it > 0uL }?.let { Readout("Bitrate", bitrate(it)) }
+                            quality?.format?.takeIf { it.isNotBlank() }?.let { Readout("Format", it) }
+                            quality?.bitrate?.takeIf { it > 0uL }?.let {
+                                Readout(if (quality.serverSdr) "Bitrate limit" else "Bitrate", bitrate(it))
+                            }
                         }
                         PlayerPane.SLEEP -> for (timer in SleepTimer.entries) {
                             OptionRow(timer.label, model.sleepTimer == timer) {
@@ -676,8 +684,14 @@ private fun speedLabel(speed: Double) = if (speed == 1.0) "Normal"
     else "${String.format(Locale.ROOT, "%.2f", speed).trimEnd('0').trimEnd('.')}×"
 private fun bitrate(bits: ULong) = String.format(Locale.ROOT, "%.1f Mbps", bits.toDouble() / 1_000_000)
 private fun metricNumber(value: Double) = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")
-private fun qualityLabel(info: PlaybackInfo?) =
-    info?.bitrate?.takeIf { it > 0uL }?.let { "Original ${bitrate(it)}" } ?: "Original"
+private fun qualityLabel(quality: StreamQuality?): String {
+    val label = when {
+        quality?.adaptive == true -> "Adaptive SDR"
+        quality?.serverSdr == true -> "Server SDR"
+        else -> "Original"
+    }
+    return quality?.bitrate?.takeIf { it > 0uL }?.let { "$label ${bitrate(it)}" } ?: label
+}
 private fun shaderLabel(shader: PlayerShader) = when (shader) {
     PlayerShader.OFF -> "Off"
     PlayerShader.SHARPEN -> "Sharpen"

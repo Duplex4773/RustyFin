@@ -2,9 +2,11 @@
 
 The phone app uses Kotlin and Compose Material 3 with the shared Rust client and libmpv. An additional Jellyfin account can be added from the library menu or **Settings → Profiles** and browsed independently of the active account. Playback and saved downloads follow the owning account.
 
-For internet access, enter your Jellyfin server's reachable HTTPS base address, including any reverse-proxy prefix. For example, `https://media.example.com/jellyfin`. Jellyfin must allow remote access for the account. The desktop **Maximum remote bitrate** option is a GPUI playback setting. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
+For internet access, enter your Jellyfin server's reachable HTTPS base address, including any reverse-proxy prefix. For example, `https://media.example.com/jellyfin`. Jellyfin must allow remote access for the account. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
 
 Android runs one libmpv instance at a time. The GPU player parks its video output during Surface recreation and rebinds the replacement Surface with the active decoder and subtitle cue. The native MediaCodec prototype reopens the original file at the last position with the selected tracks and pause state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
+
+For finite video on a connection Jellyfin confirms is remote, Android can lower quality after six seconds of confirmed stalls within thirty seconds. It requests a capped H.264 SDR stream for the active edition and tracks, then resumes at the current playhead with the same pause state. An imported profile's remote bitrate limit applies. A failed replacement keeps or restores the previous stream. **Playback Settings → Quality** shows the active stream and any bitrate limit.
 
 Use **Save offline** on a video to pick Original, 1080p or 720p for the selected edition. The quality picker shows estimated sizes when Jellyfin provides enough information. Optimized downloads use HEVC. Each rendition has its own queue entry, and renditions of an edition share offline watch progress. Series and season downloads still queue original files. Android schedules transfers and offline progress reconciliation in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.
 
@@ -51,7 +53,7 @@ The build defaults to arm64-v8a and x86_64. For a single device architecture, us
 
 The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` for the first Android-only build on a shared base. Android maintains its separate, increasing `versionCode` for APK releases. See the [publishing handoff](../CONTRIBUTING.md#github-publishing) for the required version and commit details.
 
-The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `d843b8030b10052658415e4d03d454d870570859`. Android prepares the original file with `Server::prepare_original` and chooses the decoder for its own output. [Published 0.1.55 baseline](https://github.com/Duplex4773/RustyFin/commit/d843b8030b10052658415e4d03d454d870570859) · [Cross-platform workflow](../CONTRIBUTING.md)
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `d843b8030b10052658415e4d03d454d870570859`. Android uses the shared playback limits and keeps control of its decoder and video output. [Published 0.1.55 baseline](https://github.com/Duplex4773/RustyFin/commit/d843b8030b10052658415e4d03d454d870570859) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 

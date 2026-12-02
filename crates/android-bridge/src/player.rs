@@ -1,9 +1,10 @@
 use super::{
-    BridgeError, Prepared, Title, Track, action, failure,
+    BridgeError, OnlinePlayback, Prepared, Title, Track, action, failure,
     offline::{self, LocalMedia},
 };
 
 mod ambient;
+mod stream;
 use anyhow::{Result, ensure};
 use jni::{
     JNIEnv,
@@ -12,7 +13,7 @@ use jni::{
 };
 use libloading::{Library, Symbol};
 use rustyfin_core::{
-    buffering::range_to_duration,
+    buffering::{RemoteQuality, range_to_duration},
     downloads::Coordinator,
     jellyfin::{Chapter, MediaChoice, OriginalPlayback, Segment, hdr::VideoFacts},
     preferences::{self, MpvSettings, Shader},
@@ -21,7 +22,7 @@ use rustyfin_core::{
         playback_volume, seek_position,
     },
 };
-use rustyfin_mpv::{Metric, Mpv, NumericProperty, OutputOptions};
+use rustyfin_mpv::{Metric, Mpv, NumericProperty, OutputOptions, Status};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -33,11 +34,11 @@ use std::{
     },
     time::Instant,
 };
+use stream::{PendingStream, PreviousStream, StreamQuality};
 
 type Handle = *mut c_void;
 
 const MPV_FORMAT_STRING: c_int = 1;
-const MPV_FORMAT_FLAG: c_int = 3;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
 static SURFACES: OnceLock<Mutex<HashMap<u64, GlobalRef>>> = OnceLock::new();
@@ -134,10 +135,12 @@ impl VideoOutput {
     fn for_request(request: &OriginalPlayback, native: bool, hardware: bool) -> Self {
         let facts =
             VideoFacts::from_streams(request.source.media_streams.as_deref().unwrap_or(&[]));
-        if facts.dolby.is_some_and(|dolby| {
-            dolby.profile() == Some(5)
-                || (dolby.profile().is_none() && !dolby.has_standard_base_layer())
-        }) {
+        if !request.is_server_sdr()
+            && facts.dolby.is_some_and(|dolby| {
+                dolby.profile() == Some(5)
+                    || (dolby.profile().is_none() && !dolby.has_standard_base_layer())
+            })
+        {
             // Profile 5 needs its RPU for color conversion. Keep it with the software decoder
             // and let libplacebo reshape the Dolby Vision signal before mapping it to SDR.
             Self::DolbyVisionSdr
@@ -395,8 +398,6 @@ pub struct PlaybackInfo {
     pub seekable: bool,
     pub native_output: bool,
     pub dolby_vision_sdr: bool,
-    pub bitrate: Option<u64>,
-    pub format: String,
     pub chapters: Vec<ChapterCue>,
     pub previous: Option<Title>,
     pub next: Option<Title>,
@@ -436,6 +437,7 @@ pub struct PlayerStatus {
     pub audio_label: Option<String>,
     pub subtitle_label: String,
     pub track_warning: Option<String>,
+    pub quality: StreamQuality,
     pub options: PlaybackOptions,
     pub queue: Vec<Title>,
     pub buffered_ranges: Vec<PlaybackBufferRange>,
@@ -451,6 +453,11 @@ pub struct PlaybackTracks {
 struct Session {
     renderer: Option<Renderer>,
     request: OriginalPlayback,
+    online: Option<Arc<OnlinePlayback>>,
+    stream_policy: Option<super::PlaybackPolicy>,
+    pending_stream: Option<PendingStream>,
+    previous_stream: Option<PreviousStream>,
+    remote_quality: RemoteQuality,
     rules: SessionRules,
     reports: SessionReports,
     worker: Option<ReportQueue>,
@@ -468,7 +475,9 @@ struct Session {
     offline: Option<LocalMedia>,
     downloads: Coordinator,
     surfaces: Option<(u64, Option<u64>)>,
+    surface_size: (u32, u32),
     surface_refs: Option<(GlobalRef, Option<GlobalRef>)>,
+    surface_opened_at: Instant,
     output: VideoOutput,
     renderer_ready: bool,
     rendered: bool,
@@ -485,11 +494,38 @@ struct Session {
 }
 
 impl Session {
+    fn poll_renderer(&mut self) -> Result<Option<Status>, BridgeError> {
+        let Some(surface) = self.surfaces.filter(|_| !self.ended) else {
+            return Ok(None);
+        };
+        let Some(renderer) = &mut self.renderer else {
+            return Ok(None);
+        };
+        if self.options.performance {
+            renderer.0.probe_performance();
+        }
+        let frame = renderer.0.poll(self.options.shader != PlayerShader::Off);
+        if let Some(warning) = renderer.0.track_warning.take() {
+            self.track_warning = Some(warning);
+        }
+        if self.previous_stream.is_some() && !frame.as_ref().is_ok_and(|frame| !frame.ended) {
+            self.restore_stream(surface)?;
+            return Ok(None);
+        }
+        action(
+            frame.map(Some),
+            "libmpv could not play the selected stream or tracks.",
+        )
+    }
+
     fn paused(&self) -> bool {
         self.user_paused || !self.foreground
     }
 
-    fn apply_pause(&self) -> Result<()> {
+    fn apply_pause(&mut self) -> Result<()> {
+        if self.paused() {
+            self.remote_quality.reset_samples();
+        }
         if let Some(renderer) = &self.renderer {
             renderer
                 .0
@@ -549,9 +585,11 @@ impl Session {
         self.surfaces = None;
         self.renderer_ready = false;
         self.rendered = false;
+        self.remote_quality.reset_samples();
     }
 
     fn finish(&mut self) -> Result<Option<ReportQueue>> {
+        self.pending_stream = None;
         self.detach_video(false);
         self.ended = true;
         let report = self.reports.finish(self.position, self.paused());
@@ -659,6 +697,11 @@ impl Prepared {
         let output = VideoOutput::for_request(&request, native, hardware);
         Arc::new(Player(Mutex::new(Session {
             renderer: None,
+            online: self.online.clone(),
+            stream_policy: self.stream_policy,
+            pending_stream: None,
+            previous_stream: None,
+            remote_quality: RemoteQuality::default(),
             rules: SessionRules::default(),
             reports: SessionReports::new(request.reporter.clone()),
             worker: None,
@@ -682,7 +725,9 @@ impl Prepared {
             position: request.resume,
             request,
             surfaces: None,
+            surface_size: (0, 0),
             surface_refs: None,
+            surface_opened_at: Instant::now(),
             output,
             renderer_ready: false,
             rendered: false,
@@ -699,20 +744,18 @@ impl Prepared {
     }
 }
 
-#[uniffi::export]
-impl Player {
-    pub fn attach_surface(
-        &self,
-        token: u64,
-        overlay: Option<u64>,
-        width: u32,
-        height: u32,
+impl Session {
+    fn attach_video(
+        &mut self,
+        ids: (u64, Option<u64>),
+        size: (u32, u32),
     ) -> Result<(), BridgeError> {
-        let mut session = self.0.lock().unwrap();
-        if session.ended {
+        let (token, overlay) = ids;
+        let (width, height) = size;
+        if self.ended {
             return Ok(());
         }
-        if session.output.is_native() != overlay.is_some() {
+        if self.output.is_native() != overlay.is_some() {
             return Err(failure(
                 "The native video and subtitle surfaces must be attached together.",
             ));
@@ -725,14 +768,18 @@ impl Player {
             }
             Ok(())
         };
-        if session.surfaces == Some((token, overlay))
-            && let Some(renderer) = &session.renderer
+        if self.surfaces == Some(ids)
+            && let Some(renderer) = &self.renderer
         {
-            return action(resize(renderer), "Could not resize the video surface.");
+            action(resize(renderer), "Could not resize the video surface.")?;
+            self.surface_size = size;
+            return Ok(());
         }
-        if session.surfaces.is_some() {
-            session.detach_video(true);
+        if self.surfaces.is_some() {
+            self.detach_video(true);
         }
+        self.surface_size = size;
+        self.surface_opened_at = Instant::now();
         let (surface, overlay_surface) = {
             let refs = surfaces().lock().unwrap();
             let get = |key| {
@@ -742,68 +789,83 @@ impl Player {
             };
             (get(token)?, overlay.map(get).transpose()?)
         };
-        if let Some(renderer) = &session.renderer {
-            let restore_paused_frame =
-                session.user_paused && session.played && session.request.seekable;
+        if let Some(renderer) = &self.renderer {
+            let restore_paused_frame = self.user_paused && self.played && self.request.seekable;
             let rebound = resize(renderer)
                 .and_then(|()| renderer.property(c"options/wid", &window_id(&surface)))
-                .and_then(|()| renderer.property(c"vo", session.output.mpv_name()))
+                .and_then(|()| renderer.property(c"vo", self.output.mpv_name()))
                 .and_then(|()| {
                     // libmpv refreshes playback when the output changes. Use the position
                     // captured before parking so neither output's refresh can advance it.
                     if restore_paused_frame {
-                        renderer.0.seek_to(session.position)?;
+                        renderer.0.seek_to(self.position)?;
                     }
                     Ok(())
                 });
             if rebound.is_ok() {
                 // Keep the previous JNI reference until mpv has accepted the replacement.
-                session.surface_refs = Some((surface, overlay_surface));
-                session.surfaces = Some((token, overlay));
+                self.surface_refs = Some((surface, overlay_surface));
+                self.surfaces = Some(ids);
                 return Ok(());
             }
-            session.detach_video(false);
+            self.detach_video(false);
         }
-        let mut request = session.request.clone();
-        request.resume = session.position;
-        let shader = if session.output.is_native() {
+        let mut request = self.request.clone();
+        request.resume = self.position;
+        let shader = if self.output.is_native() {
             PlayerShader::Off
         } else {
-            session.options.shader
+            self.options.shader
         };
         action(
-            shader.install(&session.shader_directory),
+            shader.install(&self.shader_directory),
             "Could not load the bundled shader.",
         )?;
         let mut renderer = action(
             Renderer::open(
                 &request,
-                session.output,
+                self.output,
                 &surface,
                 overlay_surface.as_ref(),
-                &session.shader_directory,
+                &self.shader_directory,
                 shader,
-                session.subtitle_size,
+                self.subtitle_size,
             ),
             "Android could not initialize the selected libmpv output.",
         )?;
         action(resize(&renderer), "Could not size the playback surfaces.")?;
         action(
-            session.options.apply(
+            self.options.apply(
                 PlaybackOptions::default(),
                 &renderer.0,
-                session.output.is_native(),
+                self.output.is_native(),
             ),
             "Could not restore playback settings.",
         )?;
-        action(renderer.0.load(), "Could not open the original file.")?;
-        session.renderer = Some(renderer);
-        session.surfaces = Some((token, overlay));
-        session.surface_refs = Some((surface, overlay_surface));
+        action(renderer.0.load(), "Could not open the selected stream.")?;
+        self.renderer = Some(renderer);
+        self.surfaces = Some(ids);
+        self.surface_refs = Some((surface, overlay_surface));
         action(
-            session.place_subtitles(),
+            self.place_subtitles(),
             "Could not update subtitle placement.",
         )
+    }
+}
+
+#[uniffi::export]
+impl Player {
+    pub fn attach_surface(
+        &self,
+        token: u64,
+        overlay: Option<u64>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), BridgeError> {
+        self.0
+            .lock()
+            .unwrap()
+            .attach_video((token, overlay), (width, height))
     }
 
     pub fn detach_surface(&self, token: u64) {
@@ -849,8 +911,6 @@ impl Player {
             seekable: session.request.seekable,
             native_output: session.output.is_native(),
             dolby_vision_sdr: matches!(session.output, VideoOutput::DolbyVisionSdr),
-            bitrate: session.request.source.bitrate,
-            format: session.request.format.clone(),
             chapters: session
                 .chapters
                 .iter()
@@ -935,10 +995,20 @@ impl Player {
 
     pub fn change_audio(&self, index: i32) -> Result<(), BridgeError> {
         let mut session = self.0.lock().unwrap();
+        if let Some(policy) = session.stream_policy {
+            action(
+                session.request.source.selected_audio(Some(index)),
+                "The selected audio track is unavailable.",
+            )?;
+            return session.switch_sdr_tracks(policy, |choice| choice.audio = Some(index));
+        }
         action(
             session.active_player()?.select_audio(index),
             "The selected audio track is unavailable.",
         )?;
+        if session.request.audio_index != Some(index) {
+            session.pending_stream = None;
+        }
         session.request.audio_index = Some(index);
         session.save_tracks(|choice| choice.audio = Some(index))
     }
@@ -960,10 +1030,17 @@ impl Player {
         if index.is_some() && track.is_none() {
             return Err(failure("This embedded subtitle track is unavailable."));
         }
+        if let Some(policy) = session.stream_policy {
+            return session
+                .switch_sdr_tracks(policy, |choice| choice.subtitle = index.or(Some(-1)));
+        }
         action(
             session.active_player()?.select_subtitle(index),
             "The selected subtitles are unavailable.",
         )?;
+        if session.request.subtitle_index != index {
+            session.pending_stream = None;
+        }
         session.request.subtitle_index = index;
         session.request.external_subtitle = None;
         session.request.subtitle_track = track;
@@ -975,7 +1052,7 @@ impl Player {
     }
 
     pub fn seek(&self, seconds: f64) -> Result<(), BridgeError> {
-        let session = self.0.lock().unwrap();
+        let mut session = self.0.lock().unwrap();
         if session.request.seekable
             && session.renderer_ready
             && let Some(renderer) = &session.renderer
@@ -984,6 +1061,7 @@ impl Player {
                 seek_position(seconds).and_then(|at| renderer.0.seek_to(at)),
                 "Seek failed.",
             )?;
+            session.remote_quality.after_seek(Instant::now());
         }
         Ok(())
     }
@@ -1038,32 +1116,21 @@ impl Player {
 
     pub fn poll(&self) -> Result<PlayerStatus, BridgeError> {
         let mut session = self.0.lock().unwrap();
-        let inspect_shader = session.options.shader != PlayerShader::Off;
         let performance = session.options.performance;
         let mut buffering = false;
         let mut buffered_ranges = Vec::new();
-        if !session.ended
-            && session.surfaces.is_some()
-            && let Some(renderer) = &mut session.renderer
-        {
-            if performance {
-                renderer.0.probe_performance();
-            }
-            let frame = action(
-                renderer.0.poll(inspect_shader),
-                "libmpv could not play this original file or its selected tracks.",
-            )?;
-            buffering = renderer
-                .read::<c_int>(c"paused-for-cache", MPV_FORMAT_FLAG)
-                .is_some_and(|flag| flag != 0);
-            if let Some(warning) = renderer.0.track_warning.take() {
-                session.track_warning = Some(warning);
-            }
+        if let Some(frame) = session.poll_renderer()? {
+            buffering = frame.buffering;
             if frame.ready && !session.renderer_ready {
                 session.renderer_ready = true;
                 action(session.apply_pause(), "Could not start playback.")?;
             }
-            session.rendered = frame.ready && frame.video_presented;
+            session.rendered = frame.ready
+                && frame.video_presented
+                && (session.previous_stream.is_none() || !frame.seeking);
+            if session.rendered {
+                session.confirm_stream();
+            }
             if frame.duration.is_finite() && frame.duration > 0.0 {
                 session.duration = frame.duration;
             }
@@ -1100,10 +1167,15 @@ impl Player {
             }
             if !session.ended {
                 action(session.observe(), "Could not save offline progress.")?;
+                session.observe_remote_quality(&frame, Instant::now());
+                if session.foreground && session.rendered && !frame.seeking {
+                    session.apply_pending_stream()?;
+                }
             }
         }
         let track_warning = session.track_warning.take();
         let renderer = session.renderer.as_ref();
+        let (request, _) = session.confirmed_stream();
         Ok(PlayerStatus {
             position: session.position,
             duration: session.duration,
@@ -1119,9 +1191,8 @@ impl Player {
             source_transfer: renderer.and_then(|mpv| mpv.text(c"video-params/gamma")),
             video_aspect: renderer
                 .and_then(|mpv| mpv.read(c"video-params/aspect", MPV_FORMAT_DOUBLE)),
-            audio_label: session.request.audio_index.and_then(|index| {
-                session
-                    .request
+            audio_label: request.audio_index.and_then(|index| {
+                request
                     .source
                     .media_streams
                     .iter()
@@ -1130,13 +1201,13 @@ impl Player {
                     .and_then(Track::from_stream)
                     .map(|track| track.name)
             }),
-            subtitle_label: session
-                .request
-                .subtitle_index
-                .and_then(|_| session.request.subtitle_track.as_ref())
+            subtitle_label: request
+                .subtitle_track
+                .as_ref()
                 .and_then(Track::from_stream)
                 .map_or_else(|| "Off".into(), |track| track.name),
             track_warning,
+            quality: session.quality(),
             options: session.options,
             queue: session.queue.iter().cloned().collect(),
             buffered_ranges,

@@ -3,7 +3,9 @@ use rustyfin_core::{
     downloads::Coordinator,
     jellyfin::{
         Account, AccountProfile, ArtKind, CatalogQuery, Chapter, ClientConfig, CredentialStore,
-        Item, MediaChoice, OriginalPlayback, Segment, Server, Stream,
+        Item, MediaChoice, OriginalPlayback, PlaybackLimits, PlaybackOptions, PlaybackPolicy,
+        PlaybackRequest, PlaybackSelection, PreparedPlayback, SdrPlayback, Segment, Server, Stream,
+        TranscodeReason,
     },
     preferences::{self, StorageRoots},
     timeline::seconds_from_ticks,
@@ -204,6 +206,10 @@ pub struct Details {
 pub struct Prepared {
     request: OriginalPlayback,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    online: Option<Arc<OnlinePlayback>>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    stream_policy: Option<PlaybackPolicy>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     playback_defaults: destinations::PlaybackDefaults,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     title: Title,
@@ -221,6 +227,41 @@ pub struct Prepared {
     preference: Option<(PathBuf, MediaChoice)>,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     warning: Option<String>,
+}
+
+struct OnlinePlayback {
+    owner: Server,
+    item: Item,
+    limits: PlaybackLimits,
+}
+
+impl OnlinePlayback {
+    fn prepare(
+        &self,
+        position: Option<f64>,
+        selection: PlaybackSelection,
+        policy: PlaybackPolicy,
+    ) -> Result<PreparedPlayback> {
+        self.owner.prepare_playback_with_stream_limits(
+            self.item.clone(),
+            position,
+            selection,
+            PlaybackOptions {
+                policy,
+                ..PlaybackOptions::default()
+            },
+            self.limits,
+            |_| false,
+        )
+    }
+}
+
+fn stream_policy(stream: &SdrPlayback) -> PlaybackPolicy {
+    match (stream.reason, stream.bitrate_limit) {
+        (TranscodeReason::RemoteBuffering, Some(limit)) => PlaybackPolicy::AdaptRemote(limit),
+        (_, Some(limit)) => PlaybackPolicy::RequireCappedServerSdr(limit),
+        _ => PlaybackPolicy::RequireServerSdr,
+    }
 }
 
 #[derive(Default)]
@@ -603,30 +644,68 @@ impl Client {
         from_beginning: bool,
         choice: Option<MediaChoice>,
     ) -> Result<Arc<Prepared>, BridgeError> {
-        let prepared = action(
-            owner.prepare_original(item, from_beginning.then_some(0.0), choice),
-            "Jellyfin could not open this edition for original-file playback.",
+        let profile = action(
+            owner.profile_path(),
+            "Could not open this playback profile.",
         )?;
-        let (path, playback_defaults) = action(
-            owner.profile_path().and_then(|profile| {
-                let path = preferences::item_path(&profile, &prepared.item.id);
-                let playback_defaults = destinations::load_preferences(&profile)?.into();
-                preferences::save(&path, &prepared.choice)?;
-                Ok((path, playback_defaults))
-            }),
+        let prefs = action(
+            destinations::load_preferences(&profile),
+            "Could not read this account's playback settings.",
+        )?;
+        let mut online = OnlinePlayback {
+            owner,
+            item,
+            limits: PlaybackLimits {
+                remote_bitrate: prefs.remote_streaming_bitrate,
+                detect_remote: true,
+                ..PlaybackLimits::default()
+            },
+        };
+        let prepared = action(
+            online.prepare(
+                from_beginning.then_some(0.0),
+                choice.map_or(PlaybackSelection::Profile, PlaybackSelection::Explicit),
+                PlaybackPolicy::PreferOriginal,
+            ),
+            "Jellyfin could not open this edition or its selected tracks.",
+        )?;
+        let path = preferences::item_path(&profile, &prepared.item.id);
+        action(
+            preferences::save(&path, &prepared.choice),
             "Could not save the selected edition and tracks.",
         )?;
         let (previous, next) = if prepared.item.kind == "Episode" {
-            owner
+            online
+                .owner
                 .episode_neighbors(&prepared.item)
-                .unwrap_or_else(|_| (None, owner.next_episode(&prepared.item).ok().flatten()))
+                .unwrap_or_else(|_| {
+                    (
+                        None,
+                        online.owner.next_episode(&prepared.item).ok().flatten(),
+                    )
+                })
         } else {
             (None, None)
         };
         let chapters = prepared.item.chapters.clone().unwrap_or_default();
+        let (request, stream_policy) = match prepared.request {
+            PlaybackRequest::Original(request) => (request, None),
+            PlaybackRequest::ServerSdr(stream) => {
+                let policy = stream_policy(&stream);
+                (stream.into_renderer_input(), Some(policy))
+            }
+        };
+        let online = (stream_policy.is_some()
+            || (request.remote_connection && request.can_request_server_sdr()))
+        .then(|| {
+            online.item = prepared.item.clone();
+            Arc::new(online)
+        });
         Ok(Arc::new(Prepared {
-            request: prepared.request,
-            playback_defaults,
+            request,
+            online,
+            stream_policy,
+            playback_defaults: prefs.into(),
             title: prepared.item.into(),
             chapters,
             previous: previous.map(Title::from),
