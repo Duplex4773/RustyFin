@@ -215,7 +215,7 @@ impl Library {
         let Some(image) = self.marquee_image(item, w) else {
             return base;
         };
-        let layer = Self::marquee_layer(image, banner);
+        let layer = Self::marquee_layer(image, banner, BG);
         if !scrolling::animations_enabled() {
             return base.child(layer);
         }
@@ -230,9 +230,15 @@ impl Library {
         ))
     }
 
-    fn marquee_layer(image: std::sync::Arc<RenderImage>, banner: Size<Pixels>) -> Div {
+    fn marquee_layer(
+        image: std::sync::Arc<RenderImage>,
+        banner: Size<Pixels>,
+        background: u32,
+    ) -> Div {
         let source = image.size(0);
         let aspect = source.width.0 as f32 / source.height.0.max(1) as f32;
+        let transparent = background << 8;
+        let opaque = transparent | 255;
         if aspect < 1.35 {
             // A poster can be the only available image. Keep the entire design visible.
             let fit = ObjectFit::Contain.get_bounds(Bounds::new(Point::default(), banner), source);
@@ -243,7 +249,7 @@ impl Library {
                 .w(fit.size.width)
                 .h(fit.size.height)
                 .child(img(image).size_full().object_fit(ObjectFit::Contain))
-                .child(coat(90., (BG << 8) | 255, BG << 8, 0., 0.18))
+                .child(coat(90., opaque, transparent, 0., 0.18))
         } else {
             // Center the scene. Cap vertical cropping on shallow or ultrawide windows.
             let width = banner.width.min(banner.height * (aspect * 1.42));
@@ -258,8 +264,8 @@ impl Library {
                 .child(img(image).size_full().object_fit(ObjectFit::Cover))
                 .when(margin > px(1.), |d| {
                     let feather = (margin / width).clamp(0.01, 0.15);
-                    d.child(coat(90., (BG << 8) | 255, BG << 8, 0., feather))
-                        .child(coat(90., BG << 8, (BG << 8) | 255, 1. - feather, 1.))
+                    d.child(coat(90., opaque, transparent, 0., feather))
+                        .child(coat(90., transparent, opaque, 1. - feather, 1.))
                 })
         }
     }
@@ -561,10 +567,11 @@ impl Library {
                 .size_full()
                 .flex_none()
                 .overflow_hidden()
-                .bg(rgb(BG))
+                .bg(rgb(DISCOVER_HERO_BG))
                 .child(div().absolute().inset_0().overflow_hidden().children(
                     self.artwork.marquee_layers().map(|(image, alpha)| {
-                        let layer = Self::marquee_layer(image, banner).opacity(alpha);
+                        let layer =
+                            Self::marquee_layer(image, banner, DISCOVER_HERO_BG).opacity(alpha);
                         let enter = (1. - alpha) * 9.;
                         let offset = if self.hero_enters_from_right {
                             enter
@@ -584,7 +591,7 @@ impl Library {
                         ))
                     }),
                 ))
-                .child(hero_scrim())
+                .child(discover_hero_scrim())
                 .child(
                     div()
                         .absolute()

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.60 - 2026-12-02
+
+- Fade Discover’s featured artwork to pure black around the edges for OLED displays.
+
 ## 0.1.59 - 2026-12-02
 
 - Show resolution, dynamic range and video codec next to the metadata on Discover’s featured titles, using the same format badge as Details.

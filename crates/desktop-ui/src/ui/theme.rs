@@ -19,6 +19,7 @@ pub(crate) fn register_fonts(cx: &App) -> anyhow::Result<()> {
 }
 
 pub(super) const BG: u32 = 0x0b0d12;
+pub(super) const DISCOVER_HERO_BG: u32 = 0x000000;
 pub(super) const AMBIENT_BASE: u32 = 0x07090e;
 pub(super) const AMBIENT_MIDNIGHT: u32 = 0x121622;
 pub(super) const AMBIENT_INDIGO: u32 = 0x34395d;
@@ -110,37 +111,52 @@ pub(super) const EPISODE_IMAGE_WIDTH: f32 = 220.;
 pub(super) const CARD_TITLE_SIZE: f32 = 14.;
 pub(super) const EPISODE_TITLE_SIZE: f32 = 15.;
 
-// GPUI supports two stops per linear gradient. Sample both cubic curves into one
-// reusable alpha texture so there are no joins between quads on scaled displays.
 pub(super) fn hero_scrim() -> Div {
     static SCRIM: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    let texture = SCRIM.get_or_init(|| {
-        let smooth = |t: f32| {
-            let t = t.clamp(0., 1.);
-            t * t * (3. - 2. * t)
+    render_hero_scrim(BG, &SCRIM)
+}
+
+pub(super) fn discover_hero_scrim() -> Div {
+    static SCRIM: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    render_hero_scrim(DISCOVER_HERO_BG, &SCRIM)
+}
+
+// Sample the combined gradient into one texture to avoid joins on scaled displays.
+fn hero_scrim_pixels(background: u32) -> image::RgbaImage {
+    let smooth = |t: f32| {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let [_, r, g, b] = background.to_be_bytes();
+    image::RgbaImage::from_fn(258, 146, |ix, iy| {
+        let x = ix.saturating_sub(1).min(255) as f32 / 255.;
+        let y = iy.saturating_sub(1).min(143) as f32 / 143.;
+        let left = 0.92 * (1. - smooth(x / 0.55));
+        let bottom = if y < 0.40 {
+            0.
+        } else if y < 0.65 {
+            0.16 * smooth((y - 0.40) / 0.25)
+        } else if y < 0.86 {
+            0.16 + 0.48 * smooth((y - 0.65) / 0.21)
+        } else {
+            0.64 + 0.36 * smooth((y - 0.86) / 0.14)
         };
-        let [_, r, g, b] = BG.to_be_bytes();
-        let mask = image::RgbaImage::from_fn(258, 146, |ix, iy| {
-            let x = ix.saturating_sub(1).min(255) as f32 / 255.;
-            let y = iy.saturating_sub(1).min(143) as f32 / 143.;
-            let left = 0.92 * (1. - smooth(x / 0.55));
-            let bottom = if y < 0.40 {
-                0.
-            } else if y < 0.65 {
-                0.16 * smooth((y - 0.40) / 0.25)
-            } else if y < 0.86 {
-                0.16 + 0.48 * smooth((y - 0.65) / 0.21)
-            } else {
-                0.64 + 0.36 * smooth((y - 0.86) / 0.14)
-            };
-            image::Rgba([
-                b,
-                g,
-                r,
-                ((left + (1. - left) * bottom) * 255.).round() as u8,
-            ])
-        });
-        Arc::new(RenderImage::new(vec![image::Frame::new(mask)]))
+        let mut alpha = left + (1. - left) * bottom;
+        if background == DISCOVER_HERO_BG {
+            // Fade to black at the window edges even when artwork fills the banner.
+            let sides = smooth(x.min(1. - x) / 0.035);
+            let top = smooth(y / 0.055);
+            alpha = 1. - (1. - alpha) * sides * top;
+        }
+        image::Rgba([b, g, r, (alpha * 255.).round() as u8])
+    })
+}
+
+fn render_hero_scrim(background: u32, cache: &OnceLock<Arc<RenderImage>>) -> Div {
+    let texture = cache.get_or_init(|| {
+        Arc::new(RenderImage::new(vec![image::Frame::new(
+            hero_scrim_pixels(background),
+        )]))
     });
     div().absolute().inset_0().overflow_hidden().child(
         img(texture.clone())
@@ -251,10 +267,21 @@ pub(crate) fn apply(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_GLASS_EDGE, PLAYER_TITLE_FILL,
-        player_dock_background, player_glass_edge,
+        DISCOVER_HERO_BG, ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_GLASS_EDGE,
+        PLAYER_TITLE_FILL, hero_scrim_pixels, player_dock_background, player_glass_edge,
     };
     use gpui::{linear_color_stop, linear_gradient, rgb, rgba};
+
+    #[test]
+    fn discover_hero_scrim_has_black_edges_and_an_uncovered_center() {
+        let mask = hero_scrim_pixels(DISCOVER_HERO_BG);
+        let (w, h) = mask.dimensions();
+        for (x, y) in [(0, h / 2), (w - 1, h / 2), (w / 2, 0), (w / 2, h - 1)] {
+            assert_eq!(mask.get_pixel(x, y).0, [0, 0, 0, 255]);
+        }
+        assert!((1..255).contains(&mask.get_pixel(w - 6, h / 2).0[3]));
+        assert_eq!(mask.get_pixel(w * 2 / 3, h / 4).0, [0, 0, 0, 0]);
+    }
 
     #[test]
     fn player_glass_edge_stays_subdued_on_hdr() {

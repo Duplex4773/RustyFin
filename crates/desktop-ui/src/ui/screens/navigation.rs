@@ -419,6 +419,14 @@ impl Library {
             .size(px(1.)),
         );
         let height = NAV_HEIGHT + 48.;
+        let background = if matches!(screen, Screen::Discover)
+            && self.featured.get(self.hero).is_some()
+            && self.state.organizer.is_none()
+        {
+            DISCOVER_HERO_BG
+        } else {
+            BG
+        };
         div()
             .absolute()
             .top_0()
@@ -427,8 +435,8 @@ impl Library {
             .h(px(height))
             .bg(linear_gradient(
                 180.,
-                linear_color_stop(rgba((BG << 8) | (199. + 50. * docked) as u32), 0.22),
-                linear_color_stop(rgba(BG << 8), 1.),
+                linear_color_stop(rgba((background << 8) | (199. + 50. * docked) as u32), 0.22),
+                linear_color_stop(rgba(background << 8), 1.),
             ))
             .child(
                 div()
