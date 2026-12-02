@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.58 - 2026-12-02
+
+- Give the Linux desktop window the same application ID as its Flatpak launcher so Wayland and X11 desktops can match the running window to its icon.
+
 ## 0.1.57 - 2026-12-02
 
 - Smooth line-based mouse-wheel input, including partial notches, in desktop pages and playback menus. Keep touchpad scrolling direct and settle wheel motion without overshooting.

@@ -75,6 +75,8 @@ pub fn run(version: &'static str) -> anyhow::Result<()> {
                     ..Default::default()
                 },
                 |window, cx| {
+                    #[cfg(target_os = "linux")]
+                    window.set_app_id("io.github.Duplex4773.RustyFin");
                     let library = cx.new(|cx| ui::Library::new(window, cx));
                     cx.new(|cx| Root::new(library, window, cx))
                 },
