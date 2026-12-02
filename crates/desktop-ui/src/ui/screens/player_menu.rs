@@ -1004,13 +1004,14 @@ impl Library {
                     Some(rtx_selected),
                 )
                 .when(rtx_selected, |d| self.initial_menu_button(d))
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_click(cx.listener(move |s, _, w, cx| {
                     s.select_shader(
                         if rtx_selected {
                             Shader::Off
                         } else {
                             Shader::RtxVsr
                         },
+                        w,
                         cx,
                     );
                 })),
@@ -1039,7 +1040,9 @@ impl Library {
                     .when(selected, |d| {
                         d.child(icon("\u{e73e}", 16.).text_color(rgb(FOCUS)))
                     })
-                    .on_click(cx.listener(move |s, _, _, cx| s.select_shader(shader.clone(), cx)))
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.select_shader(shader.clone(), w, cx)),
+                    )
                     .into_any_element(),
             );
         }

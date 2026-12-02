@@ -13,30 +13,51 @@ use rustyfin_mpv::{Mpv as Client, OutputOptions};
 #[path = "../platform/linux/video.rs"]
 mod video;
 #[cfg(target_os = "linux")]
-pub(crate) use video::NeedsSdrStream;
+use video::direct_wayland::DirectWayland;
+#[cfg(target_os = "linux")]
+pub(crate) use video::{
+    NeedsSdrStream,
+    direct_wayland::{DirectWaylandFailure, wait_for_retirement},
+};
 
 pub struct Mpv {
     // libmpv requires the render context to be freed before the client.
     #[cfg(target_os = "linux")]
     video: Option<video::Video>,
-    client: Client,
+    client: Option<Client>,
+    #[cfg(target_os = "linux")]
+    direct: Option<DirectWayland>,
 }
 
 impl std::ops::Deref for Mpv {
     type Target = Client;
     fn deref(&self) -> &Client {
-        &self.client
+        self.client.as_ref().expect("live libmpv client")
     }
 }
 impl std::ops::DerefMut for Mpv {
     fn deref_mut(&mut self) -> &mut Client {
-        &mut self.client
+        self.client.as_mut().expect("live libmpv client")
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Mpv {
+    fn drop(&mut self) {
+        if let Some(host) = self.direct.take() {
+            let client = self.client.take().expect("live hosted libmpv client");
+            let lease = client.render_lease();
+            drop(client);
+            host.retire(lease);
+        }
     }
 }
 
 impl Mpv {
     pub fn open(
         #[cfg(windows)] hwnd: windows::Win32::Foundation::HWND,
+        #[cfg(target_os = "linux")] window: &gpui::Window,
+        #[cfg(target_os = "linux")] allow_direct: bool,
         request: &PlayRequest,
         settings: &MpvSettings,
         custom: &MpvConfig,
@@ -48,8 +69,6 @@ impl Mpv {
         #[cfg(windows)]
         let path = ["libmpv-2.dll", "mpv-2.dll"].iter().map(|name| exe.with_file_name(name)).find(|p| p.is_file())
             .context("Place the x64 libmpv DLL beside rustyfin.exe. scripts/Get-Mpv.ps1 installs it for a debug build.")?;
-        #[cfg(target_os = "linux")]
-        let path = "libmpv.so.2";
 
         let overrides = if request.audio_only {
             Vec::new()
@@ -117,6 +136,32 @@ impl Mpv {
         };
         #[cfg(windows)]
         let allow_passthrough = request.allow_passthrough && !resamples_audio;
+        #[cfg(windows)]
+        let library = unsafe { libloading::Library::new(path) }.context("Opening libmpv")?;
+        #[cfg(target_os = "linux")]
+        let (library, direct) = {
+            let library = open_linux_library(&exe)?;
+            let direct = if allow_direct
+                && request.seekable
+                && !request.audio_only
+                && std::env::var("RUSTYFIN_PRESENTER").as_deref() != Ok("opengl")
+                && settings.shader == crate::preferences::Shader::Off
+                && settings.scaling == crate::preferences::ScalingQuality::Standard
+                && overrides.is_empty()
+                && dolby_rendering(request) != video::DolbyRendering::RequiresReshaping
+            {
+                DirectWayland::new(window, &library, wake.clone()).map_err(DirectWaylandFailure)?
+            } else {
+                None
+            };
+            if direct.is_some() {
+                renderer_options.extend([
+                    ("vo".into(), "dmabuf-wayland".into()),
+                    ("hwdec".into(), "vaapi".into()),
+                ]);
+            }
+            (library, direct)
+        };
         renderer_options.extend(overrides);
         let output = OutputOptions {
             renderer_options,
@@ -129,50 +174,74 @@ impl Mpv {
             profile7_fel: request.route.mpv_profile7(),
         };
         // The native host owns the window and loads its trusted libmpv distribution.
-        let mut client = unsafe {
-            Client::initialize_hardware_video(
-                libloading::Library::new(path).context("Opening libmpv")?,
-                &request.original,
-                &settings,
-                output,
-            )?
+        let client = unsafe {
+            Client::initialize_hardware_video(library, &request.original, &settings, output)
         };
         #[cfg(target_os = "linux")]
-        let video = if request.audio_only {
+        let client = if direct.is_some() {
+            client.map_err(DirectWaylandFailure)?
+        } else {
+            client?
+        };
+        #[cfg(windows)]
+        let client = client?;
+        #[cfg(target_os = "linux")]
+        if let Some(host) = &direct {
+            host.bind(&client).map_err(DirectWaylandFailure)?;
+        }
+        #[cfg(target_os = "linux")]
+        let video = if request.audio_only || direct.is_some() {
             None
         } else {
             let (ctx, lib) = client.render_context_inputs();
             Some(video::Video::new(ctx, lib, wake, dolby_rendering(request))?)
         };
-        #[cfg(target_os = "linux")]
-        if video
-            .as_ref()
-            .is_some_and(video::Video::prefers_direct_nvdec)
-        {
-            client.prefer_direct_nvdec()?;
-        }
-        #[cfg(windows)]
-        client.load()?;
-        #[cfg(target_os = "linux")]
-        client
-            .load_with_shader_support(video.as_ref().is_some_and(video::Video::supports_shaders))?;
-        Ok(Self {
+        let mut player = Self {
             #[cfg(target_os = "linux")]
             video,
-            client,
-        })
+            client: Some(client),
+            #[cfg(target_os = "linux")]
+            direct,
+        };
+        #[cfg(windows)]
+        player.load()?;
+        #[cfg(target_os = "linux")]
+        {
+            if player
+                .video
+                .as_ref()
+                .is_some_and(video::Video::prefers_direct_nvdec)
+            {
+                player.prefer_direct_nvdec()?;
+            }
+            let shaders = player.supports_shaders();
+            let loaded = player.load_with_shader_support(shaders);
+            if player.uses_direct_wayland() {
+                loaded.map_err(DirectWaylandFailure)?;
+            } else {
+                loaded?;
+            }
+        }
+        Ok(player)
     }
     pub fn audio_device(&self, id: Option<&str>) -> Result<()> {
-        self.client.audio_device(&super::endpoints::mpv_name(id))
+        Client::audio_device(self, &super::endpoints::mpv_name(id))
     }
     #[cfg(target_os = "linux")]
     pub fn renderer_label(&self) -> String {
+        if self.uses_direct_wayland() {
+            return "mpv · dmabuf-wayland · direct decoder buffers".into();
+        }
         self.video
             .as_ref()
             .map_or_else(|| "mpv".into(), video::Video::label)
     }
     #[cfg(target_os = "linux")]
     pub fn route_notice(&self, request: &PlayRequest) -> Option<&'static str> {
+        if self.uses_direct_wayland() && matches!(request.route, crate::jellyfin::Route::Sdr { .. })
+        {
+            return Some("Wayland is managing this video’s output colour");
+        }
         if dolby_rendering(request) == video::DolbyRendering::CompatibleBase
             && self
                 .video
@@ -203,8 +272,70 @@ impl Mpv {
 
     #[cfg(target_os = "linux")]
     pub(super) fn render_update(&mut self) -> bool {
-        self.video.as_mut().is_some_and(video::Video::render_update)
+        // The native VO wakes GPUI only when the first frame can be revealed
+        // or when new geometry needs a commit of the parent surface.
+        self.direct.is_some() || self.video.as_mut().is_some_and(video::Video::render_update)
     }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn uses_direct_wayland(&self) -> bool {
+        self.direct.is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn direct_picture(&self) -> bool {
+        self.direct.as_ref().is_some_and(DirectWayland::visible)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn direct_layout(&self) -> Option<gpui::Canvas<()>> {
+        self.direct.as_ref().map(DirectWayland::layout)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn poll(&mut self, inspect_shader: bool) -> Result<rustyfin_mpv::Status> {
+        if let Some(host) = &self.direct {
+            host.check_failure().map_err(DirectWaylandFailure)?;
+        }
+        let inspect_shader = inspect_shader && self.supports_shaders();
+        let status = Client::poll(self, inspect_shader);
+        let Some(host) = &self.direct else {
+            return status;
+        };
+        host.check_failure().map_err(DirectWaylandFailure)?;
+        match status {
+            Ok(mut status) => {
+                let submitted = host.visible();
+                status.ready &= submitted;
+                status.video_presented &= submitted;
+                Ok(status)
+            }
+            Err(error)
+                if error.is::<rustyfin_mpv::VideoDecoderUnavailable>()
+                    || error.is::<rustyfin_mpv::HardwareVideoDecoderUnavailable>() =>
+            {
+                Err(DirectWaylandFailure(error).into())
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_linux_library(exe: &std::path::Path) -> Result<libloading::Library> {
+    let adjacent = exe.with_file_name("libmpv-rustyfin.so.2");
+    let configured = std::env::var_os("RUSTYFIN_WAYLAND_MPV")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute());
+    for path in configured.iter().chain(std::iter::once(&adjacent)) {
+        if path.is_file() {
+            if let Ok(library) = unsafe { libloading::Library::new(path) } {
+                return Ok(library);
+            }
+            eprintln!("Could not open the RustyFin libmpv build. Trying the system library.");
+        }
+    }
+    unsafe { libloading::Library::new("libmpv.so.2") }.context("Opening libmpv")
 }
 
 #[cfg(target_os = "linux")]

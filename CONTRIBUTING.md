@@ -15,7 +15,7 @@ Assign a bug by where the behavior originates. If “Apply to this series” cho
 
 Implement new desktop screens and interactions once in `crates/desktop-ui/src/ui`. A layout or glyph issue on both platforms belongs here. A Wayland surface that stays black while its player controls render belongs to Linux. The target-specific adapters live in `crates/desktop-ui/src/platform/{windows,linux}`. The shared player calls the appropriate backend. Keep Linux host changes in that boundary wherever possible. Bring a shared-screen change to Main / Windows with a screenshot, logical viewport, scale and reproduction.
 
-In the Linux worktree, merge the full shared desktop commit, including its core, GPUI patches and workspace lockfile. Build using the workspace path dependencies. Use the [desktop integration and parity guide](crates/desktop-ui/README.md) for native setup and the Wayland and X11 checks.
+In the Linux worktree, merge the full shared desktop commit, including its core, GPUI patches and workspace lockfile. Build using the workspace path dependencies. Use the [desktop integration and parity guide](crates/desktop-ui/README.md) for native setup and the Wayland and X11 checks. Linux packages build the [pinned libmpv presenter](vendor/mpv-wayland/README.md). Keep the patch, library and Rust host ABI matched when updating it.
 
 ## Shared player and downloads
 

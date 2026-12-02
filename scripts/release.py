@@ -172,7 +172,13 @@ def rust_environment(checkout, kind):
 
 def package_linux(checkout, artifact):
     target = checkout / "target/release"
-    files = {"rustyfin": target / "rustyfin", "LICENSE": checkout / "LICENSE"}
+    files = {
+        "rustyfin": target / "rustyfin",
+        "libmpv-rustyfin.so.2": target / "libmpv-rustyfin.so.2",
+        "LICENSE": checkout / "LICENSE",
+    }
+    mpv_recipe = checkout / "vendor/mpv-wayland"
+    files.update((f"vendor/mpv-wayland/{file.name}", file) for file in mpv_recipe.iterdir() if file.is_file())
     assets = checkout / "assets"
     shaders = assets / "shaders"
     if not shaders.is_dir():
@@ -247,6 +253,8 @@ def build_package(kind, checkout, temporary, env, version, hotfix):
                  capture=True, label="Linux executable version check").decode().strip()
     if actual != f"RustyFin {version}":
         raise ReleaseError("The Linux executable does not report the requested version.")
+    run(["bash", "vendor/mpv-wayland/build.sh", checkout / "target/release"], cwd=checkout,
+        env=env, label="RustyFin Wayland libmpv build")
     artifact = temporary / f"RustyFin-{version}-linux-x86_64.tar.gz"
     package_linux(checkout, artifact)
     return artifact

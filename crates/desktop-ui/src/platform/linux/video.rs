@@ -1,7 +1,9 @@
 use anyhow::{Result, ensure};
 
+#[path = "video/direct_wayland.rs"]
+pub(super) mod direct_wayland;
+
 use crate::player::software_video::SoftwareVideo;
-#[path = "video/software.rs"]
 use libloading::Library;
 use rustyfin_mpv::render::{Framebuffer, GlInit, OpenGlRenderer, RenderContext};
 use std::{

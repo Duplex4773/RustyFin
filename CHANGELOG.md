@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.54 - 2026-12-02
+
+- Prefer direct Wayland DMA-BUF presentation on compatible Linux hardware. The new libmpv path sends VA-API decoder buffers to the compositor below the embedded GPUI controls.
+- Keep caption buffers immutable while Wayland uses them, including around paused fullscreen changes. Preserve position, tracks and pause state when switching to the existing embedded renderer for shaders or presenter recovery.
+
 ## 0.1.53 - 2026-12-01
 
 - Let Automatic playback quality step down once during sustained buffering on remote Jellyfin connections. Keep the remote bitrate cap, current edition, tracks and playback position when switching.

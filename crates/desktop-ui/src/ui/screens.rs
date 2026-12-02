@@ -1751,13 +1751,16 @@ impl Render for Library {
                 }));
             let video = div().size_full().relative().flex().flex_col();
             #[cfg(target_os = "linux")]
-            let video = video.bg(gpui::black()).children(frame.map(|image| {
-                gpui::img(image)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Fill)
-            }));
+            let video = video
+                .when(!p.direct_picture(), |video| video.bg(gpui::black()))
+                .children(p.direct_layout())
+                .children(frame.map(|image| {
+                    gpui::img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Fill)
+                }));
             return root
                 .when(titlebar::visible(w), |d| d.child(titlebar::strip(w, cx)))
                 .child(

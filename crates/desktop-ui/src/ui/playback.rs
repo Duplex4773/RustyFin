@@ -400,11 +400,24 @@ impl Library {
         cx.notify();
     }
 
-    pub(super) fn select_shader(&mut self, shader: Shader, cx: &mut Context<Self>) {
+    pub(super) fn select_shader(
+        &mut self,
+        shader: Shader,
+        #[cfg_attr(windows, allow(unused_variables))] window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(player) = self.player.as_mut() else {
             return;
         };
-        match player.set_shader(shader.clone()) {
+        #[cfg(target_os = "linux")]
+        let result = if player.uses_direct_wayland() {
+            self.select_direct_wayland_shader(&shader, window, cx)
+        } else {
+            player.set_shader(shader.clone())
+        };
+        #[cfg(windows)]
+        let result = player.set_shader(shader.clone());
+        match result {
             Ok(()) => {
                 if let Shader::Custom(path) = &shader
                     && !self.prefs.mpv.custom_shaders.contains(path)
@@ -418,6 +431,44 @@ impl Library {
             Err(e) => self.controls.warning = format!("{e:#}"),
         }
         cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn select_direct_wayland_shader(
+        &mut self,
+        shader: &Shader,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if *shader == Shader::Off {
+            return Ok(());
+        }
+        if let Some(reason) = shader.disabled_reason() {
+            anyhow::bail!(reason);
+        }
+        if let Shader::Custom(path) = shader {
+            std::fs::File::open(path).context("Could not open the shader file")?;
+        }
+        let player = self.player.as_ref().context("No video is playing")?;
+        let mut request = player.opening_request.clone();
+        if player.status.ready && player.status.position.is_finite() {
+            request.restore_position(player.resume_state());
+        }
+        let panel_open = player.panel_open;
+        let result = self
+            .reopen_on_presenter(request.clone(), panel_open, false, window, cx)
+            .and_then(|()| {
+                self.player
+                    .as_mut()
+                    .context("Could not start the GPU shader renderer")?
+                    .set_shader(shader.clone())
+            });
+        if result.is_err()
+            && let Err(error) = self.reopen_on_presenter(request, panel_open, true, window, cx)
+        {
+            self.message = error.to_string();
+        }
+        result
     }
 
     pub(super) fn import_shader(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -444,12 +495,12 @@ impl Library {
                     .await
             }
             .await;
-            let _ = view.update_in(cx, |s, _, cx| {
+            let _ = view.update_in(cx, |s, w, cx| {
                 if !s.player.as_ref().is_some_and(|p| p.opened_at() == opened) {
                     return;
                 }
                 match result {
-                    Ok(Some(shader)) => s.select_shader(shader, cx),
+                    Ok(Some(shader)) => s.select_shader(shader, w, cx),
                     Ok(None) => {}
                     Err(e) => {
                         s.controls.warning = format!("Could not add the shader. {e:#}");

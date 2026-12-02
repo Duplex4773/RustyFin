@@ -250,9 +250,35 @@ fn minimum_scale(shader: &Shader) -> Option<f64> {
     })
 }
 
-pub struct Mpv {
+/// Keeps the native client and library live through asynchronous renderer retirement.
+#[doc(hidden)]
+pub struct RenderLease {
     handle: NonNull<c_void>,
     destroy: unsafe extern "C" fn(Handle),
+    library: Library,
+    source: rustyfin_core::jellyfin::OriginalPlayback,
+}
+
+// libmpv permits client and render API calls on distinct threads. The lease
+// owns only the handle lifetime, and does not expose client event polling.
+unsafe impl Send for RenderLease {}
+unsafe impl Sync for RenderLease {}
+
+impl RenderLease {
+    pub fn inputs(&self) -> (*mut c_void, &Library) {
+        (self.handle.as_ptr(), &self.library)
+    }
+}
+
+impl Drop for RenderLease {
+    fn drop(&mut self) {
+        unsafe { (self.destroy)(self.handle.as_ptr()) };
+    }
+}
+
+pub struct Mpv {
+    render_lease: std::sync::Arc<RenderLease>,
+    handle: NonNull<c_void>,
     command: Command,
     command_async: CommandAsync,
     property: GetProperty,
@@ -294,10 +320,8 @@ pub struct Mpv {
     profile7: bool,
     fel: Option<FelProbe>,
     selection: Option<(Option<i32>, Option<i32>, Option<url::Url>)>,
-    source: rustyfin_core::jellyfin::OriginalPlayback,
     startup_shader: Option<Shader>,
     shaders: std::path::PathBuf,
-    _library: Library,
 }
 
 /// mpv exhausted the local decoders for the selected video stream.
@@ -400,7 +424,6 @@ impl Mpv {
             let handle = NonNull::new(create()).context("Creating an mpv player")?;
             let mut player = Self {
                 handle,
-                destroy,
                 command,
                 command_async,
                 property,
@@ -458,14 +481,18 @@ impl Mpv {
                     },
                     request.external_subtitle.clone(),
                 )),
-                source: request.clone(), // Retain the live-stream lease until the renderer closes.
                 startup_shader: Some(if !cfg!(windows) && settings.shader == Shader::RtxVsr {
                     Shader::Off
                 } else {
                     settings.shader.clone()
                 }),
                 shaders: output.shader_directory,
-                _library: lib,
+                render_lease: std::sync::Arc::new(RenderLease {
+                    handle,
+                    destroy,
+                    library: lib,
+                    source: request.clone(),
+                }),
             };
             // The demuxer uses the larger of the local and network read-ahead targets.
             // Keep either target independent of initial playback and underrun recovery.
@@ -556,7 +583,7 @@ impl Mpv {
                 .iter()
                 .rev()
                 .find(|(key, _)| key == "vo")
-                .is_some_and(|(_, value)| value == "libmpv");
+                .is_some_and(|(_, value)| matches!(value.as_str(), "libmpv" | "dmabuf-wayland"));
             if embedded
                 && request.seekable
                 && request
@@ -650,7 +677,7 @@ impl Mpv {
             if embedded {
                 player.observed = Some(ObservedPlayback::register(
                     handle.as_ptr(),
-                    &player._library,
+                    &player.render_lease.library,
                     output.start_paused,
                 )?);
             }
@@ -660,7 +687,14 @@ impl Mpv {
 
     /// Borrow the native context for the host render API. Release render resources before dropping Mpv.
     pub fn render_context_inputs(&self) -> (*mut c_void, &Library) {
-        (self.handle.as_ptr(), &self._library)
+        self.render_lease.inputs()
+    }
+
+    /// Keep the client alive until a Linux render worker has retired.
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub fn render_lease(&self) -> std::sync::Arc<RenderLease> {
+        self.render_lease.clone()
     }
 
     /// Load the prepared stream once, after the host has attached its render context.
@@ -680,7 +714,7 @@ impl Mpv {
             check(unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) })?;
             self.hardware_startup.quiet_after_ready = true;
         }
-        if !self.source.audio_only && supports_shaders {
+        if !self.render_lease.source.audio_only && supports_shaders {
             self.read_scaling_defaults()?;
             check(unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) })?;
             if cfg!(target_os = "windows") && shader == Shader::RtxVsr {
@@ -697,7 +731,10 @@ impl Mpv {
                 self.set_scaling_active(true)?;
             }
         }
-        self.run_with_reply(LOAD_REPLY, &["loadfile", self.source.url.as_str()])?;
+        self.run_with_reply(
+            LOAD_REPLY,
+            &["loadfile", self.render_lease.source.url.as_str()],
+        )?;
         Ok(())
     }
 
@@ -960,7 +997,7 @@ impl Mpv {
                             self.handle_pipewire_bitstream_log(prefix, &message)?;
                         }
                         if !self.loaded
-                            && self.source.is_server_sdr()
+                            && self.render_lease.source.is_server_sdr()
                             && let Some(status) = open_failure::http_status(prefix, &message)
                         {
                             self.transcode_http_error = Some(status);
@@ -1102,7 +1139,10 @@ impl Mpv {
             bail!(HardwareVideoDecoderUnavailable);
         }
         if let Some((action, code)) = file_error {
-            if !self.loaded && code == LOADING_FAILED_ERROR && self.source.is_server_sdr() {
+            if !self.loaded
+                && code == LOADING_FAILED_ERROR
+                && self.render_lease.source.is_server_sdr()
+            {
                 bail!(open_failure::TranscodeOpenFailure(
                     self.transcode_http_error
                 ));
@@ -1424,12 +1464,13 @@ impl Mpv {
         index: i32,
     ) -> Result<()> {
         ensure!(
-            !self.source.is_server_sdr(),
+            !self.render_lease.source.is_server_sdr(),
             "Changing an embedded track on Jellyfin SDR playback requires a new stream."
         );
         // Jellyfin can number sidecars ahead of the original file streams. The file and
         // the server still agree on the order of embedded streams of each type.
         let mut server_indices: Vec<_> = self
+            .render_lease
             .source
             .source
             .media_streams
@@ -1567,12 +1608,6 @@ fn bitstream_refused(
 fn check(code: c_int) -> Result<()> {
     ensure!(code >= 0, "libmpv returned {code}");
     Ok(())
-}
-
-impl Drop for Mpv {
-    fn drop(&mut self) {
-        unsafe { (self.destroy)(self.handle.as_ptr()) };
-    }
 }
 
 #[cfg(test)]

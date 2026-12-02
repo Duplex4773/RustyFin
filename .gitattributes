@@ -1,0 +1,2 @@
+vendor/mpv-wayland/build.sh text eol=lf
+vendor/mpv-wayland/embedded-wayland.patch text eol=lf

@@ -36,11 +36,13 @@ The seekbar follows the renderer’s buffered ranges. mpv reserves a rewind allo
 
 ## Linux host boundary
 
-The Linux adapter uses the shared libmpv OpenGL bindings with EGL and presents a frame under the shared OSD. On NVIDIA OpenGL it prefers direct NVDEC and can fall back to hardware copy-back. A software renderer is available when a GPU context cannot be created. It currently outputs SDR and reads frames back into a GPUI image. Native HDR output and high-refresh playback performance need separate Linux hardware validation. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.
+The preferred Linux path uses the [RustyFin libmpv build](../../vendor/mpv-wayland/README.md) to present VA-API decoder buffers directly through Wayland DMA-BUF. The compositor owns scaling and colour management. The player remains embedded below the GPUI controls. In Playback Info, look for **dmabuf-wayland · direct decoder buffers**. The presenter publishes the actual playback bounds and retires its Wayland surfaces before their GPUI parent closes.
+
+X11, an ordinary system libmpv, unavailable compositor or decoder support, Dolby Vision reshaping, active shaders, and non-default mpv rendering overrides use the embedded fallback. On NVIDIA OpenGL it prefers direct NVDEC and can fall back to hardware copy-back. OpenGL or software rendering supplies an SDR image to GPUI. If the Wayland presenter fails during playback or the user enables a shader, RustyFin reopens the stream with its current position, tracks and pause state. Set `RUSTYFIN_PRESENTER=opengl` to compare the existing image path using the same library. Windows retains its Direct3D child window, Media Foundation Dolby Vision route, WASAPI, Credential Manager and Narrator adapter.
 
 **Settings → Video playback → Custom mpv settings** accepts supported `name=value` rendering, scaling and timing options, one per line. Lines starting with `#` are comments. Save to apply overrides to the next mpv video. The switch retains saved text when turned off, and overrides are kept in the local desktop profile separately from settings exports. RustyFin controls authenticated media, hardware-only video decoding, input and script loading. mpv validates the option values available in its installed build at playback startup. Specifying a custom spatial scaler takes precedence over the scaling quality preset.
 
-RustyFin applies these settings inside its own player and selects the video output. The Linux embedded renderer uses OpenGL or software rendering and has no display timing feedback for mpv’s display-synced modes. When a profile still has the 0.1.34 Wayland Vulkan example saved, RustyFin skips its output and display-sync lines and applies any compatible overrides.
+RustyFin applies these settings inside its own player and selects the video output. Custom rendering options apply on the embedded OpenGL or software path, which does not use display timing feedback for mpv’s display-synced modes. When a profile still has the 0.1.34 Wayland Vulkan example saved, RustyFin skips its output and display-sync lines and applies any compatible overrides.
 
 For Dolby Vision, Linux requests the embedded `gpu-next` backend when libmpv exposes renderer selection (client API 2.7 or newer). Legacy OpenGL can use the HDR10 base of Profile 7 and the compatible HDR10, HLG or SDR base of Profile 8. Sources that need Dolby Vision reshaping, such as Profile 5, request an H.264 SDR stream from the owning Jellyfin account if the local renderer cannot handle them. This requires video transcoding and tone mapping on that server. Offline Dolby Vision that needs reshaping requires a compatible local renderer.
 
@@ -48,7 +50,7 @@ Linux uses XDG data and cache directories, Secret Service through `secret-tool`,
 
 When Audio passthrough is enabled, embedded mpv keeps encoded audio on outputs that accept it. If output setup rejects that bitstream, mpv retries the same selected track as PCM in the current playback session. The volume control returns when a PCM output opens. The Stereo preset still starts in PCM.
 
-On Linux, libmpv signals when the embedded renderer has a frame to draw, including on the software rendering path. RustyFin continues polling playback and reporting progress independently. Captions, notices and control changes can redraw the overlay while the clock and seekbar normally update with the next video frame.
+On the Wayland DMA-BUF path, libmpv submits video and caption buffers independently of GPUI. It wakes GPUI when the first frame is available or when the parent window needs to commit a geometry change. The image fallback signals when a frame needs drawing. RustyFin continues polling and reporting progress on both paths.
 
 ### Isolate playback dock blur on Linux
 
@@ -63,7 +65,7 @@ cargo test --locked --manifest-path crates/core/Cargo.toml
 cargo tree --locked -p rustyfin-desktop-ui --target x86_64-unknown-linux-gnu
 ```
 
-Use a native Linux development environment with the Sonora GPUI X11 and Wayland build dependencies, EGL/OpenGL development libraries and a Vulkan-capable renderer. Playback needs `libmpv.so.2`; persisted sign-in needs an unlocked Secret Service collection.
+Use a native Linux development environment with the Sonora GPUI X11 and Wayland build dependencies, EGL/OpenGL development libraries and a Vulkan-capable renderer. Build the [patched libmpv](../../vendor/mpv-wayland/README.md) for the preferred Wayland path. A system `libmpv.so.2` can run the image fallback. Persisted sign-in needs an unlocked Secret Service collection.
 
 1. Open the same Jellyfin fixture and profile on Windows and Linux. Match the client area's logical size, desktop scale, selected item, artwork and motion state.
 2. Compare sign-in, Discover, Browse, Details, Settings and the playing and paused OSD. Check text wraps, poster bounds, focus rings, menus, font weight and missing icons at a windowed size and on a maximized 4K display. Allow minor glyph antialiasing and compositor shadow differences.

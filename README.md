@@ -19,6 +19,8 @@ RustyFin is a Jellyfin player with Windows x64 as its primary target. Sign in wi
 
 Each platform releases on its own schedule. The implementation chats hand the GitHub publishing chat the exact commit and verification results. A release handoff also includes the versioned package and build instructions. See the [publishing handoff](CONTRIBUTING.md#github-publishing) for the required details.
 
+On Linux, RustyFin prefers direct Wayland presentation on compatible systems when the RustyFin libmpv build is available. The video stays embedded below the player controls. [Linux playback and build requirements](crates/desktop-ui/README.md#linux-host-boundary)
+
 Windows and Linux share the [GPUI desktop UI](crates/desktop-ui/README.md). The [Rust core](crates/core/README.md) provides the catalog, Discover feed state, account routing, offline state and playback session rules. The [shared libmpv client](crates/mpv/README.md) handles embedded track selection, render bindings and shader diagnostics. Each host owns its display, audio devices, credentials and playback surface.
 
 ## Windows installer

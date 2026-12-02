@@ -19,6 +19,8 @@ RustyFin targets Jellyfin on Windows. This comparison uses the [Plezy feature li
 
 Windows and Linux prefer hardware-decoded Direct Play. For online movies and episodes, a hardware compatibility check can request a Jellyfin SDR transcode before opening an unsupported source. Video playback settings offer H.264 or H.265 with AAC and per-codec AV1 and HEVC transcode overrides. [Desktop playback fallback](crates/desktop-ui/README.md#playback-fallback)
 
+On compatible Linux Wayland systems, RustyFin’s libmpv build presents VA-API decoder buffers directly below the embedded controls. The image renderer covers X11, shaders and incompatible displays or video paths. [Linux playback](crates/desktop-ui/README.md#linux-host-boundary)
+
 ## Verification
 
 The [shared headless fixture](crates/mpv/README.md#fixture-and-checks) exercises embedded track switches, Watch credits, server-scoped reports and software video rendering independently of the desktop window.

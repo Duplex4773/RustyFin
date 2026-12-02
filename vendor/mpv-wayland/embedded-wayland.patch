@@ -1,0 +1,1790 @@
+diff --git a/common/global.h b/common/global.h
+index 6cdbea5..3a32568 100644
+--- a/common/global.h
++++ b/common/global.h
+@@ -12,6 +12,7 @@ struct mpv_global {
+     struct stats_base *stats;
+     struct demux_packet_pool *packet_pool;
+     struct curl_ctx *curl;
++    struct rustyfin_wayland_host *rustyfin_wayland_host;
+ };
+
+ #endif
+diff --git a/player/client.c b/player/client.c
+index de977a9..7364552 100644
+--- a/player/client.c
++++ b/player/client.c
+@@ -1064,6 +1064,26 @@ int mpv_set_option(mpv_handle *ctx, const char *name, mpv_format format,
+     }
+ }
+
++#if HAVE_DMABUF_WAYLAND
++#include "video/out/rustyfin_wayland_host.h"
++
++MPV_EXPORT int mpv_rustyfin_wayland_host_v2(mpv_handle *ctx,
++    struct rustyfin_wayland_host *host, size_t host_size)
++{
++    if (!ctx || !host || host_size != sizeof(*host) ||
++        !host->display || !host->parent || !host->notify)
++        return MPV_ERROR_INVALID_PARAMETER;
++    lock_core(ctx);
++    int result = MPV_ERROR_INVALID_PARAMETER;
++    if (!ctx->mpctx->playing && !ctx->mpctx->global->rustyfin_wayland_host) {
++        ctx->mpctx->global->rustyfin_wayland_host = host;
++        result = 0;
++    }
++    unlock_core(ctx);
++    return result;
++}
++#endif
++
+ int mpv_set_option_string(mpv_handle *ctx, const char *name, const char *data)
+ {
+     return mpv_set_option(ctx, name, MPV_FORMAT_STRING, &data);
+diff --git a/player/video.c b/player/video.c
+index a4fb7e6..279646a 100644
+--- a/player/video.c
++++ b/player/video.c
+@@ -596,6 +596,13 @@ static int video_output_image(struct MPContext *mpctx, bool *logical_eof)
+         *logical_eof = true;
+     }
+
++    // A buffered VO can keep presenting frames already available while the
++    // decoder replenishes its desired lookahead. Keep a following frame for
++    // duration calculation and preserve the normal seek/startup behavior.
++    if (r == VD_WAIT && mpctx->video_status == STATUS_PLAYING &&
++        mpctx->video_out->allow_partial_lookahead && mpctx->num_next_frames >= 2)
++        return VD_NEW_FRAME;
++
+     return have_new_frame(mpctx, r <= 0) ? VD_NEW_FRAME : r;
+ }
+
+diff --git a/video/out/rustyfin_wayland_host.h b/video/out/rustyfin_wayland_host.h
+new file mode 100644
+index 0000000..cba6ce8
+--- /dev/null
++++ b/video/out/rustyfin_wayland_host.h
+@@ -0,0 +1,38 @@
++/* Private host interface for the embedded RustyFin dmabuf-wayland build.
++ * The host keeps the Wayland connection, parent and this record alive until
++ * mpv_terminate_destroy() returns. RustyFin drives the parent surface, and
++ * the VO owns only the child hierarchy and its private event queue.
++ */
++#ifndef MPV_RUSTYFIN_WAYLAND_HOST_H
++#define MPV_RUSTYFIN_WAYLAND_HOST_H
++
++#include <stdatomic.h>
++#include <stdbool.h>
++#include <stdint.h>
++
++#include "mpv/client.h"
++
++struct rustyfin_wayland_host {
++    struct wl_display *display;
++    struct wl_surface *parent;
++    _Atomic uint32_t bounds_serial;
++    _Atomic int left, top, width, height, scale_120;
++    _Atomic int submitted;
++    _Atomic int failure;
++    void (*notify)(const struct rustyfin_wayland_host *host);
++    bool trace;
++};
++
++enum rustyfin_wayland_failure {
++    RF_WL_INIT = 1,
++    RF_WL_FORMAT,
++    RF_WL_IMPORT,
++    RF_WL_COLOR,
++    RF_WL_ACQUIRE,
++};
++
++// Attach once before issuing the first loadfile command.
++MPV_EXPORT int mpv_rustyfin_wayland_host_v2(mpv_handle *ctx,
++    struct rustyfin_wayland_host *host, size_t host_size);
++
++#endif
+diff --git a/video/out/vo.c b/video/out/vo.c
+index c90a55c..e5e14bb 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -158,6 +158,7 @@ struct vo_internal {
+
+     int64_t flip_queue_offset; // queue flip events at most this much in advance
+     int64_t timing_offset;     // same (but from options; not VO configured)
++    int64_t frame_drop_grace;  // extra time allowed before a timed frame expires
+
+     int64_t delayed_count;
+     int64_t drop_count;
+@@ -956,7 +957,7 @@ static bool render_frame(struct vo *vo)
+     int64_t target = frame->display_synced ? 0 : pts - in->flip_queue_offset;
+
+     // "normal" strict drop threshold.
+-    in->dropped_frame = duration >= 0 && end_time < now;
++    in->dropped_frame = duration >= 0 && end_time + in->frame_drop_grace < now;
+
+     in->dropped_frame &= !frame->display_synced;
+     in->dropped_frame &= !(vo->driver->caps & VO_CAP_FRAMEDROP);
+@@ -1346,6 +1347,14 @@ void vo_set_queue_params(struct vo *vo, int64_t offset_ns, int num_req_frames,
+     mp_mutex_unlock(&in->lock);
+ }
+
++void vo_set_frame_drop_grace(struct vo *vo, int64_t grace_ns)
++{
++    struct vo_internal *in = vo->in;
++    mp_mutex_lock(&in->lock);
++    in->frame_drop_grace = grace_ns;
++    mp_mutex_unlock(&in->lock);
++}
++
+ int vo_get_num_req_frames(struct vo *vo)
+ {
+     struct vo_internal *in = vo->in;
+diff --git a/video/out/vo.h b/video/out/vo.h
+index f24918d..04165ca 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -482,6 +482,8 @@ struct vo {
+     // --- The following fields are generally only changed during initialization.
+
+     bool probing;
++    // The VO can submit a frame with less than its normal lookahead.
++    bool allow_partial_lookahead;
+
+     // --- The following fields are only changed with vo_reconfig(), and can
+     //     be accessed unsynchronized (read-only).
+@@ -551,6 +553,7 @@ int vo_query_and_reset_events(struct vo *vo, int events);
+ struct mp_image *vo_get_current_frame(struct vo *vo);
+ void vo_set_queue_params(struct vo *vo, int64_t offset_ns, int num_req_frames,
+                          int num_frame_refs);
++void vo_set_frame_drop_grace(struct vo *vo, int64_t grace_ns);
+ int vo_get_num_req_frames(struct vo *vo);
+ int vo_get_num_frame_refs(struct vo *vo);
+ double vo_get_vsync_interval(struct vo *vo);
+diff --git a/video/out/vo_dmabuf_wayland.c b/video/out/vo_dmabuf_wayland.c
+index f8d0c89..9f16b5e 100644
+--- a/video/out/vo_dmabuf_wayland.c
++++ b/video/out/vo_dmabuf_wayland.c
+@@ -15,6 +15,7 @@
+  * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
+  */
+
++#include <limits.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
+ #include "config.h"
+@@ -30,12 +31,15 @@
+ #include "gpu/hwdec.h"
+ #include "gpu/video.h"
+ #include "mpv_talloc.h"
++#include "osdep/timer.h"
+ #include "present_sync.h"
+ #include "sub/draw_bmp.h"
++#include "sub/osd.h"
+ #include "video/fmt-conversion.h"
+ #include "video/mp_image.h"
+ #include "vo.h"
+ #include "wayland_common.h"
++#include "rustyfin_wayland_host.h"
+ #include "wldmabuf/ra_wldmabuf.h"
+
+ #if HAVE_VAAPI
+@@ -50,6 +54,8 @@
+ // We need at least enough buffers to avoid a
+ // flickering artifact in certain formats.
+ #define WL_BUFFERS_WANTED 15
++#define HOST_BUFFER_CACHE_LIMIT 32
++#define OSD_BUFFER_COUNT 3
+
+ enum hwdec_type {
+     HWDEC_NONE,
+@@ -65,6 +71,7 @@ struct buffer {
+
+     uint32_t drm_format;
+     uintptr_t id;
++    bool retiring;
+ };
+
+ struct osd_buffer {
+@@ -72,6 +79,7 @@ struct osd_buffer {
+     struct wl_buffer *buffer;
+     struct wl_list link;
+     struct mp_image image;
++    struct mp_rect contents;
+     bool attached;
+ };
+
+@@ -95,13 +103,24 @@ struct priv {
+     int osd_shm_stride;
+     int osd_shm_height;
+     bool osd_surface_is_mapped;
+-    bool osd_surface_has_contents;
++    bool osd_update_pending;
+
+     struct mp_draw_sub_cache *osd_cache;
+     struct mp_osd_res screen_osd_res;
+
+     bool destroy_buffers;
+     bool force_window;
++    bool host_attached;
++    bool host_layout_pending;
++    uint64_t host_frame_id;
++    double host_media_pts;
++    int64_t host_target_ns;
++    bool host_color_logged;
++    bool host_subtitles_logged;
++    unsigned host_sync_count;
++    unsigned host_sync_slow;
++    int64_t host_sync_total_ns;
++    int64_t host_sync_max_ns;
+     enum hwdec_type hwdec_type;
+
+     struct mp_image_params target_params;
+@@ -109,10 +128,20 @@ struct priv {
+     uint64_t drm_modifier;
+ };
+
++static void free_buffer(struct buffer *buf)
++{
++    wl_list_remove(&buf->link);
++    talloc_free(buf->frame);
++    wl_buffer_destroy(buf->buffer);
++    talloc_free(buf);
++}
++
+ static void buffer_handle_release(void *data, struct wl_buffer *wl_buffer)
+ {
+     struct buffer *buf = data;
+-    if (buf->frame) {
++    if (buf->retiring) {
++        free_buffer(buf);
++    } else if (buf->frame) {
+         talloc_free(buf->frame);
+         buf->frame = NULL;
+     }
+@@ -125,7 +154,10 @@ static const struct wl_buffer_listener buffer_listener = {
+ static void osd_buffer_handle_release(void *data, struct wl_buffer *wl_buffer)
+ {
+     struct osd_buffer *osd_buf = data;
++    struct priv *p = osd_buf->vo->priv;
+     osd_buf->attached = false;
++    if (p->osd_update_pending)
++        osd_buf->vo->want_redraw = true;
+ }
+
+ static const struct wl_buffer_listener osd_buffer_listener = {
+@@ -149,6 +181,32 @@ static uintptr_t vaapi_surface_id(struct mp_image *src)
+     return id;
+ }
+
++#if HAVE_VAAPI
++static bool host_acquire_vaapi(struct vo *vo, struct mp_image *image)
++{
++    struct priv *p = vo->priv;
++    struct vo_wayland_state *wl = vo->wl;
++    VADisplay display = ra_get_native_resource(p->ctx->ra, "VADisplay");
++    // Exporting a VA surface does not synchronize decoder writes. Wait on
++    // mpv's VO thread before handing the compositor its read lease.
++    int64_t before = wl->rustyfin->trace ? mp_time_ns() : 0;
++    VAStatus status = vaSyncSurface(display, vaapi_surface_id(image));
++    if (before) {
++        int64_t elapsed = mp_time_ns() - before;
++        p->host_sync_count++;
++        p->host_sync_total_ns += elapsed;
++        p->host_sync_max_ns = MPMAX(p->host_sync_max_ns, elapsed);
++        p->host_sync_slow += elapsed > MP_TIME_MS_TO_NS(8);
++    }
++    if (status == VA_STATUS_SUCCESS)
++        return true;
++
++    vo_wayland_host_trace(wl, "direct_acquire_error va_status=%d\n", status);
++    vo_wayland_host_failure(wl, RF_WL_ACQUIRE);
++    return false;
++}
++#endif
++
+ static bool vaapi_drm_format(struct vo *vo, struct mp_image *src)
+ {
+     bool format = false;
+@@ -303,13 +361,13 @@ static struct buffer *buffer_check(struct vo *vo, struct vo_frame *frame)
+     struct priv *p = vo->priv;
+
+     /* Make more buffers if we're not at the desired amount yet. */
+-    if (wl_list_length(&p->buffer_list) < WL_BUFFERS_WANTED)
++    if (!vo->wl->rustyfin && wl_list_length(&p->buffer_list) < WL_BUFFERS_WANTED)
+         goto done;
+
+     uintptr_t id = surface_id(vo, frame->current);
+     struct buffer *buf;
+     wl_list_for_each(buf, &p->buffer_list, link) {
+-        if (buf->id == id) {
++        if (!buf->retiring && buf->id == id) {
+             if (buf->frame)
+                 talloc_free(buf->frame);
+             buf->frame = frame;
+@@ -321,11 +379,41 @@ done:
+     return NULL;
+ }
+
++static void host_buffer_created(void *data, struct zwp_linux_buffer_params_v1 *params,
++                                struct wl_buffer *buffer)
++{
++    struct buffer *buf = data;
++    buf->buffer = buffer;
++}
++
++static void host_buffer_failed(void *data, struct zwp_linux_buffer_params_v1 *params)
++{
++    // Leave buf->buffer NULL. The VO reports a fallible import to its host.
++}
++
++static const struct zwp_linux_buffer_params_v1_listener host_buffer_listener = {
++    .created = host_buffer_created,
++    .failed = host_buffer_failed,
++};
++
+ static struct buffer *buffer_create(struct vo *vo, struct vo_frame *frame)
+ {
+     struct vo_wayland_state *wl = vo->wl;
+     struct priv *p = vo->priv;
+
++    if (wl->rustyfin && wl_list_length(&p->buffer_list) >= HOST_BUFFER_CACHE_LIMIT) {
++        struct buffer *old;
++        wl_list_for_each(old, &p->buffer_list, link) {
++            if (!old->frame) {
++                free_buffer(old);
++                goto allocate;
++            }
++        }
++        talloc_free(frame);
++        return NULL;
++    }
++
++allocate:;
+     struct buffer *buf = talloc_zero(vo, struct buffer);
+     buf->vo = vo;
+     buf->frame = frame;
+@@ -347,8 +435,16 @@ static struct buffer *buffer_create(struct vo *vo, struct vo_frame *frame)
+     if (!buf->drm_format)
+         goto err;
+
+-    buf->buffer = zwp_linux_buffer_params_v1_create_immed(params, image->params.w, image->params.h,
+-                                                          buf->drm_format, 0);
++    if (wl->rustyfin) {
++        zwp_linux_buffer_params_v1_add_listener(params, &host_buffer_listener, buf);
++        zwp_linux_buffer_params_v1_create(params, image->params.w, image->params.h,
++                                        buf->drm_format, 0);
++        if (vo_wayland_host_roundtrip(wl) < 0)
++            goto err;
++    } else {
++        buf->buffer = zwp_linux_buffer_params_v1_create_immed(params, image->params.w, image->params.h,
++                                                              buf->drm_format, 0);
++    }
+     if (!buf->buffer)
+         goto err;
+     zwp_linux_buffer_params_v1_destroy(params);
+@@ -358,6 +454,8 @@ static struct buffer *buffer_create(struct vo *vo, struct vo_frame *frame)
+ err:
+     if (params)
+         zwp_linux_buffer_params_v1_destroy(params);
++    if (buf->buffer)
++        wl_buffer_destroy(buf->buffer);
+     talloc_free(buf->frame);
+     talloc_free(buf);
+     return NULL;
+@@ -374,22 +472,19 @@ static struct buffer *buffer_get(struct vo *vo, struct vo_frame *frame)
+     }
+ }
+
+-static void destroy_buffers(struct vo *vo)
++static void destroy_buffers(struct vo *vo, bool shutdown)
+ {
+     struct priv *p = vo->priv;
+     struct buffer *buf, *tmp;
+     p->destroy_buffers = false;
+     wl_list_for_each_safe(buf, tmp, &p->buffer_list, link) {
+-        wl_list_remove(&buf->link);
+-        if (buf->frame) {
+-            talloc_free(buf->frame);
+-            buf->frame = NULL;
+-        }
+-        if (buf->buffer) {
+-            wl_buffer_destroy(buf->buffer);
+-            buf->buffer = NULL;
++        if (!shutdown && vo->wl->rustyfin && buf->frame) {
++            // A seek or reconfigure can recycle decoder surfaces. Keep
++            // the frame lease until KWin releases the submitted buffer.
++            buf->retiring = true;
++            continue;
+         }
+-        talloc_free(buf);
++        free_buffer(buf);
+     }
+ }
+
+@@ -436,20 +531,19 @@ static struct osd_buffer *osd_buffer_check(struct vo *vo)
+     return NULL;
+ }
+
+-static struct osd_buffer *osd_buffer_create(struct vo *vo)
++static struct osd_buffer *osd_buffer_create(struct vo *vo, int slot)
+ {
+     struct priv *p = vo->priv;
+-
+-    if (!p->osd_shm_pool)
+-        return NULL;
++    size_t offset = slot * (p->osd_shm_size / OSD_BUFFER_COUNT);
+
+     struct osd_buffer *osd_buf = talloc_zero(vo, struct osd_buffer);
+
+     osd_buf->vo = vo;
++    mp_image_setfmt(&osd_buf->image, IMGFMT_BGRA);
+     mp_image_set_size(&osd_buf->image, p->osd_shm_width, p->osd_shm_height);
+-    osd_buf->image.planes[0] = p->osd_shm_data;
++    osd_buf->image.planes[0] = p->osd_shm_data + offset;
+     osd_buf->image.stride[0] = p->osd_shm_stride;
+-    osd_buf->buffer = wl_shm_pool_create_buffer(p->osd_shm_pool, 0,
++    osd_buf->buffer = wl_shm_pool_create_buffer(p->osd_shm_pool, offset,
+                                                 p->osd_shm_width, p->osd_shm_height,
+                                                 p->osd_shm_stride, WL_SHM_FORMAT_ARGB8888);
+
+@@ -460,17 +554,20 @@ static struct osd_buffer *osd_buffer_create(struct vo *vo)
+
+     wl_list_insert(&p->osd_buffer_list, &osd_buf->link);
+     wl_buffer_add_listener(osd_buf->buffer, &osd_buffer_listener, osd_buf);
++    vo_wayland_host_trace(vo->wl, "direct_subtitle_buffer slot=%d offset=%zu bytes=%zu\n",
++                         slot, offset, p->osd_shm_size / OSD_BUFFER_COUNT);
+     return osd_buf;
+ }
+
+ static struct osd_buffer *osd_buffer_get(struct vo *vo)
+ {
+     struct osd_buffer *osd_buf = osd_buffer_check(vo);
+-    if (osd_buf) {
++    if (osd_buf)
+         return osd_buf;
+-    } else {
+-        return osd_buffer_create(vo);
+-    }
++
++    struct priv *p = vo->priv;
++    int slot = wl_list_length(&p->osd_buffer_list);
++    return slot < OSD_BUFFER_COUNT ? osd_buffer_create(vo, slot) : NULL;
+ }
+
+ static void create_osd_shm_pool(struct vo *vo)
+@@ -478,8 +575,10 @@ static void create_osd_shm_pool(struct vo *vo)
+     struct vo_wayland_state *wl = vo->wl;
+     struct priv *p = vo->priv;
+
+-    int stride = MP_ALIGN_UP(vo->dwidth * 4, MP_IMAGE_BYTE_ALIGN);
+-    size_t size = vo->dheight * stride;
++    size_t stride = MP_ALIGN_UP((size_t)vo->dwidth * 4, MP_IMAGE_BYTE_ALIGN);
++    if (vo->dheight > INT_MAX / stride / OSD_BUFFER_COUNT)
++        return;
++    size_t size = vo->dheight * stride * OSD_BUFFER_COUNT;
+     int fd = vo_wayland_allocate_memfd(vo, size);
+     if (fd < 0)
+         return;
+@@ -491,14 +590,14 @@ static void create_osd_shm_pool(struct vo *vo)
+         goto error2;
+     close(fd);
+
+-    destroy_osd_shm_pool(vo);
+-
+     p->osd_shm_pool = pool;
+     p->osd_shm_width = vo->dwidth;
+     p->osd_shm_height = vo->dheight;
+     p->osd_shm_stride = stride;
+     p->osd_shm_data = data;
+     p->osd_shm_size = size;
++    vo_wayland_host_trace(wl, "direct_subtitle_pool width=%d height=%d slots=%d\n",
++                         vo->dwidth, vo->dheight, OSD_BUFFER_COUNT);
+     return;
+
+ error2:
+@@ -523,6 +622,27 @@ static void set_viewport_source(struct vo *vo, struct mp_rect src)
+     }
+ }
+
++static void layout_hosted_surfaces(struct vo_wayland_state *wl, struct mp_rect dst)
++{
++    int width = mp_rect_w(wl->host_bounds);
++    int height = mp_rect_h(wl->host_bounds);
++    double scale = wl->scaling_factor;
++    // Round both edges of the destination. Rounding the origin and extent
++    // independently can put an edge past the host at fractional scales.
++    int left = MPCLAMP(lround(dst.x0 / scale), 0, width - 1);
++    int top = MPCLAMP(lround(dst.y0 / scale), 0, height - 1);
++    int right = MPCLAMP(lround(dst.x1 / scale), left + 1, width);
++    int bottom = MPCLAMP(lround(dst.y1 / scale), top + 1, height);
++
++    wp_viewport_set_destination(wl->viewport, width, height);
++    wp_viewport_set_destination(wl->video_viewport, right - left, bottom - top);
++    wl_subsurface_set_position(wl->video_subsurface, left, top);
++    wp_viewport_set_destination(wl->osd_viewport, width, height);
++    wl_subsurface_set_position(wl->osd_subsurface, -left, -top);
++    vo_wayland_host_trace(wl, "direct_viewports video_x=%d video_y=%d video_width=%d video_height=%d osd_width=%d osd_height=%d\n",
++                         left, top, right - left, bottom - top, width, height);
++}
++
+ static void resize(struct vo *vo)
+ {
+     struct vo_wayland_state *wl = vo->wl;
+@@ -543,28 +663,36 @@ static void resize(struct vo *vo)
+     vo->dwidth = width;
+     vo->dheight = height;
+
+-    if (!p->osd_shm_pool || p->osd_shm_width != width || p->osd_shm_height != height)
+-        create_osd_shm_pool(vo);
++    if (p->osd_shm_pool && (p->osd_shm_width != width || p->osd_shm_height != height)) {
++        destroy_osd_shm_pool(vo);
++        p->osd_update_pending = true;
++    }
+
+-    // top level viewport is calculated with pan set to zero
+-    vo->opts->pan_x = 0;
+-    vo->opts->pan_y = 0;
+-    vo_get_src_dst_rects(vo, &src, &dst, &p->screen_osd_res);
+-    int window_w = MPMAX(0, p->screen_osd_res.ml + p->screen_osd_res.mr) + mp_rect_w(dst);
+-    int window_h = MPMAX(0, p->screen_osd_res.mt + p->screen_osd_res.mb) + mp_rect_h(dst);
+-    wp_viewport_set_destination(wl->viewport, lround(window_w / wl->scaling_factor),
+-                                lround(window_h / wl->scaling_factor));
+-
+-    //now we restore pan for video viewport calculation
+-    vo->opts->pan_x = opts->pan_x;
+-    vo->opts->pan_y = opts->pan_y;
+-    vo_get_src_dst_rects(vo, &src, &dst, &p->screen_osd_res);
+-    wp_viewport_set_destination(wl->video_viewport, lround(mp_rect_w(dst) / wl->scaling_factor),
+-                                                    lround(mp_rect_h(dst) / wl->scaling_factor));
+-    wl_subsurface_set_position(wl->video_subsurface, lround(dst.x0 / wl->scaling_factor), lround(dst.y0 / wl->scaling_factor));
+-    wp_viewport_set_destination(wl->osd_viewport, lround(vo->dwidth / wl->scaling_factor),
+-                                                  lround(vo->dheight / wl->scaling_factor));
+-    wl_subsurface_set_position(wl->osd_subsurface, lround((0 - dst.x0) / wl->scaling_factor), lround((0 - dst.y0) / wl->scaling_factor));
++    if (wl->rustyfin) {
++        vo_get_src_dst_rects(vo, &src, &dst, &p->screen_osd_res);
++        layout_hosted_surfaces(wl, dst);
++        p->host_layout_pending = true;
++    } else {
++        // top level viewport is calculated with pan set to zero
++        vo->opts->pan_x = 0;
++        vo->opts->pan_y = 0;
++        vo_get_src_dst_rects(vo, &src, &dst, &p->screen_osd_res);
++        int window_w = MPMAX(0, p->screen_osd_res.ml + p->screen_osd_res.mr) + mp_rect_w(dst);
++        int window_h = MPMAX(0, p->screen_osd_res.mt + p->screen_osd_res.mb) + mp_rect_h(dst);
++        wp_viewport_set_destination(wl->viewport, lround(window_w / wl->scaling_factor),
++                                    lround(window_h / wl->scaling_factor));
++
++        //now we restore pan for video viewport calculation
++        vo->opts->pan_x = opts->pan_x;
++        vo->opts->pan_y = opts->pan_y;
++        vo_get_src_dst_rects(vo, &src, &dst, &p->screen_osd_res);
++        wp_viewport_set_destination(wl->video_viewport, lround(mp_rect_w(dst) / wl->scaling_factor),
++                                                        lround(mp_rect_h(dst) / wl->scaling_factor));
++        wl_subsurface_set_position(wl->video_subsurface, lround(dst.x0 / wl->scaling_factor), lround(dst.y0 / wl->scaling_factor));
++        wp_viewport_set_destination(wl->osd_viewport, lround(vo->dwidth / wl->scaling_factor),
++                                                      lround(vo->dheight / wl->scaling_factor));
++        wl_subsurface_set_position(wl->osd_subsurface, lround((0 - dst.x0) / wl->scaling_factor), lround((0 - dst.y0) / wl->scaling_factor));
++    }
+     set_viewport_source(vo, src);
+
+     mp_mutex_lock(&vo->params_mutex);
+@@ -577,48 +705,73 @@ static void resize(struct vo *vo)
+     vo->want_redraw = true;
+ }
+
+-static bool draw_osd(struct vo *vo, struct mp_image *cur, double pts)
++static void draw_osd(struct vo *vo, double pts)
+ {
+     struct priv *p = vo->priv;
+-    struct mp_osd_res *res = &p->screen_osd_res;
+-    bool draw = false;
++    struct vo_wayland_state *wl = vo->wl;
+
+-    struct sub_bitmap_list *sbs = osd_render(vo->osd, *res, pts, 0, mp_draw_sub_formats);
++    // RustyFin owns the playback controls and notices. Keep mpv's captions.
++    int flags = wl->rustyfin ? OSD_DRAW_SUB_ONLY : 0;
++    struct sub_bitmap_list *sbs = osd_render(vo->osd, p->screen_osd_res, pts,
++                                            flags, mp_draw_sub_formats);
+
+     if (!sbs)
+-        return draw;
++        return;
+
+-    struct mp_rect act_rc[1], mod_rc[64];
++    struct mp_rect active, modified;
+     int num_act_rc = 0, num_mod_rc = 0;
+
+     if (!p->osd_cache)
+         p->osd_cache = mp_draw_sub_alloc(p, vo->global);
+
+-    struct mp_image *osd = mp_draw_sub_overlay(p->osd_cache, sbs, act_rc,
+-                                               MP_ARRAY_SIZE(act_rc), &num_act_rc,
+-                                               mod_rc, MP_ARRAY_SIZE(mod_rc), &num_mod_rc);
+-
+-    p->osd_surface_has_contents = num_act_rc > 0;
+-
+-    if (!osd || !num_mod_rc)
+-        goto done;
+-
+-    for (int n = 0; n < num_mod_rc; n++) {
+-        struct mp_rect rc = mod_rc[n];
+-
+-        int rw = mp_rect_w(rc);
+-        int rh = mp_rect_h(rc);
++    struct mp_image *osd = mp_draw_sub_overlay(p->osd_cache, sbs, &active, 1,
++                                               &num_act_rc, &modified, 1, &num_mod_rc);
++    talloc_free(sbs);
++    if (!osd || !num_act_rc)
++        goto clear;
+
+-        void *src = mp_image_pixel_ptr(osd, 0, rc.x0, rc.y0);
+-        void *dst = cur->planes[0] + rc.x0 * 4 + rc.y0 * cur->stride[0];
++    p->osd_update_pending |= num_mod_rc > 0;
++    if (!p->osd_update_pending)
++        return;
++    if (!p->osd_shm_pool) {
++        create_osd_shm_pool(vo);
++        if (!p->osd_shm_pool)
++            goto clear;
++    }
+
+-        memcpy_pic(dst, src, rw * 4, rh, cur->stride[0], osd->stride[0]);
++    // KWin can read a committed wl_buffer until its release. Each slot uses
++    // a separate range of the pool, with its own previous caption to clear.
++    struct osd_buffer *buf = osd_buffer_get(vo);
++    if (!buf)
++        return;
++    struct mp_image *image = &buf->image;
++    if (mp_rect_w(buf->contents) > 0)
++        mp_image_clear_rc(image, buf->contents);
++    void *src = mp_image_pixel_ptr(osd, 0, active.x0, active.y0);
++    void *dst = mp_image_pixel_ptr(image, 0, active.x0, active.y0);
++    memcpy_pic(dst, src, mp_rect_w(active) * 4, mp_rect_h(active),
++               image->stride[0], osd->stride[0]);
++    buf->contents = active;
++    wl_surface_attach(wl->osd_surface, buf->buffer, 0, 0);
++    wl_surface_damage_buffer(wl->osd_surface, 0, 0, image->w, image->h);
++    buf->attached = true;
++    p->osd_surface_is_mapped = true;
++    p->osd_update_pending = false;
++    vo_wayland_host_trace(wl, "direct_subtitle_update offset=%zu\n",
++                         (size_t)(image->planes[0] - p->osd_shm_data));
++    if (wl->rustyfin && wl->rustyfin->trace && !p->host_subtitles_logged) {
++        vo_wayland_host_trace(wl, "direct_subtitles_rendered=true\n");
++        p->host_subtitles_logged = true;
+     }
++    return;
+
+-    draw = true;
+-done:
+-    talloc_free(sbs);
+-    return draw;
++clear:
++    if (p->osd_surface_is_mapped) {
++        wl_surface_attach(wl->osd_surface, NULL, 0, 0);
++        p->osd_surface_is_mapped = false;
++        vo_wayland_host_trace(wl, "direct_subtitle_clear\n");
++    }
++    p->osd_update_pending = false;
+ }
+
+ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+@@ -626,17 +779,27 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+     struct priv *p = vo->priv;
+     struct vo_wayland_state *wl = vo->wl;
+     struct buffer *buf;
+-    struct osd_buffer *osd_buf;
+     double pts;
+
+-    if (!vo_wayland_check_visible(vo)) {
++    if ((wl->rustyfin && (!wl->host_bounds_serial || atomic_load(&wl->rustyfin->failure))) ||
++        !vo_wayland_check_visible(vo)) {
+         if (frame->current)
+             talloc_free(frame);
+         return VO_FALSE;
+     }
+
++    if (frame->current && !vo_wayland_host_wait_for_slot(wl)) {
++        if (frame->redraw) {
++            talloc_free(frame);
++        } else {
++            // libmpv frees the frame when the VO reports a drop.
++            vo_increment_drop_count(vo, 1);
++        }
++        return VO_FALSE;
++    }
++
+     if (p->destroy_buffers)
+-        destroy_buffers(vo);
++        destroy_buffers(vo, false);
+
+     // Reuse the solid buffer so the osd can be visible
+     if (p->force_window) {
+@@ -649,44 +812,80 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+
+     pts = frame->current ? frame->current->pts : 0;
+     if (frame->current) {
+-        buf = buffer_get(vo, frame);
++        bool hdr = pl_color_transfer_is_hdr(p->target_params.color.transfer);
+         vo_wayland_handle_color(wl, &p->target_params);
++        if (wl->rustyfin && hdr && !wl->host_color_accepted) {
++            vo_wayland_host_failure(wl, RF_WL_COLOR);
++            talloc_free(frame);
++            return VO_FALSE;
++        }
++        if (wl->rustyfin && wl->rustyfin->trace && !p->host_color_logged) {
++            vo_wayland_host_trace(wl, "direct_color source_hdr=%d output_prefers_hdr=%d description_accepted=%d\n",
++                    hdr, pl_color_transfer_is_hdr(wl->preferred_csp.transfer),
++                    wl->host_color_accepted);
++            p->host_color_logged = true;
++        }
++#if HAVE_VAAPI
++        if (wl->rustyfin && p->hwdec_type == HWDEC_VAAPI &&
++            !host_acquire_vaapi(vo, frame->current)) {
++            talloc_free(frame);
++            return VO_FALSE;
++        }
++#endif
++        buf = buffer_get(vo, frame);
++        if (wl->rustyfin && !buf) {
++            vo_wayland_host_failure(wl, RF_WL_IMPORT);
++            return VO_FALSE;
++        }
+
+         if (buf && buf->frame) {
+             struct mp_image *image = buf->frame->current;
+             wl_surface_attach(wl->video_surface, buf->buffer, 0, 0);
++            p->host_attached = true;
++            p->host_frame_id = buf->frame->frame_id;
++            p->host_media_pts = image->pts;
++            p->host_target_ns = buf->frame->redraw ? 0 : buf->frame->pts;
+             wl_surface_damage_buffer(wl->video_surface, 0, 0, image->w,
+                                      image->h);
+
+         }
+     }
+
+-    osd_buf = osd_buffer_get(vo);
+-    if (osd_buf && osd_buf->buffer) {
+-        if (draw_osd(vo, &osd_buf->image, pts) && p->osd_surface_has_contents) {
+-            wl_surface_attach(wl->osd_surface, osd_buf->buffer, 0, 0);
+-            wl_surface_damage_buffer(wl->osd_surface, 0, 0, osd_buf->image.w,
+-                                     osd_buf->image.h);
+-            osd_buf->attached = true;
+-            p->osd_surface_is_mapped = true;
+-        } else if (!p->osd_surface_has_contents && p->osd_surface_is_mapped) {
+-            wl_surface_attach(wl->osd_surface, NULL, 0, 0);
+-            p->osd_surface_is_mapped = false;
+-        }
+-    }
++    draw_osd(vo, pts);
+
+     return VO_TRUE;
+ }
+
+ static void flip_page(struct vo *vo)
+ {
++    struct priv *p = vo->priv;
+     struct vo_wayland_state *wl = vo->wl;
+
++    if (wl->rustyfin && !wl->host_bounds_serial)
++        return;
++    if (p->host_attached)
++        vo_wayland_host_prepare_present(wl, p->host_frame_id, p->host_media_pts, p->host_target_ns);
+     wl_surface_commit(wl->osd_surface);
+-    wl_surface_commit(wl->video_surface);
+-    wl_surface_commit(wl->surface);
++    if (wl->host_fifo) {
++        // Only layout changes require a commit of the black backing surface.
++        // The picture now commits independently and latches its caption child.
++        if (p->host_layout_pending) {
++            wl_surface_commit(wl->surface);
++            p->host_layout_pending = false;
++        }
++        wl_surface_commit(wl->video_surface);
++    } else {
++        wl_surface_commit(wl->video_surface);
++        wl_surface_commit(wl->surface);
++    }
++    if (p->host_attached) {
++        vo_wayland_host_submitted(wl);
++        p->host_attached = false;
++    }
+
+-    if (wl->opts->wl_internal_vsync)
++    if (wl->host_fifo)
++        wl_display_flush(wl->display);
++    else if (wl->opts->wl_internal_vsync)
+         vo_wayland_wait_frame(wl);
+
+     if (wl->use_present)
+@@ -736,11 +935,16 @@ static int reconfig(struct vo *vo, struct mp_image *img)
+     }
+
+     if (!drm_format_check(vo, img)) {
++        vo_wayland_host_failure(vo->wl, RF_WL_FORMAT);
+         MP_ERR(vo, "Unable to get drm format from hardware decoding!\n");
+         return VO_ERROR;
+     }
+
+-    if (!ra_compatible_format(p->ctx->ra, p->drm_format, p->drm_modifier)) {
++    bool compatible = ra_compatible_format(p->ctx->ra, p->drm_format, p->drm_modifier);
++    vo_wayland_host_trace(vo->wl, "direct_format fourcc=%08" PRIx32 " modifier=%016" PRIx64 " compatible=%d\n",
++                         p->drm_format, p->drm_modifier, compatible);
++    if (!compatible) {
++        vo_wayland_host_failure(vo->wl, RF_WL_FORMAT);
+         MP_ERR(vo, "Format '%s' with modifier '(%016" PRIx64 ")' is not supported by"
+                " the compositor.\n", mp_tag_str(p->drm_format), p->drm_modifier);
+         return VO_ERROR;
+@@ -752,6 +956,7 @@ done:
+         return VO_ERROR;
+
+     mp_mutex_lock(&vo->params_mutex);
++    p->host_color_logged = false;
+     p->target_params = img->params;
+     // Restore fallback layer parameters if available.
+     mp_image_params_restore_dovi_mapping(&p->target_params);
+@@ -769,7 +974,7 @@ done:
+         transform_enum_lut[rotate / 90][!!img->params.vflip]);
+
+     // Immediately destroy all buffers if params change.
+-    destroy_buffers(vo);
++    destroy_buffers(vo, false);
+     return 0;
+ }
+
+@@ -802,7 +1007,13 @@ static void uninit(struct vo *vo)
+ {
+     struct priv *p = vo->priv;
+
+-    destroy_buffers(vo);
++    if (p->host_sync_count) {
++        vo_wayland_host_trace(vo->wl, "direct_acquire samples=%u over_8ms=%u mean_us=%" PRId64 " max_us=%" PRId64 "\n",
++            p->host_sync_count, p->host_sync_slow,
++            p->host_sync_total_ns / p->host_sync_count / 1000,
++            p->host_sync_max_ns / 1000);
++    }
++    destroy_buffers(vo, true);
+     destroy_osd_shm_pool(vo);
+     if (p->solid_buffer_pool)
+         wl_shm_pool_destroy(p->solid_buffer_pool);
+@@ -830,6 +1041,15 @@ static int preinit(struct vo *vo)
+     if (!p->ctx)
+         goto err;
+
++    if (vo->wl->host_fifo) {
++        // Let hardware decode ahead of composition and give KWin a lead
++        // before the refresh at which it can latch the queued buffer.
++        vo_set_queue_params(vo, MP_TIME_MS_TO_NS(50), 5, 10);
++        vo->allow_partial_lookahead = true;
++        // The FIFO can still present a slightly late frame at the next
++        // available refresh. Keep an expiration deadline for sustained lag.
++        vo_set_frame_drop_grace(vo, MP_TIME_MS_TO_NS(100));
++    }
+     mp_assert(p->ctx->ra);
+
+     if (!vo->wl->dmabuf || !vo->wl->dmabuf_feedback) {
+@@ -871,6 +1091,7 @@ static int preinit(struct vo *vo)
+         goto err;
+
+     wl_surface_attach(vo->wl->surface, p->solid_buffer, 0, 0);
++    p->host_layout_pending = true;
+
+     vo->hwdec_devs = hwdec_devices_create();
+     p->hwdec_ctx = (struct ra_hwdec_ctx) {
+diff --git a/video/out/wayland_common.c b/video/out/wayland_common.c
+index d5a008c..c97d8ea 100644
+--- a/video/out/wayland_common.c
++++ b/video/out/wayland_common.c
+@@ -16,14 +16,22 @@
+  */
+
+ #include <errno.h>
++#include <fcntl.h>
+ #include <limits.h>
+ #include <linux/input-event-codes.h>
+ #include <poll.h>
+ #include <time.h>
++#include <stdarg.h>
++#include <stdatomic.h>
+ #include <unistd.h>
+ #include <wayland-cursor.h>
+ #include <xkbcommon/xkbcommon.h>
++#include "config.h"
++#if HAVE_DRM
++#include <xf86drm.h>
++#endif
+
++#include "common/global.h"
+ #include "common/msg.h"
+ #include "input/input.h"
+ #include "input/keycodes.h"
+@@ -39,6 +47,7 @@
+ #include "stream/stream.h"
+ #include "video/out/gpu/video.h"
+ #include "wayland_common.h"
++#include "rustyfin_wayland_host.h"
+ #include "win_state.h"
+
+ // Generated from wayland-protocols
+@@ -73,6 +82,88 @@
+ #define CLOCK_MONOTONIC_RAW 4
+ #endif
+
++static void host_geometry(struct vo_wayland_state *wl)
++{
++    struct rustyfin_wayland_host *host = wl->rustyfin;
++    uint32_t serial = atomic_load(&host->bounds_serial);
++    if (!serial || serial % 2 || serial == wl->host_bounds_serial)
++        return;
++
++    int left = atomic_load(&host->left);
++    int top = atomic_load(&host->top);
++    int width = atomic_load(&host->width);
++    int height = atomic_load(&host->height);
++    int scale = atomic_load(&host->scale_120);
++    if (serial != atomic_load(&host->bounds_serial))
++        return;
++
++    bool move = !wl->host_bounds_serial || left != wl->host_bounds.x0 ||
++                top != wl->host_bounds.y0;
++    wl->host_bounds_serial = serial;
++    wl->host_bounds = (struct mp_rect){left, top, left + width, top + height};
++    double factor = scale / 120.0;
++    wl->geometry = wl->window_size = (struct mp_rect){
++        0, 0, lrint((left + width) * factor) - lrint(left * factor),
++        lrint((top + height) * factor) - lrint(top * factor),
++    };
++    wl->scaling = scale;
++    wl->scaling_factor = factor;
++    wl->pending_vo_events |= VO_EVENT_RESIZE;
++    if (move) {
++        wl_subsurface_set_position(wl->host_subsurface, left, top);
++        // The position takes effect on the next commit of GPUI's parent.
++        host->notify(host);
++    }
++    vo_wayland_host_trace(wl, "direct_layout x=%d y=%d width=%d height=%d scale_120=%d\n",
++                         left, top, width, height, scale);
++}
++
++static int dispatch_pending(struct vo_wayland_state *wl)
++{
++    return wl->host_queue
++        ? wl_display_dispatch_queue_pending(wl->display, wl->host_queue)
++        : wl_display_dispatch_pending(wl->display);
++}
++
++static int roundtrip(struct vo_wayland_state *wl)
++{
++    return wl->host_queue
++        ? wl_display_roundtrip_queue(wl->display, wl->host_queue)
++        : wl_display_roundtrip(wl->display);
++}
++
++int vo_wayland_host_roundtrip(struct vo_wayland_state *wl)
++{
++    return roundtrip(wl);
++}
++
++void vo_wayland_host_submitted(struct vo_wayland_state *wl)
++{
++    if (wl->rustyfin && !atomic_exchange(&wl->rustyfin->submitted, 1))
++        wl->rustyfin->notify(wl->rustyfin);
++}
++
++void vo_wayland_host_failure(struct vo_wayland_state *wl, int stage)
++{
++    if (wl && wl->rustyfin)
++        atomic_store(&wl->rustyfin->failure, stage);
++}
++
++void vo_wayland_host_trace(struct vo_wayland_state *wl, const char *format, ...)
++{
++    if (!wl->rustyfin || !wl->rustyfin->trace)
++        return;
++    char line[256] = "rustyfin-presenter-qa ";
++    size_t prefix = strlen(line);
++    va_list args;
++    va_start(args, format);
++    int length = vsnprintf(line + prefix, sizeof(line) - prefix, format, args);
++    va_end(args);
++    // One short write, so GPUI's QA records cannot split this line.
++    if (length > 0 && length + prefix < sizeof(line))
++        write(STDERR_FILENO, line, prefix + length);
++}
++
+ // From the fractional scale protocol
+ #define WAYLAND_SCALE_FACTOR 120.0
+
+@@ -162,8 +253,16 @@ struct compositor_format {
+     uint64_t modifier;
+ };
+
++struct vo_wayland_feedback {
++    struct wp_presentation_feedback *object;
++    uint64_t frame_id;
++    int64_t pts_ms;
++    int64_t target_ns;
++    int64_t submit_ns;
++};
++
+ struct vo_wayland_feedback_pool {
+-    struct wp_presentation_feedback **fback;
++    struct vo_wayland_feedback *entries;
+     struct vo_wayland_state *wl;
+     int last_zero_copy;
+     int len;
+@@ -317,14 +416,14 @@ static int set_cursor_visibility(struct vo_wayland_seat *s, bool on);
+ static bool spawn_cursor(struct vo_wayland_state *wl);
+
+ static void add_feedback(struct vo_wayland_feedback_pool *fback_pool,
+-                         struct wp_presentation_feedback *fback);
++                         struct vo_wayland_feedback feedback);
+ static void apply_keepaspect(struct vo_wayland_state *wl, int *width, int *height);
+ static void get_compositor_preferred_description(struct vo_wayland_state *wl);
+ static void get_shape_device(struct vo_wayland_state *wl, struct vo_wayland_seat *s);
+ static void guess_focus(struct vo_wayland_state *wl);
+ static void handle_key_input(struct vo_wayland_seat *s, uint32_t key, uint32_t state, bool no_emit);
+-static void remove_feedback(struct vo_wayland_feedback_pool *fback_pool,
+-                            struct wp_presentation_feedback *fback);
++static struct vo_wayland_feedback take_feedback(struct vo_wayland_feedback_pool *fback_pool,
++                                                struct wp_presentation_feedback *fback);
+ static void remove_output(struct vo_wayland_output *out);
+ static void remove_tablet(struct vo_wayland_tablet *tablet);
+ static void remove_tablet_tool(struct vo_wayland_tablet_tool *tablet_tool);
+@@ -1623,7 +1722,7 @@ static void output_handle_done(void *data, struct wl_output *wl_output)
+     /* If we satisfy this conditional, something about the current
+      * output must have changed (resolution, scale, etc). All window
+      * geometry and scaling should be recalculated. */
+-    if (wl->current_output && wl->current_output->output == wl_output) {
++    if (!wl->rustyfin && wl->current_output && wl->current_output->output == wl_output) {
+         set_surface_scaling(wl);
+         set_geometry(wl, false);
+         wl->pending_vo_events |= VO_EVENT_RESIZE;
+@@ -1735,6 +1834,8 @@ static void surface_handle_preferred_buffer_scale(void *data,
+                                                   int32_t scale)
+ {
+     struct vo_wayland_state *wl = data;
++    if (wl->rustyfin)
++        return;
+
+     if (wl->fractional_scale_manager ||
+         (wl->scaling == scale * WAYLAND_SCALE_FACTOR &&
+@@ -2006,6 +2107,8 @@ static void preferred_scale(void *data,
+                             uint32_t scale)
+ {
+     struct vo_wayland_state *wl = data;
++    if (wl->rustyfin)
++        return;
+     if (wl->scaling == scale && wl->current_output && wl->current_output->has_surface)
+         return;
+
+@@ -2205,6 +2308,7 @@ static void image_description_ready2(void *data, struct wp_image_description_v1
+ {
+     struct vo_wayland_state *wl = data;
+     wl->image_description_pending = false;
++    wl->host_color_accepted = true;
+     wp_color_management_surface_v1_set_image_description(wl->color_surface, image_description,
+                                                          WP_COLOR_MANAGER_V1_RENDER_INTENT_PERCEPTUAL);
+     MP_TRACE(wl, "Image description set on color surface.\n");
+@@ -2565,8 +2669,10 @@ static void presentation_set_clockid(void *data, struct wp_presentation *present
+ {
+     struct vo_wayland_state *wl = data;
+
+-    if (clockid == CLOCK_MONOTONIC || clockid == CLOCK_MONOTONIC_RAW)
++    if (clockid == CLOCK_MONOTONIC || clockid == CLOCK_MONOTONIC_RAW) {
++        wl->present_clock_id = clockid;
+         wl->present_clock = true;
++    }
+ }
+
+ static const struct wp_presentation_listener presentation_listener = {
+@@ -2586,6 +2692,22 @@ static void feedback_presented(void *data, struct wp_presentation_feedback *fbac
+ {
+     struct vo_wayland_feedback_pool *fback_pool = data;
+     struct vo_wayland_state *wl = fback_pool->wl;
++    struct vo_wayland_feedback feedback = take_feedback(fback_pool, fback);
++    uint64_t sequence = (uint64_t)seq_hi << 32 | seq_lo;
++    uint64_t seconds = (uint64_t)tv_sec_hi << 32 | tv_sec_lo;
++    int64_t ust = MP_TIME_S_TO_NS(seconds) + tv_nsec;
++
++    if (wl->rustyfin && wl->rustyfin->trace) {
++        int64_t target_error_us = feedback.target_ns ? (ust - feedback.target_ns) / 1000 : INT64_MIN;
++        int64_t submit_to_present_us = feedback.submit_ns ? (ust - feedback.submit_ns) / 1000 : INT64_MIN;
++        vo_wayland_host_trace(wl, "presented serial=%" PRIu64
++            " sec=%" PRIu64 " nsec=%u refresh_ns=%u scanout=%d frame=%" PRIu64
++            " pts_ms=%" PRId64 " msc=%" PRIu64 " target_error_us=%" PRId64
++            " submit_to_present_us=%" PRId64 "\n",
++            ++wl->host_trace_serial, seconds, tv_nsec, refresh_nsec,
++            !!(flags & WP_PRESENTATION_FEEDBACK_KIND_ZERO_COPY), feedback.frame_id,
++            feedback.pts_ms, sequence, target_error_us, submit_to_present_us);
++    }
+
+     bool current_zero_copy = flags & WP_PRESENTATION_FEEDBACK_KIND_ZERO_COPY;
+     if (fback_pool->last_zero_copy == -1 || fback_pool->last_zero_copy != current_zero_copy) {
+@@ -2594,9 +2716,6 @@ static void feedback_presented(void *data, struct wp_presentation_feedback *fbac
+         fback_pool->last_zero_copy = current_zero_copy;
+     }
+
+-    if (fback)
+-        remove_feedback(fback_pool, fback);
+-
+     wl->refresh_interval = (int64_t)refresh_nsec;
+
+     // Very similar to oml_sync_control, in this case we assume that every
+@@ -2608,18 +2727,18 @@ static void feedback_presented(void *data, struct wp_presentation_feedback *fbac
+     //  - seq_lo + seq_hi is the equivalent of oml's msc
+     //  - these values are updated every time the compositor receives feedback.
+
+-    int64_t sec = (uint64_t) tv_sec_lo + ((uint64_t) tv_sec_hi << 32);
+-    int64_t ust = MP_TIME_S_TO_NS(sec) + (uint64_t) tv_nsec;
+-    int64_t msc = (uint64_t) seq_lo + ((uint64_t) seq_hi << 32);
+-    present_sync_update_values(wl->present, ust, msc);
++    present_sync_update_values(wl->present, ust, sequence);
+ }
+
+ static void feedback_discarded(void *data, struct wp_presentation_feedback *fback)
+ {
+     struct vo_wayland_feedback_pool *fback_pool = data;
++    struct vo_wayland_state *wl = fback_pool->wl;
++    struct vo_wayland_feedback feedback = take_feedback(fback_pool, fback);
++    if (wl->rustyfin && wl->rustyfin->trace)
++        vo_wayland_host_trace(wl, "discarded serial=%" PRIu64 " frame=%" PRIu64 " pts_ms=%" PRId64 "\n",
++                ++wl->host_trace_serial, feedback.frame_id, feedback.pts_ms);
+     fback_pool->last_zero_copy = -1;
+-    if (fback)
+-        remove_feedback(fback_pool, fback);
+ }
+
+ static const struct wp_presentation_feedback_listener feedback_listener = {
+@@ -2628,6 +2747,61 @@ static const struct wp_presentation_feedback_listener feedback_listener = {
+     .discarded = feedback_discarded,
+ };
+
++static void request_presentation_feedback(struct vo_wayland_state *wl, uint64_t frame_id,
++                                          int64_t pts_ms, int64_t target_ns, int64_t submit_ns)
++{
++    wl->use_present = wl->present_clock && wl->opts->wl_present;
++    if (wl->use_present) {
++        struct wp_presentation_feedback *fback =
++            wp_presentation_feedback(wl->presentation, wl->callback_surface);
++        add_feedback(wl->fback_pool, (struct vo_wayland_feedback){
++            .object = fback, .frame_id = frame_id, .pts_ms = pts_ms,
++            .target_ns = target_ns, .submit_ns = submit_ns,
++        });
++        wp_presentation_feedback_add_listener(fback, &feedback_listener, wl->fback_pool);
++    }
++}
++
++static void host_frame_done(void *data, struct wl_callback *callback, uint32_t time)
++{
++    struct vo_wayland_state *wl = data;
++    wl_callback_destroy(callback);
++    wl->host_frame_callback = NULL;
++}
++
++static const struct wl_callback_listener host_frame_listener = {
++    .done = host_frame_done,
++};
++
++void vo_wayland_host_prepare_present(struct vo_wayland_state *wl, uint64_t frame_id,
++                                     double media_pts, int64_t target_ns)
++{
++    if (!wl->rustyfin)
++        return;
++    if (wl->host_fifo) {
++        // Put the barrier on the same surface as the presentation request.
++        // KWin obtains that surface's feedback before releasing its barrier.
++        wp_fifo_v1_wait_barrier(wl->host_fifo);
++        wp_fifo_v1_set_barrier(wl->host_fifo);
++        wl->host_frame_callback = wl_surface_frame(wl->video_surface);
++        wl_callback_add_listener(wl->host_frame_callback, &host_frame_listener, wl);
++    }
++    int64_t pts_ms = media_pts == MP_NOPTS_VALUE ? INT64_MIN : llround(media_pts * 1000);
++    vo_wayland_host_trace(wl, "direct_submit frame=%" PRIu64 " pts_ms=%" PRId64 "\n",
++                         frame_id, pts_ms);
++    int64_t presentation_target = 0;
++    int64_t submit_ns = 0;
++    if (wl->rustyfin->trace && wl->present_clock) {
++        struct timespec ts;
++        if (clock_gettime(wl->present_clock_id, &ts) == 0) {
++            submit_ns = MP_TIME_S_TO_NS(ts.tv_sec) + ts.tv_nsec;
++            if (target_ns > 0)
++                presentation_target = submit_ns + target_ns - mp_time_ns();
++        }
++    }
++    request_presentation_feedback(wl, frame_id, pts_ms, presentation_target, submit_ns);
++}
++
+ static const struct wl_callback_listener frame_listener;
+
+ static void frame_callback(void *data, struct wl_callback *callback, uint32_t time)
+@@ -2640,12 +2814,8 @@ static void frame_callback(void *data, struct wl_callback *callback, uint32_t ti
+     wl->frame_callback = wl_surface_frame(wl->callback_surface);
+     wl_callback_add_listener(wl->frame_callback, &frame_listener, wl);
+
+-    wl->use_present = wl->present_clock && wl->opts->wl_present;
+-    if (wl->use_present) {
+-        struct wp_presentation_feedback *fback = wp_presentation_feedback(wl->presentation, wl->callback_surface);
+-        add_feedback(wl->fback_pool, fback);
+-        wp_presentation_feedback_add_listener(fback, &feedback_listener, wl->fback_pool);
+-    }
++    if (!wl->rustyfin)
++        request_presentation_feedback(wl, 0, 0, 0, 0);
+
+     wl->frame_wait = false;
+     wl->hidden = false;
+@@ -2688,6 +2858,14 @@ static void main_device(void *data,
+ {
+     struct vo_wayland_state *wl = data;
+
++    if (wl->rustyfin && device->size == sizeof(dev_t)) {
++        dev_t id;
++        memcpy(&id, device->data, sizeof(id));
++        if (wl->host_render_fd >= 0 && wl->host_main_device != id)
++            vo_wayland_host_failure(wl, RF_WL_FORMAT);
++        wl->host_main_device = id;
++    }
++
+     // Remove any old devices and tranches if we get this again.
+     struct vo_wayland_tranche *tranche, *tranche_tmp;
+     wl_list_for_each_safe(tranche, tranche_tmp, &wl->tranche_list, link) {
+@@ -2813,6 +2991,8 @@ static void registry_handle_add(void *data, struct wl_registry *reg, uint32_t id
+
+         /* never accept input events on anything besides the main surface */
+         struct wl_region *region = wl_compositor_create_region(wl->compositor);
++        if (wl->rustyfin)
++            wl_surface_set_input_region(wl->surface, region);
+         wl_surface_set_input_region(wl->osd_surface, region);
+         wl_surface_set_input_region(wl->video_surface, region);
+         wl_region_destroy(region);
+@@ -2829,8 +3009,10 @@ static void registry_handle_add(void *data, struct wl_registry *reg, uint32_t id
+     if (!strcmp(interface, zwp_linux_dmabuf_v1_interface.name) && (ver >= 4) && found++) {
+         ver = MPMIN(ver, 5);
+         wl->dmabuf = wl_registry_bind(reg, id, &zwp_linux_dmabuf_v1_interface, ver);
+-        wl->dmabuf_feedback = zwp_linux_dmabuf_v1_get_default_feedback(wl->dmabuf);
+-        zwp_linux_dmabuf_feedback_v1_add_listener(wl->dmabuf_feedback, &dmabuf_feedback_listener, wl);
++        if (!wl->rustyfin) {
++            wl->dmabuf_feedback = zwp_linux_dmabuf_v1_get_default_feedback(wl->dmabuf);
++            zwp_linux_dmabuf_feedback_v1_add_listener(wl->dmabuf_feedback, &dmabuf_feedback_listener, wl);
++        }
+     }
+
+     if (!strcmp(interface, wp_viewporter_interface.name) && found++) {
+@@ -2857,7 +3039,7 @@ static void registry_handle_add(void *data, struct wl_registry *reg, uint32_t id
+         wl_list_insert(&wl->output_list, &output->link);
+     }
+
+-    if (!strcmp(interface, wl_seat_interface.name) && found++) {
++    if (!wl->rustyfin && !strcmp(interface, wl_seat_interface.name) && found++) {
+         if (ver < 5)
+             MP_WARN(wl, "Scrolling won't work because the compositor doesn't "
+                         "support version 5 of wl_seat protocol!\n");
+@@ -2919,6 +3101,8 @@ static void registry_handle_add(void *data, struct wl_registry *reg, uint32_t id
+     if (!strcmp(interface, wp_fifo_manager_v1_interface.name) && found++) {
+         ver = 1;
+         wl->has_fifo = true;
++        if (wl->rustyfin)
++            wl->host_fifo_manager = wl_registry_bind(reg, id, &wp_fifo_manager_v1_interface, ver);
+     }
+
+     if (!strcmp(interface, wp_fractional_scale_manager_v1_interface.name) && found++) {
+@@ -3040,16 +3224,18 @@ static const struct wl_registry_listener registry_listener = {
+
+ /* Static functions */
+ static void add_feedback(struct vo_wayland_feedback_pool *fback_pool,
+-                         struct wp_presentation_feedback *fback)
++                         struct vo_wayland_feedback feedback)
+ {
+     for (int i = 0; i < fback_pool->len; ++i) {
+-        if (!fback_pool->fback[i]) {
+-            fback_pool->fback[i] = fback;
+-            break;
+-        } else if (i == fback_pool->len - 1) {
+-            // Shouldn't happen in practice.
+-            wp_presentation_feedback_destroy(fback_pool->fback[i]);
+-            fback_pool->fback[i] = fback;
++        struct vo_wayland_feedback *slot = &fback_pool->entries[i];
++        if (!slot->object || i == fback_pool->len - 1) {
++            if (slot->object) {
++                vo_wayland_host_trace(fback_pool->wl, "direct_feedback_overflow frame=%" PRIu64 "\n",
++                                     slot->frame_id);
++                wp_presentation_feedback_destroy(slot->object);
++            }
++            *slot = feedback;
++            return;
+         }
+     }
+ }
+@@ -3196,9 +3382,9 @@ static bool check_for_resize(struct vo_wayland_state *wl, int edge_pixels,
+ static void clean_feedback_pool(struct vo_wayland_feedback_pool *fback_pool)
+ {
+     for (int i = 0; i < fback_pool->len; ++i) {
+-        if (fback_pool->fback[i]) {
+-            wp_presentation_feedback_destroy(fback_pool->fback[i]);
+-            fback_pool->fback[i] = NULL;
++        if (fback_pool->entries[i].object) {
++            wp_presentation_feedback_destroy(fback_pool->entries[i].object);
++            fback_pool->entries[i] = (struct vo_wayland_feedback){0};
+         }
+     }
+ }
+@@ -3510,16 +3696,19 @@ static int handle_round(int scale, int n)
+     return (scale * n + WAYLAND_SCALE_FACTOR / 2) / WAYLAND_SCALE_FACTOR;
+ }
+
+-static void remove_feedback(struct vo_wayland_feedback_pool *fback_pool,
+-                            struct wp_presentation_feedback *fback)
++static struct vo_wayland_feedback take_feedback(struct vo_wayland_feedback_pool *fback_pool,
++                                                struct wp_presentation_feedback *fback)
+ {
+     for (int i = 0; i < fback_pool->len; ++i) {
+-        if (fback_pool->fback[i] == fback) {
++        struct vo_wayland_feedback *slot = &fback_pool->entries[i];
++        if (slot->object == fback) {
++            struct vo_wayland_feedback feedback = *slot;
+             wp_presentation_feedback_destroy(fback);
+-            fback_pool->fback[i] = NULL;
+-            break;
++            *slot = (struct vo_wayland_feedback){0};
++            return feedback;
+         }
+     }
++    return (struct vo_wayland_feedback){0};
+ }
+
+ static void remove_output(struct vo_wayland_output *out)
+@@ -3690,6 +3879,7 @@ static void seat_create_text_input(struct vo_wayland_seat *seat)
+ #if HAVE_WAYLAND_PROTOCOLS_1_41
+ static void set_color_management(struct vo_wayland_state *wl, struct pl_color_space *color)
+ {
++    wl->host_color_accepted = false;
+     if (!wl->color_surface || !wl->color_queue || !wl->supports_parametric)
+         goto nosupport;
+
+@@ -4126,6 +4316,8 @@ static void update_app_id(struct vo_wayland_state *wl)
+
+ static void update_output_geometry(struct vo_wayland_state *wl)
+ {
++    if (wl->rustyfin)
++        return;
+     if (wl->need_rescale) {
+         update_output_scaling(wl);
+         return;
+@@ -4182,8 +4374,10 @@ static void wayland_dispatch_events(struct vo_wayland_state *wl, int nfds, int64
+         {.fd = wl->wakeup_pipe[0], .events = POLLIN },
+     };
+
+-    while (wl_display_prepare_read(wl->display) != 0)
+-        wl_display_dispatch_pending(wl->display);
++    while ((wl->host_queue ? wl_display_prepare_read_queue(wl->display, wl->host_queue)
++                           : wl_display_prepare_read(wl->display)) != 0)
++        if (dispatch_pending(wl) < 0)
++            return;
+     wl_display_flush(wl->display);
+
+     mp_poll(fds, nfds, timeout_ns);
+@@ -4203,7 +4397,7 @@ static void wayland_dispatch_events(struct vo_wayland_state *wl, int nfds, int64
+     if (fds[1].revents & POLLIN)
+         mp_flush_wakeup_pipe(wl->wakeup_pipe[0]);
+
+-    wl_display_dispatch_pending(wl->display);
++    dispatch_pending(wl);
+ }
+
+ static void xdg_activate(struct vo_wayland_state *wl)
+@@ -4258,10 +4452,25 @@ int vo_wayland_control(struct vo *vo, int *events, int request, void *arg)
+ {
+     struct vo_wayland_state *wl = vo->wl;
+     struct mp_vo_opts *opts = wl->opts;
+-    wl_display_dispatch_pending(wl->display);
++    dispatch_pending(wl);
++
++    if (wl->rustyfin) {
++        switch (request) {
++        case VOCTRL_VO_OPTS_CHANGED:
++            m_config_cache_update(wl->opts_cache);
++            return VO_TRUE;
++        case VOCTRL_BEGIN_DRAGGING:
++        case VOCTRL_SET_UNFS_WINDOW_SIZE:
++        case VOCTRL_UPDATE_WINDOW_TITLE:
++        case VOCTRL_SET_CURSOR_VISIBILITY:
++            return VO_NOTIMPL;
++        }
++    }
+
+     switch (request) {
+     case VOCTRL_CHECK_EVENTS: {
++        if (wl->rustyfin)
++            host_geometry(wl);
+         wayland_dispatch_events(wl, 1, 0);
+         struct vo_wayland_seat *seat;
+         wl_list_for_each(seat, &wl->seat_list, link) {
+@@ -4365,7 +4574,7 @@ int vo_wayland_control(struct vo *vo, int *events, int request, void *arg)
+         if (!wl->opts->fullscreen && !wl->tiled) {
+             if (wl->opts->window_maximized) {
+                 xdg_toplevel_unset_maximized(wl->xdg_toplevel);
+-                wl_display_dispatch_pending(wl->display);
++                dispatch_pending(wl);
+                 /* Make sure the compositor let us unmaximize */
+                 if (wl->opts->window_maximized)
+                     return VO_TRUE;
+@@ -4532,6 +4741,7 @@ bool vo_wayland_init(struct vo *vo)
+
+     *wl = (struct vo_wayland_state) {
+         .vo = vo,
++        .host_render_fd = -1,
+         .log = mp_log_new(wl, vo->log, "wayland"),
+         .bounded_width = 0,
+         .bounded_height = 0,
+@@ -4549,7 +4759,9 @@ bool vo_wayland_init(struct vo *vo)
+     wl_list_init(&wl->seat_list);
+     wl_list_init(&wl->tranche_list);
+
+-    wl->display = wl_display_connect(NULL);
++    if (!strcmp(vo->driver->name, "dmabuf-wayland"))
++        wl->rustyfin = vo->global->rustyfin_wayland_host;
++    wl->display = wl->rustyfin ? wl->rustyfin->display : wl_display_connect(NULL);
+     if (!wl->display) {
+         MP_MSG(wl, vo->probing ? MSGL_V : MSGL_FATAL,
+                "Couldn't connect to Wayland display: %s\n", strerror(errno));
+@@ -4564,11 +4776,24 @@ bool vo_wayland_init(struct vo *vo)
+         wl->session_file = session_file(wl, wl->opts->wayland_session, vo);
+ #endif
+
+-    wl->registry = wl_display_get_registry(wl->display);
++    if (wl->rustyfin) {
++        wl->host_queue = wl_display_create_queue(wl->display);
++        if (!wl->host_queue)
++            goto err;
++        struct wl_proxy *wrapper = wl_proxy_create_wrapper(wl->display);
++        if (!wrapper)
++            goto err;
++        wl_proxy_set_queue(wrapper, wl->host_queue);
++        wl->registry = wl_display_get_registry((struct wl_display *)wrapper);
++        wl_proxy_wrapper_destroy(wrapper);
++    } else {
++        wl->registry = wl_display_get_registry(wl->display);
++    }
+     wl_registry_add_listener(wl->registry, &registry_listener, wl);
+
+     /* Do a roundtrip to run the registry */
+-    wl_display_roundtrip(wl->display);
++    if (roundtrip(wl) < 0)
++        goto err;
+
+     if (!wl->surface) {
+         MP_FATAL(wl, "Compositor doesn't support %s (ver. 4)\n",
+@@ -4576,7 +4801,7 @@ bool vo_wayland_init(struct vo *vo)
+         goto err;
+     }
+
+-    if (!wl->wm_base) {
++    if (!wl->wm_base && !wl->rustyfin) {
+         MP_FATAL(wl, "Compositor doesn't support the required %s protocol!\n",
+                  xdg_wm_base_interface.name);
+         goto err;
+@@ -4598,10 +4823,20 @@ bool vo_wayland_init(struct vo *vo)
+     if (!create_viewports(wl))
+         goto err;
+
+-    if (!create_xdg_surface(wl))
++    if (wl->rustyfin) {
++        if (!wl->subcompositor)
++            goto err;
++        wl->host_subsurface = wl_subcompositor_get_subsurface(
++            wl->subcompositor, wl->surface, wl->rustyfin->parent);
++        wl_subsurface_place_below(wl->host_subsurface, wl->rustyfin->parent);
++        wl_subsurface_set_desync(wl->host_subsurface);
++        host_geometry(wl);
++        wl->surface_configured = true;
++    } else if (!create_xdg_surface(wl)) {
+         goto err;
++    }
+
+-    if (wl->xdg_activation) {
++    if (wl->xdg_activation && !wl->rustyfin) {
+         xdg_activate(wl);
+     } else {
+         MP_VERBOSE(wl, "Compositor doesn't support the %s protocol!\n",
+@@ -4614,6 +4849,29 @@ bool vo_wayland_init(struct vo *vo)
+         wl_subsurface_place_above(wl->video_subsurface, wl->surface);
+     }
+
++    if (wl->rustyfin && wl->dmabuf) {
++        wl->dmabuf_feedback = zwp_linux_dmabuf_v1_get_surface_feedback(wl->dmabuf, wl->video_surface);
++        zwp_linux_dmabuf_feedback_v1_add_listener(wl->dmabuf_feedback, &dmabuf_feedback_listener, wl);
++        if (roundtrip(wl) < 0)
++            goto err;
++#if HAVE_DRM
++        drmDevice *device = NULL;
++        if (drmGetDeviceFromDevId(wl->host_main_device, 0, &device) == 0) {
++            if (device->available_nodes & (1 << DRM_NODE_RENDER)) {
++                const char *node = device->nodes[DRM_NODE_RENDER];
++                wl->host_render_fd = open(node, O_RDWR | O_CLOEXEC);
++                if (wl->host_render_fd >= 0)
++                    vo_wayland_host_trace(wl, "direct_render_node=%s\n", node);
++            }
++            drmFreeDevice(&device);
++        }
++#endif
++        if (wl->host_render_fd < 0) {
++            MP_ERR(wl, "No render node for surface DMA-BUF feedback device.\n");
++            goto err;
++        }
++    }
++
+ #if HAVE_WAYLAND_PROTOCOLS_1_41
+     if (wl->color_manager) {
+         wl->color_surface_feedback = wp_color_manager_v1_get_surface_feedback(wl->color_manager, wl->callback_surface);
+@@ -4646,7 +4904,7 @@ bool vo_wayland_init(struct vo *vo)
+                    wp_single_pixel_buffer_manager_v1_interface.name);
+     }
+
+-    if (wl->fractional_scale_manager) {
++    if (wl->fractional_scale_manager && !wl->rustyfin) {
+         wl->fractional_scale = wp_fractional_scale_manager_v1_get_fractional_scale(wl->fractional_scale_manager, wl->surface);
+         wp_fractional_scale_v1_add_listener(wl->fractional_scale, &fractional_scale_listener, wl);
+     } else {
+@@ -4675,15 +4933,22 @@ bool vo_wayland_init(struct vo *vo)
+         wl->fback_pool->wl = wl;
+         wl->fback_pool->len = VO_MAX_SWAPCHAIN_DEPTH;
+         wl->fback_pool->last_zero_copy = -1,
+-        wl->fback_pool->fback = talloc_zero_array(wl->fback_pool, struct wp_presentation_feedback *,
+-                                                  wl->fback_pool->len);
++        wl->fback_pool->entries = talloc_zero_array(wl->fback_pool, struct vo_wayland_feedback,
++                                                    wl->fback_pool->len);
+         wl->present = mp_present_initialize(wl, wl->opts, VO_MAX_SWAPCHAIN_DEPTH);
++        if (wl->host_fifo_manager && wl->video_subsurface && wl->present_clock && wl->opts->wl_present) {
++            wl->host_fifo = wp_fifo_manager_v1_get_fifo(wl->host_fifo_manager, wl->video_surface);
++            if (wl->host_fifo)
++                wl_subsurface_set_desync(wl->video_subsurface);
++        }
+     } else {
+         MP_VERBOSE(wl, "Compositor doesn't support the %s protocol!\n",
+                    wp_presentation_interface.name);
+     }
+
+-    if (wl->xdg_decoration_manager) {
++    vo_wayland_host_trace(wl, "direct_pacing fifo=%d\n", wl->host_fifo != NULL);
++
++    if (wl->xdg_decoration_manager && !wl->rustyfin) {
+         wl->xdg_toplevel_decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(wl->xdg_decoration_manager, wl->xdg_toplevel);
+         zxdg_toplevel_decoration_v1_add_listener(wl->xdg_toplevel_decoration, &decoration_listener, wl);
+         request_decoration_mode(
+@@ -4727,11 +4992,14 @@ bool vo_wayland_init(struct vo *vo)
+
+     wl->display_fd = wl_display_get_fd(wl->display);
+
+-    update_app_id(wl);
++    if (!wl->rustyfin)
++        update_app_id(wl);
+     mp_make_wakeup_pipe(wl->wakeup_pipe);
+
+-    wl->frame_callback = wl_surface_frame(wl->callback_surface);
+-    wl_callback_add_listener(wl->frame_callback, &frame_listener, wl);
++    if (!wl->host_fifo) {
++        wl->frame_callback = wl_surface_frame(wl->callback_surface);
++        wl_callback_add_listener(wl->frame_callback, &frame_listener, wl);
++    }
+
+     // Do a commit without any buffer attached to ensure the compositor
+     // configures the surface.
+@@ -4748,6 +5016,7 @@ bool vo_wayland_init(struct vo *vo)
+     return true;
+
+ err:
++    vo_wayland_host_failure(vo->wl, RF_WL_INIT);
+     vo_wayland_uninit(vo);
+     return false;
+ }
+@@ -4756,6 +5025,12 @@ bool vo_wayland_reconfig(struct vo *vo)
+ {
+     struct vo_wayland_state *wl = vo->wl;
+
++    if (wl->rustyfin) {
++        host_geometry(wl);
++        wl->pending_vo_events |= VO_EVENT_RESIZE;
++        return true;
++    }
++
+     MP_VERBOSE(wl, "Reconfiguring!\n");
+
+     if (!wl->current_output) {
+@@ -4821,7 +5096,7 @@ void vo_wayland_uninit(struct vo *vo)
+
+     // Ensure that any in-flight vo_wayland_preferred_description_info get deallocated.
+     if (wl->display)
+-        wl_display_roundtrip(wl->display);
++        roundtrip(wl);
+
+     if (wl->compositor)
+         wl_compositor_destroy(wl->compositor);
+@@ -4880,6 +5155,8 @@ void vo_wayland_uninit(struct vo *vo)
+
+     if (wl->frame_callback)
+         wl_callback_destroy(wl->frame_callback);
++    if (wl->host_frame_callback)
++        wl_callback_destroy(wl->host_frame_callback);
+
+     if (wl->idle_inhibitor)
+         zwp_idle_inhibitor_v1_destroy(wl->idle_inhibitor);
+@@ -4928,6 +5205,12 @@ void vo_wayland_uninit(struct vo *vo)
+     if (wl->single_pixel_manager)
+         wp_single_pixel_buffer_manager_v1_destroy(wl->single_pixel_manager);
+
++    if (wl->host_fifo)
++        wp_fifo_v1_destroy(wl->host_fifo);
++    if (wl->host_fifo_manager)
++        wp_fifo_manager_v1_destroy(wl->host_fifo_manager);
++    if (wl->host_subsurface)
++        wl_subsurface_destroy(wl->host_subsurface);
+     if (wl->surface)
+         wl_surface_destroy(wl->surface);
+
+@@ -4983,9 +5266,15 @@ void vo_wayland_uninit(struct vo *vo)
+         xdg_session_v1_destroy(wl->xdg_session);
+ #endif
+
+-    if (wl->display)
++    if (wl->host_queue) {
++        wl_display_flush(wl->display);
++        wl_event_queue_destroy(wl->host_queue);
++    }
++    if (wl->display && !wl->rustyfin)
+         wl_display_disconnect(wl->display);
+
++    if (wl->host_render_fd >= 0)
++        close(wl->host_render_fd);
+     if (wl->compositor_format_size)
+         munmap(wl->compositor_format_map, wl->compositor_format_size);
+
+@@ -5033,10 +5322,10 @@ void vo_wayland_wait_frame(struct vo_wayland_state *wl)
+     /* If the compositor does not have presentation time, we cannot be sure
+      * that this wait is accurate. Do a hacky block with wl_display_roundtrip. */
+     if (!wl->use_present && !wl_display_get_error(wl->display))
+-        wl_display_roundtrip(wl->display);
++        roundtrip(wl);
+
+     /* Only use this heuristic if the compositor doesn't support the suspended state. */
+-    if (wl->frame_wait && xdg_toplevel_get_version(wl->xdg_toplevel) < 6) {
++    if (wl->frame_wait && !wl->rustyfin && xdg_toplevel_get_version(wl->xdg_toplevel) < 6) {
+         // Only consider consecutive missed callbacks.
+         if (wl->timeout_count > 1) {
+             wl->hidden = true;
+@@ -5060,6 +5349,30 @@ void vo_wayland_wait_events(struct vo *vo, int64_t until_time_ns)
+     wayland_dispatch_events(wl, 2, timeout_ns);
+ }
+
++bool vo_wayland_host_wait_for_slot(struct vo_wayland_state *wl)
++{
++    if (!wl->host_fifo)
++        return true;
++
++    // Keep one update waiting to be latched. Its frame callback releases
++    // the slot before the physical presentation reply arrives.
++    int64_t refresh = wl->refresh_interval > 0 ? wl->refresh_interval : MP_TIME_MS_TO_NS(17);
++    int64_t deadline = mp_time_ns() + MPMIN(refresh * 3, MP_TIME_MS_TO_NS(50));
++    while (wl->display_fd >= 0) {
++        if (dispatch_pending(wl) < 0)
++            break;
++        if (!wl->host_frame_callback)
++            return true;
++
++        int64_t remaining = deadline - mp_time_ns();
++        if (remaining <= 0)
++            break;
++        wayland_dispatch_events(wl, 1, remaining);
++    }
++    vo_wayland_host_trace(wl, "direct_queue_timeout\n");
++    return false;
++}
++
+ void vo_wayland_wakeup(struct vo *vo)
+ {
+     struct vo_wayland_state *wl = vo->wl;
+diff --git a/video/out/wayland_common.h b/video/out/wayland_common.h
+index 1f91bdd..197dd47 100644
+--- a/video/out/wayland_common.h
++++ b/video/out/wayland_common.h
+@@ -53,7 +53,20 @@ struct vo_wayland_toplevel_pending_state {
+     uint32_t new_decoration_mode;
+ };
+
++struct rustyfin_wayland_host;
+ struct vo_wayland_state {
++    struct rustyfin_wayland_host *rustyfin;
++    struct wl_event_queue *host_queue;
++    struct wl_subsurface *host_subsurface;
++    struct wp_fifo_manager_v1 *host_fifo_manager;
++    struct wp_fifo_v1 *host_fifo;
++    struct wl_callback *host_frame_callback;
++    struct mp_rect host_bounds;
++    uint32_t host_bounds_serial;
++    int host_render_fd;
++    uint64_t host_main_device;
++    uint64_t host_trace_serial;
++    bool host_color_accepted;
+     struct m_config_cache   *opts_cache;
+     struct mp_log           *log;
+     struct mp_vo_opts       *opts;
+@@ -176,6 +189,7 @@ struct vo_wayland_state {
+     struct vo_wayland_feedback_pool *fback_pool;
+     struct mp_present *present;
+     int64_t refresh_interval;
++    uint32_t present_clock_id;
+     bool present_clock;
+     bool present_v2;
+     bool use_present;
+@@ -244,4 +258,13 @@ void vo_wayland_wait_events(struct vo *vo, int64_t until_time_ns);
+ void vo_wayland_wait_frame(struct vo_wayland_state *wl);
+ void vo_wayland_wakeup(struct vo *vo);
+
++void vo_wayland_host_submitted(struct vo_wayland_state *wl);
++void vo_wayland_host_failure(struct vo_wayland_state *wl, int stage);
++int vo_wayland_host_roundtrip(struct vo_wayland_state *wl);
++void vo_wayland_host_prepare_present(struct vo_wayland_state *wl, uint64_t frame_id,
++                                     double media_pts, int64_t target_ns);
++bool vo_wayland_host_wait_for_slot(struct vo_wayland_state *wl);
++void vo_wayland_host_trace(struct vo_wayland_state *wl, const char *format, ...)
++    MP_PRINTF_ATTRIBUTE(2, 3);
++
+ #endif /* MPLAYER_WAYLAND_COMMON_H */
+diff --git a/video/out/wldmabuf/ra_wldmabuf.c b/video/out/wldmabuf/ra_wldmabuf.c
+index ee86998..451b141 100644
+--- a/video/out/wldmabuf/ra_wldmabuf.c
++++ b/video/out/wldmabuf/ra_wldmabuf.c
+@@ -15,12 +15,14 @@
+  * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
+  */
+
++#include "mpv/render_gl.h"
+ #include "video/out/wayland_common.h"
+ #include "video/out/gpu/ra.h"
+ #include "ra_wldmabuf.h"
+
+ struct priv {
+     struct vo *vo;
++    mpv_opengl_drm_params_v2 drm;
+ };
+
+ static void destroy(struct ra *ra)
+@@ -45,10 +47,17 @@ struct ra *ra_create_wayland(struct mp_log *log, struct vo* vo)
+
+     ra->fns = &ra_fns_wldmabuf;
+     ra->log = log;
+-    ra_add_native_resource(ra, "wl", vo->wl->display);
+     ra->priv = talloc_zero(NULL, struct priv);
+     struct priv *p = ra->priv;
+     p->vo = vo;
++    // libva-wayland could dispatch the host's default queue. Embedded
++    // playback opens VA-API on the render node from surface feedback.
++    if (vo->wl->rustyfin) {
++        p->drm = (mpv_opengl_drm_params_v2){.fd = -1, .render_fd = vo->wl->host_render_fd};
++        ra_add_native_resource(ra, "drm_params_v2", &p->drm);
++    } else {
++        ra_add_native_resource(ra, "wl", vo->wl->display);
++    }
+
+     return ra;
+ }

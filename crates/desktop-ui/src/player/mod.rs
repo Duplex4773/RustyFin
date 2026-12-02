@@ -67,9 +67,9 @@ pub use mel::LayerError;
 mod mpv;
 pub(crate) mod mpv_config;
 pub use mpv::Metric;
-#[cfg(target_os = "linux")]
-pub(crate) use mpv::NeedsSdrStream;
 pub use mpv::ShaderStatus;
+#[cfg(target_os = "linux")]
+pub(crate) use mpv::{DirectWaylandFailure, NeedsSdrStream, wait_for_retirement};
 #[cfg(target_os = "windows")]
 #[path = "../platform/windows/native.rs"]
 mod native;
@@ -330,6 +330,7 @@ impl Player {
         prefs: &crate::preferences::Preferences,
         custom_mpv: &mpv_config::MpvConfig,
         #[cfg(target_os = "linux")] wake: async_channel::Sender<()>,
+        #[cfg(target_os = "linux")] allow_direct: bool,
     ) -> Result<Self> {
         #[cfg(target_os = "windows")]
         let surface_rect = surface_rect(window);
@@ -417,6 +418,8 @@ impl Player {
         #[cfg(target_os = "linux")]
         let (engine, label, transport, route_notice) = {
             let mpv = mpv::Mpv::open(
+                window,
+                allow_direct,
                 request,
                 &prefs.mpv,
                 custom_mpv,
@@ -490,6 +493,27 @@ impl Player {
     pub fn render_update(&mut self) -> bool {
         let Engine::Mpv(mpv) = &mut self.engine;
         mpv.render_update()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn uses_direct_wayland(&self) -> bool {
+        let Engine::Mpv(mpv) = &self.engine;
+
+        mpv.uses_direct_wayland()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn direct_picture(&self) -> bool {
+        let Engine::Mpv(mpv) = &self.engine;
+
+        self.status.video_presented && mpv.direct_picture()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn direct_layout(&self) -> Option<gpui::Canvas<()>> {
+        let Engine::Mpv(mpv) = &self.engine;
+
+        mpv.direct_layout()
     }
 
     #[cfg(target_os = "linux")]
@@ -640,18 +664,21 @@ impl Player {
             s.buffered_end = s.duration;
             s.buffered_ranges = [(0., s.duration)].into();
         }
-        ensure!(
-            s.ready
-                || self.opened.elapsed()
-                    < Duration::from_secs(
-                        if matches!(&self.engine, Engine::Mpv(p) if !p.route_notice_ready()) {
-                            15
-                        } else {
-                            40
-                        }
-                    ),
-            "Timed out opening the video source."
+        let startup_timeout = Duration::from_secs(
+            if matches!(&self.engine, Engine::Mpv(p) if !p.route_notice_ready()) {
+                15
+            } else {
+                40
+            },
         );
+        if !s.ready && self.opened.elapsed() >= startup_timeout {
+            let error = anyhow::anyhow!("Timed out opening the video source.");
+            #[cfg(target_os = "linux")]
+            if self.uses_direct_wayland() && !self.direct_picture() {
+                return Err(DirectWaylandFailure(error).into());
+            }
+            return Err(error);
+        }
         let pcm = match &self.engine {
             Engine::Mpv(p) => s.ready && p.has_pcm_output(),
             #[cfg(target_os = "windows")]
@@ -833,6 +860,8 @@ impl Player {
     pub fn shader(&self) -> Option<&Shader> {
         match &self.engine {
             Engine::Mpv(p) if !self.audio_only && p.supports_shaders() => Some(&p.shader),
+            #[cfg(target_os = "linux")]
+            Engine::Mpv(p) if p.uses_direct_wayland() => Some(&p.shader),
             _ => None,
         }
     }

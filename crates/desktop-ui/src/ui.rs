@@ -343,6 +343,7 @@ impl Library {
         window
             .spawn(cx, async move |cx| {
                 crate::player::reporting::flush().await;
+                crate::player::wait_for_retirement().await;
                 let _ = cx.update(|window, _| window.remove_window());
             })
             .detach();
@@ -1658,6 +1659,44 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        self.start_player_with_presenter(
+            request,
+            window,
+            cx,
+            #[cfg(target_os = "linux")]
+            true,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reopen_on_presenter(
+        &mut self,
+        request: PlayRequest,
+        panel_open: bool,
+        allow_direct: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.release_player();
+        self.start_player_with_presenter(request, window, cx, allow_direct)?;
+        if let Some(player) = &mut self.player {
+            player.panel_open = panel_open;
+            let _ = player.speed(self.controls.speed);
+            let _ = player.zoom(self.controls.zoom);
+            let _ = player.audio_delay(self.controls.delay);
+            let _ = player.subtitle_delay(self.controls.subtitle_delay);
+            self.menu_focus.entering.set(panel_open);
+        }
+        Ok(())
+    }
+
+    fn start_player_with_presenter(
+        &mut self,
+        request: PlayRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        #[cfg(target_os = "linux")] allow_direct: bool,
+    ) -> Result<()> {
         if self
             .controls
             .profile_notice
@@ -1690,6 +1729,8 @@ impl Library {
             &self.custom_mpv,
             #[cfg(target_os = "linux")]
             render_wake,
+            #[cfg(target_os = "linux")]
+            allow_direct,
         ) {
             Ok(player) => {
                 if !player.audio_only {
@@ -1700,6 +1741,11 @@ impl Library {
                 self.controls.volume_hovered = false;
                 self.player = Some(player);
                 self.update_caption_height();
+            }
+            #[cfg(target_os = "linux")]
+            Err(error) if allow_direct && error.is::<crate::player::DirectWaylandFailure>() => {
+                eprintln!("{error:#}");
+                return self.start_player_with_presenter(request, window, cx, false);
             }
             Err(error) => {
                 self.playback_error(&request, error, window, cx);
@@ -1814,6 +1860,23 @@ impl Library {
                     }
                     let previous = player.status.clone();
                     match player.poll(window) {
+                        #[cfg(target_os = "linux")]
+                        Err(error) if error.is::<crate::player::DirectWaylandFailure>() => {
+                            eprintln!("{error:#}");
+                            let mut fallback = player.opening_request.clone();
+                            if player.status.ready && player.status.position.is_finite() {
+                                fallback.restore_position(player.resume_state());
+                            }
+                            let panel = player.panel_open;
+                            this.sync_native_subtitle_request(&mut fallback);
+                            if let Err(error) =
+                                this.reopen_on_presenter(fallback, panel, false, window, cx)
+                            {
+                                this.message = error.to_string();
+                            }
+                            cx.notify();
+                            return false;
+                        }
                         Err(error) => {
                             request = player.opening_request.clone();
                             if player.status.ready && player.status.position.is_finite() {
