@@ -480,19 +480,16 @@ impl Library {
             .border_color(rgba(GLASS_EDGE))
             .hover(|d| d.bg(rgba(GLASS_FILL)))
             .on_click(cx.listener(|s, _, w, cx| s.back(w, cx)));
+        let finish = self
+            .artwork
+            .glass
+            .hero_finish(self.prefs.home.featured.background);
+        let hero = div().relative().w_full().bg(rgb(ARTWORK_HERO_BG));
         let hero = if has_backdrop {
-            div()
-                .relative()
-                .w_full()
-                .min_h(px(height + NAV_HEIGHT))
+            hero.min_h(px(height + NAV_HEIGHT))
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .bg(rgb(if self.prefs.appearance.oled_surfaces {
-                    DISCOVER_HERO_BG
-                } else {
-                    BG
-                }))
                 .child(self.marquee_backdrop(item, w, size(px(width), px(height + NAV_HEIGHT)), cx))
                 .children(self.theme_backdrop().map(|image| {
                     img(image)
@@ -501,11 +498,7 @@ impl Library {
                         .size_full()
                         .object_fit(ObjectFit::Cover)
                 }))
-                .child(if self.prefs.appearance.oled_surfaces {
-                    discover_hero_scrim()
-                } else {
-                    hero_scrim()
-                })
+                .child(finish)
                 .child(
                     div()
                         .relative()
@@ -528,8 +521,7 @@ impl Library {
                         .child(copy),
                 )
         } else {
-            div()
-                .w_full()
+            hero.child(finish)
                 .pt(px(NAV_HEIGHT + NAV_TOP_INSET + 24.))
                 .px(px(inset))
                 .pb_4()

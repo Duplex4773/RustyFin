@@ -435,11 +435,12 @@ impl Library {
         );
         let height = NAV_HEIGHT + 48.;
         let background = if self.prefs.appearance.oled_surfaces
-            || (matches!(screen, Screen::Discover)
-                && self.featured.get(self.hero).is_some()
-                && self.state.organizer.is_none())
+            || (self.state.organizer.is_none()
+                && (screen.cinematic_detail()
+                    || (matches!(screen, Screen::Discover)
+                        && self.featured.get(self.hero).is_some())))
         {
-            DISCOVER_HERO_BG
+            ARTWORK_HERO_BG
         } else {
             BG
         };

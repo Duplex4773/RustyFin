@@ -10,9 +10,9 @@ fn main() -> anyhow::Result<()> {
 
 Pass the host's actual build version. Settings and the Jellyfin client identity use that value. The Windows launcher also handles native diagnostic commands and embeds its executable resources.
 
-## Discover appearance
+## Discover and Details appearance
 
-**Settings → Appearance → Featured background** is saved per profile and included in settings backups. **OLED Black** is the default. **Artwork Halo** adds local colour while keeping a black perimeter. **Artwork Wash** blends colours across the banner. Both colour modes fall back to black when the featured image is missing or has no usable colour.
+**Settings → Appearance → Featured background** applies to Discover and the banners on movie and TV show Details. It is saved per profile and included in settings backups. **OLED Black** is the default. **Artwork Halo** adds local colour while keeping a black perimeter. **Artwork Wash** blends colours across the banner. Each banner uses its own artwork. Both colour modes fall back to black when there is no usable artwork colour.
 
 The Appearance page also controls OLED page backgrounds, artwork accents, shelf lighting, title logos, poster badges, reduced motion and playback dock blur. Existing profiles inherit their current appearance. Each switch is saved with the active profile and included in settings backups. Artwork accents use a 4.5:1 contrast floor for active indicators and return to white when no usable featured artwork is available.
 

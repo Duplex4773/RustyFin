@@ -1,5 +1,4 @@
 use super::*;
-use crate::preferences::FeaturedBackground;
 
 const GLASS_INSET: f32 = 14.;
 
@@ -223,12 +222,7 @@ impl Library {
         let Some(image) = self.marquee_image(item, w) else {
             return base;
         };
-        let background = if self.prefs.appearance.oled_surfaces {
-            DISCOVER_HERO_BG
-        } else {
-            BG
-        };
-        let layer = Self::marquee_layer(image, banner, background);
+        let layer = Self::marquee_layer(image, banner);
         if !scrolling::animations_enabled(cx) {
             return base.child(layer);
         }
@@ -243,14 +237,10 @@ impl Library {
         ))
     }
 
-    fn marquee_layer(
-        image: std::sync::Arc<RenderImage>,
-        banner: Size<Pixels>,
-        background: u32,
-    ) -> Div {
+    fn marquee_layer(image: std::sync::Arc<RenderImage>, banner: Size<Pixels>) -> Div {
         let source = image.size(0);
         let aspect = source.width.0 as f32 / source.height.0.max(1) as f32;
-        let transparent = background << 8;
+        let transparent = ARTWORK_HERO_BG << 8;
         let opaque = transparent | 255;
         if aspect < 1.35 {
             // A poster can be the only available image. Keep the entire design visible.
@@ -592,11 +582,10 @@ impl Library {
                 .size_full()
                 .flex_none()
                 .overflow_hidden()
-                .bg(rgb(DISCOVER_HERO_BG))
+                .bg(rgb(ARTWORK_HERO_BG))
                 .child(div().absolute().inset_0().overflow_hidden().children(
                     self.artwork.marquee_layers().map(|(image, alpha)| {
-                        let layer =
-                            Self::marquee_layer(image, banner, DISCOVER_HERO_BG).opacity(alpha);
+                        let layer = Self::marquee_layer(image, banner).opacity(alpha);
                         let enter = (1. - alpha) * 9.;
                         let offset = if self.hero_enters_from_right {
                             enter
@@ -616,10 +605,10 @@ impl Library {
                         ))
                     }),
                 ))
-                .child(discover_hero_scrim())
-                .when(
-                    self.prefs.home.featured.background != FeaturedBackground::OledBlack,
-                    |d| d.children(self.artwork.glass.featured_background()),
+                .child(
+                    self.artwork
+                        .glass
+                        .hero_finish(self.prefs.home.featured.background),
                 )
                 .child(
                     div()

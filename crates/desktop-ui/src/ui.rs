@@ -93,6 +93,10 @@ enum CopyAction {
 }
 
 impl Screen {
+    fn cinematic_detail(&self) -> bool {
+        matches!(self, Self::Detail(item, _) if matches!(item.kind.as_str(), "Movie" | "Series"))
+    }
+
     fn page_size(&self) -> usize {
         if matches!(self, Self::Library(..)) {
             crate::jellyfin::LIBRARY_PAGE_SIZE

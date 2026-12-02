@@ -19,7 +19,7 @@ pub(crate) fn register_fonts(cx: &App) -> anyhow::Result<()> {
 }
 
 pub(super) const BG: u32 = 0x0b0d12;
-pub(super) const DISCOVER_HERO_BG: u32 = 0x000000;
+pub(super) const ARTWORK_HERO_BG: u32 = 0x000000;
 pub(super) const AMBIENT_BASE: u32 = 0x07090e;
 pub(super) const AMBIENT_MIDNIGHT: u32 = 0x121622;
 pub(super) const AMBIENT_INDIGO: u32 = 0x34395d;
@@ -111,23 +111,30 @@ pub(super) const EPISODE_IMAGE_WIDTH: f32 = 220.;
 pub(super) const CARD_TITLE_SIZE: f32 = 14.;
 pub(super) const EPISODE_TITLE_SIZE: f32 = 15.;
 
-pub(super) fn hero_scrim() -> Div {
+pub(super) fn artwork_hero_scrim() -> Div {
     static SCRIM: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    render_hero_scrim(BG, &SCRIM)
-}
-
-pub(super) fn discover_hero_scrim() -> Div {
-    static SCRIM: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    render_hero_scrim(DISCOVER_HERO_BG, &SCRIM)
+    let texture = SCRIM.get_or_init(|| {
+        Arc::new(RenderImage::new(vec![image::Frame::new(
+            hero_scrim_pixels(),
+        )]))
+    });
+    div().absolute().inset_0().overflow_hidden().child(
+        img(texture.clone())
+            .absolute()
+            .left(relative(-1. / 256.))
+            .top(relative(-1. / 144.))
+            .w(relative(258. / 256.))
+            .h(relative(146. / 144.))
+            .object_fit(ObjectFit::Fill),
+    )
 }
 
 // Sample the combined gradient into one texture to avoid joins on scaled displays.
-fn hero_scrim_pixels(background: u32) -> image::RgbaImage {
+fn hero_scrim_pixels() -> image::RgbaImage {
     let smooth = |t: f32| {
         let t = t.clamp(0., 1.);
         t * t * (3. - 2. * t)
     };
-    let [_, r, g, b] = background.to_be_bytes();
     image::RgbaImage::from_fn(258, 146, |ix, iy| {
         let x = ix.saturating_sub(1).min(255) as f32 / 255.;
         let y = iy.saturating_sub(1).min(143) as f32 / 143.;
@@ -141,32 +148,12 @@ fn hero_scrim_pixels(background: u32) -> image::RgbaImage {
         } else {
             0.64 + 0.36 * smooth((y - 0.86) / 0.14)
         };
-        let mut alpha = left + (1. - left) * bottom;
-        if background == DISCOVER_HERO_BG {
-            // Fade to black at the window edges even when artwork fills the banner.
-            let sides = smooth(x.min(1. - x) / 0.035);
-            let top = smooth(y / 0.055);
-            alpha = 1. - (1. - alpha) * sides * top;
-        }
-        image::Rgba([b, g, r, (alpha * 255.).round() as u8])
+        // Fade to black at the window edges even when artwork fills the banner.
+        let sides = smooth(x.min(1. - x) / 0.035);
+        let top = smooth(y / 0.055);
+        let alpha = 1. - (1. - left) * (1. - bottom) * sides * top;
+        image::Rgba([0, 0, 0, (alpha * 255.).round() as u8])
     })
-}
-
-fn render_hero_scrim(background: u32, cache: &OnceLock<Arc<RenderImage>>) -> Div {
-    let texture = cache.get_or_init(|| {
-        Arc::new(RenderImage::new(vec![image::Frame::new(
-            hero_scrim_pixels(background),
-        )]))
-    });
-    div().absolute().inset_0().overflow_hidden().child(
-        img(texture.clone())
-            .absolute()
-            .left(relative(-1. / 256.))
-            .top(relative(-1. / 144.))
-            .w(relative(258. / 256.))
-            .h(relative(146. / 144.))
-            .object_fit(ObjectFit::Fill),
-    )
 }
 
 pub(super) fn poster_scrim() -> Background {
@@ -267,14 +254,14 @@ pub(crate) fn apply(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        DISCOVER_HERO_BG, ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_GLASS_EDGE,
-        PLAYER_TITLE_FILL, hero_scrim_pixels, player_dock_background, player_glass_edge,
+        ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_GLASS_EDGE, PLAYER_TITLE_FILL,
+        hero_scrim_pixels, player_dock_background, player_glass_edge,
     };
     use gpui::{linear_color_stop, linear_gradient, rgb, rgba};
 
     #[test]
-    fn discover_hero_scrim_has_black_edges_and_an_uncovered_center() {
-        let mask = hero_scrim_pixels(DISCOVER_HERO_BG);
+    fn artwork_hero_scrim_has_black_edges_and_an_uncovered_center() {
+        let mask = hero_scrim_pixels();
         let (w, h) = mask.dimensions();
         for (x, y) in [(0, h / 2), (w - 1, h / 2), (w / 2, 0), (w / 2, h - 1)] {
             assert_eq!(mask.get_pixel(x, y).0, [0, 0, 0, 255]);

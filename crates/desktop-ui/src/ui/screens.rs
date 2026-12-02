@@ -39,6 +39,7 @@ pub(super) use player_chrome::PREVIEW_WIDTH;
 pub(super) use player_chrome::PollRedraw;
 mod player_menu;
 use super::artwork::background;
+use super::glass::ArtworkSurface;
 use super::theme::*;
 use super::*;
 use crate::{jellyfin::ArtKind, preferences::PosterSize};
@@ -1146,7 +1147,7 @@ impl Library {
     }
 
     fn detail(&self, item: &Item, season: Option<&str>, w: &Window, cx: &mut Context<Self>) -> Div {
-        let cinematic = matches!(item.kind.as_str(), "Series" | "Movie");
+        let cinematic = self.state.screen.cinematic_detail();
         let mut head = if cinematic {
             self.cinematic_header(item, w, cx)
         } else {
@@ -1814,6 +1815,14 @@ impl Render for Library {
         self.load_similar(w, cx);
         self.load_extras(w, cx);
         let discover = matches!(self.state.screen, Screen::Discover);
+        let mode = self.prefs.home.featured.background;
+        let surface = if discover {
+            ArtworkSurface::Discover(mode)
+        } else if self.state.screen.cinematic_detail() {
+            ArtworkSurface::Details(mode)
+        } else {
+            ArtworkSurface::Ambient
+        };
         let artwork = match &self.state.screen {
             Screen::Discover => self
                 .featured
@@ -1821,7 +1830,15 @@ impl Render for Library {
                 .and_then(|item| self.artwork.update_marquee(item, w, motion)),
             Screen::Detail(item, _) => {
                 self.artwork.reset_marquee();
-                self.marquee_image(item, w)
+                if matches!(surface, ArtworkSurface::Details(_)) {
+                    self.artwork
+                        .detail_has_backdrop(item, w)
+                        .then(|| self.marquee_image(item, w))
+                        .flatten()
+                        .or_else(|| self.artwork.get(item.art(ArtKind::Poster)))
+                } else {
+                    self.marquee_image(item, w)
+                }
             }
             screen if screen.catalog_preview() => {
                 let poster = CatalogGrid::for_wall(w, screen, self.prefs.poster_size).poster;
@@ -1851,13 +1868,9 @@ impl Render for Library {
         self.artwork
             .glass
             .sample_featured_accent(featured_artwork.as_deref());
-        self.artwork.glass.sample(
-            artwork.as_deref(),
-            discover.then_some(self.prefs.home.featured.background),
-            motion,
-            w,
-            cx,
-        );
+        self.artwork
+            .glass
+            .sample(artwork.as_deref(), surface, motion, w, cx);
         let connecting = self.server.is_none() || self.adding_connection.is_some();
         let content = if connecting {
             self.connection(cx)

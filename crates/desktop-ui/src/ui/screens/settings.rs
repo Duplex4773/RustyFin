@@ -569,6 +569,11 @@ impl Library {
                 .flex_col()
                 .gap_2()
                 .child(section_heading("Featured background", 18.))
+                .child(label(
+                    "Used on Discover and on movie and TV show pages.",
+                    14.,
+                    BODY,
+                ))
                 .child(
                     div()
                         .flex()

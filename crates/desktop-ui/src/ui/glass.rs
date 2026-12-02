@@ -1,4 +1,6 @@
-use super::theme::{AMBIENT_BASE, AMBIENT_INDIGO, AMBIENT_MIDNIGHT, BG, SELECTED, SURFACE, TEXT};
+use super::theme::{
+    AMBIENT_BASE, AMBIENT_INDIGO, AMBIENT_MIDNIGHT, BG, SELECTED, SURFACE, TEXT, artwork_hero_scrim,
+};
 use crate::preferences::FeaturedBackground;
 use gpui::{App, Div, Hsla, ImageId, RenderImage, Rgba, Window, hsla, rgb};
 use gpui::{Bounds, ObjectFit, canvas, div, img, point, prelude::*, px, relative, size};
@@ -346,8 +348,15 @@ fn ease(t: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArtworkSurface {
+    Discover(FeaturedBackground),
+    Details(FeaturedBackground),
+    Ambient,
+}
+
 pub(super) struct ArtworkGlass {
-    source: Option<(ImageId, Option<FeaturedBackground>)>,
+    source: (Option<ImageId>, ArtworkSurface),
     featured_accent: Option<(ImageId, Option<Rgba>)>,
     start: Instant,
     duration: f32,
@@ -358,7 +367,7 @@ pub(super) struct ArtworkGlass {
 impl Default for ArtworkGlass {
     fn default() -> Self {
         Self {
-            source: None,
+            source: (None, ArtworkSurface::Ambient),
             featured_accent: None,
             start: Instant::now(),
             duration: 1.,
@@ -411,13 +420,13 @@ impl ArtworkGlass {
     pub fn sample(
         &mut self,
         image: Option<&RenderImage>,
-        featured: Option<FeaturedBackground>,
+        surface: ArtworkSurface,
         animate: bool,
         w: &mut Window,
         cx: &mut App,
     ) {
-        let discover = featured.is_some();
-        let source = image.map(|im| (im.id, featured));
+        let discover = matches!(surface, ArtworkSurface::Discover(_));
+        let source = (image.map(|im| im.id), surface);
         if self.source != source {
             if let Some(old) = self.outgoing.take() {
                 old.release(w, cx);
@@ -431,12 +440,16 @@ impl ArtworkGlass {
                 let (width, height) = (size.width.0 as usize, size.height.0 as usize);
                 let palette = artwork_palette(bytes, width, height);
                 let texture = |pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
+                let background = match surface {
+                    ArtworkSurface::Discover(mode) | ArtworkSurface::Details(mode) => {
+                        featured_background_frame(&palette, mode).map(texture)
+                    }
+                    ArtworkSurface::Ambient => None,
+                };
                 self.layers = Some(ArtworkLayers {
                     ambient: texture(ambient_frame(Some(&palette))),
                     glow: texture(hero_glow_frame(&palette)),
-                    featured_background: featured
-                        .and_then(|mode| featured_background_frame(&palette, mode))
-                        .map(texture),
+                    featured_background: background,
                     shelves: discover.then(|| ShelfTextures {
                         wash: texture(wash_frame(&palette)),
                         light: texture(shelf_light_frame(palette.tint)),
@@ -522,10 +535,23 @@ impl ArtworkGlass {
             }))
     }
 
-    pub fn featured_background(&self) -> impl Iterator<Item = gpui::Img> + '_ {
-        self.visible_layers().filter_map(|(layers, weight)| {
-            Some(padded_image(layers.featured_background.clone()?).opacity(weight))
-        })
+    pub fn hero_finish(&self, mode: FeaturedBackground) -> Div {
+        let scrim = artwork_hero_scrim();
+        if mode == FeaturedBackground::OledBlack {
+            return scrim;
+        }
+        if matches!(self.source.1, ArtworkSurface::Discover(_)) {
+            return scrim.children(self.visible_layers().filter_map(|(layers, weight)| {
+                Some(padded_image(layers.featured_background.clone()?).opacity(weight))
+            }));
+        }
+        // Details opens on the title's own art, including while the new palette is loading.
+        scrim.children(
+            self.layers
+                .as_ref()
+                .and_then(|layers| layers.featured_background.clone())
+                .map(|background| padded_image(background).opacity(self.transition_progress())),
+        )
     }
 
     pub fn wash(&self, start: f32, end: f32) -> Div {
