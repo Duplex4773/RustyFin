@@ -7,11 +7,13 @@ mod catalog_preview;
 use catalog_preview::CoverOrigin;
 pub(super) use catalog_preview::{CatalogCover, CoverAnchors, CoverReturn, preview_art};
 mod catalog_poster;
+mod collection;
 mod credits;
 pub(super) use credits::credit_ranges;
 mod detail;
 use detail::detail_tool;
 mod discover;
+mod gallery;
 mod home_settings;
 pub(super) use discover::marquee_art;
 mod controller_search;
@@ -1138,6 +1140,9 @@ impl Library {
     }
 
     fn detail(&self, item: &Item, season: Option<&str>, w: &Window, cx: &mut Context<Self>) -> Div {
+        if item.kind == "BoxSet" {
+            return self.collection_page(item, w, cx);
+        }
         let cinematic = self.state.screen.cinematic_detail();
         let mut head = if cinematic {
             self.cinematic_header(item, w, cx)
@@ -1605,6 +1610,12 @@ impl Library {
 impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         scrolling::apply_motion_preference(self.prefs.appearance.reduce_motion, cx);
+        self.sync_gallery(w, cx);
+        if self.gallery.session.is_some() {
+            self.sync_theme_media(w, cx);
+            self.load_artwork(w, cx);
+            return self.gallery_screen(w, cx);
+        }
         if self
             .cover_return
             .as_ref()
@@ -1645,11 +1656,16 @@ impl Render for Library {
             .capture_any_mouse_down(cx.listener(|s, _, _, _| {
                 s.state.wheel_motion = None;
                 s.state.shelf_motion = None;
+                s.gallery.input();
             }))
             .on_key_down(cx.listener(Self::key))
             .children(accessibility::frame())
             .child(Self::mouse_navigation(cx))
-            .children(self.smooth_scrolling(w, cx));
+            .children(self.smooth_scrolling(w, cx))
+            .when(self.gallery.listening(), |root| {
+                root.capture_key_down(cx.listener(|s, _, _, _| s.gallery.input()))
+                    .child(self.gallery_pointer_input(cx))
+            });
         let direction = self
             .player
             .as_ref()
@@ -1818,7 +1834,9 @@ impl Render for Library {
         let intensity = self.prefs.home.featured.colour_intensity;
         let surface = if discover {
             ArtworkSurface::Discover(mode, intensity)
-        } else if self.state.screen.cinematic_detail() {
+        } else if self.state.screen.cinematic_detail()
+            || matches!(&self.state.screen, Screen::Detail(item, _) if item.kind == "BoxSet")
+        {
             ArtworkSurface::Details(mode, intensity)
         } else {
             ArtworkSurface::Ambient
@@ -1830,7 +1848,9 @@ impl Render for Library {
                 .and_then(|item| self.artwork.update_marquee(item, w, motion)),
             Screen::Detail(item, _) => {
                 self.artwork.reset_marquee();
-                if matches!(surface, ArtworkSurface::Details(..)) {
+                if item.kind == "BoxSet" {
+                    self.collection_image(item, w).map(|(image, _)| image)
+                } else if matches!(surface, ArtworkSurface::Details(..)) {
                     self.artwork
                         .detail_has_backdrop(item, w)
                         .then(|| self.marquee_image(item, w))

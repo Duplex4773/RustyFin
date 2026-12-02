@@ -189,6 +189,14 @@ pub struct MpvSettings {
     pub subtitle: SubtitleStyle,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GalleryMode {
+    #[default]
+    Off,
+    Artwork,
+    ArtworkThenBlack,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearancePreferences {
@@ -200,6 +208,7 @@ pub struct AppearancePreferences {
     pub reduce_motion: bool,
     pub blur_player_dock: bool,
     pub artwork_accent_colours: bool,
+    pub gallery_mode: GalleryMode,
 }
 
 impl Default for AppearancePreferences {
@@ -213,6 +222,7 @@ impl Default for AppearancePreferences {
             reduce_motion: false,
             blur_player_dock: true,
             artwork_accent_colours: false,
+            gallery_mode: GalleryMode::Off,
         }
     }
 }

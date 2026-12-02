@@ -133,6 +133,42 @@ fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Res
 }
 
 #[test]
+fn collection_lineup_orders_all_pages_and_keeps_account_progress() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let east = fixture_login(&fixture, root.path(), "east")?;
+    let west = fixture_login(&fixture, root.path(), "west")?;
+    let west_collection = west.item("collection")?;
+    assert!(east.collection_lineup(&west_collection).is_err());
+    for (server, first_is_watched) in [(east, false), (west, true)] {
+        let collection = server.item("collection")?;
+        let page = server.collection_lineup(&collection)?;
+        assert_eq!(page.total_record_count, 3);
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            ["film", "fallback-film", "series"]
+        );
+        assert!(
+            page.items
+                .iter()
+                .all(|item| item.origin == collection.origin)
+        );
+        assert_eq!(
+            page.items[0]
+                .user_data
+                .as_ref()
+                .and_then(|data| data.played),
+            Some(first_is_watched)
+        );
+        assert_eq!(page.items[1].position(), 420_000_000);
+    }
+    Ok(())
+}
+
+#[test]
 fn remote_bitrate_caps_only_the_owning_remote_connection() -> Result<()> {
     let fixture = Fixture::start()?;
     let temp = tempfile::tempdir()?;

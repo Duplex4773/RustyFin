@@ -1515,13 +1515,22 @@ impl Library {
                 )
             },
             |s, (first, items), w, cx| {
-                s.stop();
-                s.controls = Controls::default();
-                s.controls.queue = Some(items);
-                s.begin(first, None, w, cx);
+                s.start_loaded_queue(first, items, w, cx);
                 Ok(())
             },
         );
+    }
+
+    pub(super) fn start_loaded_queue(
+        &mut self,
+        first: Item,
+        items: VecDeque<Item>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop();
+        self.controls.queue = Some(items);
+        self.begin(first, None, w, cx);
     }
     pub(super) fn next_title(&self) -> Option<&Item> {
         if self.downloads.playing.is_some() {

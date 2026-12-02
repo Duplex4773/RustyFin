@@ -110,7 +110,10 @@ fn source(id: &str) -> Value {
 }
 fn item(prefix: &str, id: &str) -> Value {
     let mut data = json!({"Id":id,"ImageTags":{"Primary":"fixture-art"},"BackdropImageTags":["fixture-art"],"Type":"Movie","Name":prefix,"RunTimeTicks":1200000000,"UserData":{"PlaybackPositionTicks":420000000},"Chapters":[{"Name":"Opening","StartPositionTicks":0}]});
-    if id == "fallback-film" {
+    if id == "collection" {
+        data["Type"] = json!("BoxSet");
+        data["Name"] = json!(format!("{prefix} fixture collection"));
+    } else if id == "fallback-film" {
         data["MediaSources"] = fallback_sources();
     } else if id.starts_with("episode-") {
         let index = if id == "episode-1" { 1 } else { 2 };
@@ -259,6 +262,25 @@ fn serve(
         ["Items"] if query("includeItemTypes").as_deref() == Some("Movie") => {
             page(vec![item(prefix, "film")])
         }
+        ["Items"] if query("includeItemTypes").as_deref() == Some("BoxSet") => {
+            page(vec![item(prefix, "collection")])
+        }
+        ["Items"] if query("parentId").as_deref() == Some("collection") => {
+            let offset = query("startIndex")
+                .and_then(|index| index.parse().ok())
+                .unwrap_or(0);
+            let mut sequel = item(prefix, "fallback-film");
+            sequel["Name"] = json!("A fixture sequel");
+            sequel["ProductionYear"] = json!(2024);
+            sequel["PremiereDate"] = json!("2024-10-09T00:00:00Z");
+            let mut first = item(prefix, "film");
+            first["Name"] = json!("The first fixture film");
+            first["ProductionYear"] = json!(2024);
+            first["PremiereDate"] = json!("2024-02-08T00:00:00Z");
+            first["UserData"]["Played"] = json!(prefix == "west");
+            let members = [sequel, item(prefix, "series"), first];
+            json!({ "TotalRecordCount": members.len(), "Items": members.into_iter().skip(offset).take(2).collect::<Vec<_>>() })
+        }
         ["Items"] if query("parentId").as_deref() == Some("series") => {
             page(vec![item(prefix, "episode-1"), item(prefix, "episode-2")])
         }
@@ -274,7 +296,8 @@ fn serve(
         ["Items", "Latest"] => json!([item(prefix, "film")]),
         [
             "Items",
-            id @ ("film" | "fallback-film" | "series" | "season-1" | "episode-1" | "episode-2"),
+            id @ ("film" | "fallback-film" | "series" | "season-1" | "episode-1" | "episode-2"
+            | "collection"),
         ] => item(prefix, id),
         [
             "Videos",

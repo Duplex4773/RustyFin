@@ -227,6 +227,8 @@ pub struct Item {
     pub index_number: Option<u32>,
     pub production_year: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub premiere_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub date_created: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date_last_media_added: Option<String>,

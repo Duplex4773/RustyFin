@@ -327,6 +327,7 @@ mod tests {
             reduce_motion: true,
             blur_player_dock: false,
             artwork_accent_colours: true,
+            gallery_mode: preferences::GalleryMode::ArtworkThenBlack,
         };
         let profile = dir.path().join("first/settings.json");
         preferences::save(&profile, &settings).unwrap();

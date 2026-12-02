@@ -31,6 +31,8 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 4. Call `prepare_original(item, position, selected)` on the owner. Passing `None` for the last two arguments uses saved playback position and track/edition preferences. The result includes refreshed item details and chapters when available, optional segments and lyrics, the selected source, tracks and the original-file URL. Keep the request alive through playback for live tuner leases. Hand credential-bearing stream and subtitle URLs only to the playback transport.
 5. Use the returned `PlaybackReporter` for online sessions. Positions are seconds. The reporter retains the original account, edition and session across UI profile switches. For offline playback, use `Download::progress` with Jellyfin ticks and reconcile with the owning server's `sync_downloads`.
 
+For a Jellyfin collection, call `Server::collection_lineup` on the owning account. It reads all pages of direct members and sorts by premiere date, with a release-year fallback and undated entries last. Returned items include their account and user data. Each client decides how to display the lineup or build a queue from it.
+
 ### Opting into server SDR
 
 Call `Server::prepare_playback` with the owning server, `Item`, optional position in seconds, `PlaybackSelection`, and a `PlaybackPolicy`. `PreferOriginal` keeps Direct Play when available and negotiates one H.264 HLS transcode when Jellyfin denies Direct Play for the resolved edition. Use `RequireServerSdr` when the host has determined that it cannot render the original. The host owns decoder policy. The desktop clients try other available hardware decoders before transcoding.

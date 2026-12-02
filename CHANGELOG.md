@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.69 - 2026-12-02
+
+- Add Gallery Mode in desktop Appearance. Show movie and series artwork full-screen, start it on demand or after library inactivity, and optionally fade to black. Input returns to the same view.
+- Give collections a panoramic cover and a numbered release-order lineup. Show viewing progress and start or continue the unwatched films in order.
+
 ## 0.1.67 - 2026-12-02
 
 - Carry the selected poster into the Details banner with a short, bounded dissolve. Play the transition in reverse on Back and restore the original card and scroll position.

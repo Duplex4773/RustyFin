@@ -76,6 +76,17 @@ pub(super) fn listen(w: &Window, cx: &mut Context<Library>) {
             }
             if cx
                 .update(|w, cx| {
+                    let woke_gallery = view.update(cx, |s, cx| {
+                        s.gallery.input();
+                        if s.gallery.session.is_some() {
+                            s.end_gallery(w, cx);
+                            return true;
+                        }
+                        false
+                    });
+                    if woke_gallery.unwrap_or(false) {
+                        return;
+                    }
                     for &(button, name) in BUTTONS {
                         if keys & button.0 == 0 {
                             continue;

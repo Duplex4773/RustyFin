@@ -54,6 +54,10 @@ impl Artwork {
         self.cache.get(&key?)
     }
 
+    pub fn failed(&self, key: &Art) -> bool {
+        self.cache.failed(key)
+    }
+
     pub fn episode_accent(&self, image: &RenderImage) -> Option<Rgba> {
         if let Some((_, colour)) = self.episode_accent.get().filter(|(id, _)| *id == image.id) {
             return colour;
@@ -179,6 +183,11 @@ impl Library {
             return;
         }
         let mut plan = Vec::new();
+        if let Some(gallery) = &self.gallery.session {
+            plan.extend(gallery.artwork(&self.artwork));
+            self.request_artwork(plan, w, cx);
+            return;
+        }
         if self.player.is_some() && self.has_episode_drawer() {
             use super::playback::EpisodeDirection;
             plan.extend(
@@ -256,6 +265,9 @@ impl Library {
                         plan.extend(next.art(ArtKind::Logo));
                     }
                 }
+            }
+            Screen::Detail(item, _) if item.kind == "BoxSet" => {
+                plan.extend(self.collection_artwork(item, w));
             }
             Screen::Detail(item, _) => {
                 if let Some(cover) = &self.state.catalog_cover {
@@ -349,6 +361,10 @@ impl Library {
         {
             plan.extend(super::screens::marquee_art(item, w));
         }
+        self.request_artwork(plan, w, cx);
+    }
+
+    fn request_artwork(&mut self, plan: Vec<Art>, w: &mut Window, cx: &mut Context<Self>) {
         self.artwork
             .cache
             .trim(&plan, DECODED_BUDGET, |image| cx.drop_image(image, Some(w)));

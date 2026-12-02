@@ -14,6 +14,7 @@ mod editor;
 mod episodes;
 mod explore;
 mod formats;
+mod gallery;
 #[cfg(target_os = "windows")]
 mod gamepad;
 mod glass;
@@ -294,6 +295,7 @@ pub struct Library {
     preview_play_focus: FocusHandle,
     preview_details_focus: FocusHandle,
     artwork: Artwork,
+    gallery: gallery::Gallery,
     formats: formats::CardFormats,
     navigation_focus: FocusHandle,
     search_link_focus: FocusHandle,
@@ -390,6 +392,8 @@ impl Library {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |s, _, _| s.gallery.input())
+            .detach();
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://jellyfin.example.com"));
         let search =
@@ -502,6 +506,7 @@ impl Library {
             preview_play_focus: cx.focus_handle(),
             preview_details_focus: cx.focus_handle(),
             artwork: Artwork::default(),
+            gallery: Default::default(),
             formats: Default::default(),
             navigation_focus: cx.focus_handle(),
             search_link_focus: cx.focus_handle(),
@@ -1336,6 +1341,9 @@ impl Library {
                     },
                 );
             }
+            Screen::Detail(item, _) if item.kind == "BoxSet" => {
+                self.load_collection(item, window, cx);
+            }
             Screen::Detail(item, season) if !item.playable() => {
                 let Some(server) = self.source_server(item.origin.as_deref()) else {
                     self.message = "This title’s Jellyfin account is unavailable.".into();
@@ -1586,6 +1594,11 @@ impl Library {
     }
 
     fn turn_page(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.state.screen, Screen::Detail(item, _) if item.kind == "BoxSet") {
+            self.move_collection_selection(if forward { "pagedown" } else { "pageup" }, w);
+            cx.notify();
+            return;
+        }
         let Some(page) = &self.state.page else { return };
         let offset = if forward {
             self.state.offset + self.state.screen.page_size()
@@ -2979,6 +2992,13 @@ impl Library {
                     }
                 }
                 "up" | "down" | "left" | "right" if count > 0 => {
+                    if matches!(&self.state.screen, Screen::Detail(item, _) if item.kind == "BoxSet")
+                    {
+                        self.move_collection_selection(key, window);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     let columns = if matches!(self.state.screen, Screen::Detail(..)) {
                         1
                     } else {

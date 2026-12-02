@@ -8,6 +8,34 @@ pub const LIBRARY_PAGE_SIZE: usize = 90;
 const FIELDS: &str = "Overview,Genres,MediaSources,MediaStreams,ProviderIds";
 const MOVING_PICTURES: &str = "Movie,Series,Episode,Video,Audio,MusicAlbum,MusicArtist,MusicVideo";
 
+fn release_key(item: &Item) -> (u32, &str, &str, &str) {
+    let date = item
+        .premiere_date
+        .as_deref()
+        .and_then(|value| value.get(..10))
+        .filter(|date| {
+            let bytes = date.as_bytes();
+            bytes[4] == b'-'
+                && bytes[7] == b'-'
+                && bytes
+                    .iter()
+                    .enumerate()
+                    .all(|(i, byte)| i == 4 || i == 7 || byte.is_ascii_digit())
+                && !date.starts_with("0001-")
+        });
+    let year = date
+        .and_then(|date| date[..4].parse().ok())
+        .or(item.production_year)
+        .filter(|year| *year > 1)
+        .unwrap_or(u32::MAX);
+    (
+        year,
+        date.unwrap_or("~"),
+        item.sort_name.as_deref().unwrap_or(&item.name),
+        &item.id,
+    )
+}
+
 pub fn catalog_initial(sort_name: Option<&str>, name: &str) -> char {
     sort_name
         .filter(|s| !s.trim().is_empty())
@@ -66,7 +94,8 @@ pub enum ArtKind {
 impl Item {
     /// Backdrop for a selected title, falling back to its landscape thumbnail.
     pub fn background_art(&self) -> Option<Art> {
-        self.art(ArtKind::Backdrop).or_else(|| self.art(ArtKind::Thumb))
+        self.art(ArtKind::Backdrop)
+            .or_else(|| self.art(ArtKind::Thumb))
     }
 
     pub fn art(&self, kind: ArtKind) -> Option<Art> {
@@ -1026,6 +1055,41 @@ impl Server {
         let mut page: Page = read(request)?;
         self.identify_items(&mut page.items);
         Ok(page)
+    }
+
+    /// Fetch all collection members from this server and order them by release.
+    pub fn collection_lineup(&self, collection: &Item) -> Result<Page> {
+        anyhow::ensure!(
+            collection.kind == "BoxSet",
+            "This item is not a collection."
+        );
+        if let Some(origin) = collection.origin.as_deref() {
+            anyhow::ensure!(
+                Some(origin) == self.identity().map(|account| account.key()).as_deref(),
+                "This collection belongs to another Jellyfin account."
+            );
+        }
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        let mut offset = 0;
+        loop {
+            let page = self.children(collection, None, offset)?;
+            let count = page.items.len();
+            items.extend(
+                page.items
+                    .into_iter()
+                    .filter(|item| seen.insert(item.id.clone())),
+            );
+            offset += count;
+            if count == 0 || offset >= page.total_record_count {
+                break;
+            }
+        }
+        items.sort_by(|a, b| release_key(a).cmp(&release_key(b)));
+        Ok(Page {
+            total_record_count: items.len(),
+            items,
+        })
     }
 
     pub fn match_tmdb(&self, name: &str, id: u64, movie: bool) -> Result<Vec<Item>> {

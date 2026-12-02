@@ -90,7 +90,11 @@ impl Library {
         }
         // The last played item can remain available after the player has closed.
         // A real player or an in-progress foreground operation owns the window.
-        if self.player.is_some() || self.busy || self.adding_connection.is_some() {
+        if self.player.is_some()
+            || self.busy
+            || self.adding_connection.is_some()
+            || self.gallery.session.is_some()
+        {
             return None;
         }
         match &self.state.screen {

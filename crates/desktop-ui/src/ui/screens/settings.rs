@@ -1,5 +1,7 @@
 use super::*;
-use crate::preferences::{AppearancePreferences, ArtworkColourIntensity, FeaturedBackground};
+use crate::preferences::{
+    AppearancePreferences, ArtworkColourIntensity, FeaturedBackground, GalleryMode,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum SettingsPage {
@@ -570,7 +572,7 @@ impl Library {
                 .gap_2()
                 .child(section_heading("Featured background", 18.))
                 .child(label(
-                    "Used on Discover and on movie and TV show pages.",
+                    "Used on Discover and on movie, TV show and collection pages.",
                     14.,
                     BODY,
                 ))
@@ -711,8 +713,45 @@ impl Library {
         ]);
         section_stack()
             .child(background)
+            .child(self.gallery_settings(cx))
             .child(self.settings_section("Artwork and surfaces", artwork, cx))
             .child(self.settings_section("Motion and player", motion, cx))
+    }
+
+    fn gallery_settings(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.prefs.appearance.gallery_mode;
+        let options = [
+            (GalleryMode::Off, "Off"),
+            (GalleryMode::Artwork, "Artwork"),
+            (GalleryMode::ArtworkThenBlack, "Artwork then black"),
+        ];
+        group().child(
+            div().p_3().flex().flex_col().gap_2()
+                .child(section_heading("Gallery Mode", 18.))
+                .child(label(
+                    "Show movie and TV artwork after two idle minutes in the library. Move the pointer or press a key to return.",
+                    14., BODY,
+                ))
+                .child(
+                    div().flex().flex_wrap().gap_2().children(options.into_iter().enumerate().map(
+                        |(index, (mode, name))| {
+                            self.settings_choice(cx, ("gallery-mode", index), name, current == mode)
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if s.prefs.appearance.gallery_mode != mode {
+                                        s.update_settings(cx, |settings| settings.appearance.gallery_mode = mode);
+                                    }
+                                }))
+                        },
+                    )),
+                )
+                .when(current == GalleryMode::ArtworkThenBlack, |panel| {
+                    panel.child(label("Fade to pure black after five minutes.", 14., BODY))
+                })
+                .child(
+                    div().flex().child(self.service_button(cx, "start-gallery", "Start now", None, false)
+                        .on_click(cx.listener(|s, _, w, cx| s.start_gallery(true, w, cx)))),
+                ),
+        )
     }
 
     fn profile_settings(&self, cx: &mut Context<Self>) -> Div {

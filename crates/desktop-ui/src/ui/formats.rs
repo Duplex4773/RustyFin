@@ -51,6 +51,9 @@ impl Library {
                     &g.page.items[g.visible(screens::search_grid(g.kind, w).columns)]
                 }))
             }
+            Screen::Detail(item, _) if item.kind == "BoxSet" => {
+                return;
+            }
             Screen::Detail(item, _) => {
                 let (_, range, similar) = self.state.similar_cards(w);
                 let (_, extras) = screens::credit_ranges(&self.state, item, w);
