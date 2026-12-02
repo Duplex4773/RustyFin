@@ -90,7 +90,7 @@ impl Synopsis<'_> {
 }
 
 impl Library {
-    fn detail_feedback_and_more(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn detail_feedback(&self, item: &Item, cx: &mut Context<Self>) -> Div {
         let current = item.user_data.as_ref().and_then(|d| d.thumb());
         let favourite = item.user_data.as_ref().and_then(|d| d.is_favorite) == Some(true);
         let [up, down, heart] = &self.feedback_focus;
@@ -106,124 +106,122 @@ impl Library {
                     .on_click(cx.listener(move |s, _, w, cx| s.toggle_thumb(likes, w, cx))),
             );
         }
-        group
-            .child(
-                feedback_icon(
-                    "Favourite",
-                    if favourite { "\u{eb52}" } else { "\u{eb51}" },
-                    favourite,
-                    if favourite {
-                        "Remove from favourites"
-                    } else {
-                        "Add to favourites"
-                    },
-                    heart,
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(true, w, cx))),
+        group.child(
+            feedback_icon(
+                "Favourite",
+                if favourite { "\u{eb52}" } else { "\u{eb51}" },
+                favourite,
+                if favourite {
+                    "Remove from favourites"
+                } else {
+                    "Add to favourites"
+                },
+                heart,
             )
-            .child(self.detail_more_actions(item, w, cx))
+            .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(true, w, cx))),
+        )
     }
 
-    fn detail_more_actions(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn detail_actions_row(&self, item: &Item, primary: Div, cx: &mut Context<Self>) -> Div {
         let open = self.state.detail_panel == Some(DetailPanel::More);
-        let measured = self.state.more_button_bounds.clone();
+        let scroll = &self.state.detail_actions_scroll;
+        let overflow = scroll.max_offset().x > px(0.5);
+        let rail = div()
+            .id("detail-action-rail")
+            .track_scroll(scroll)
+            .min_w_0()
+            .flex_1()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .flex()
+            .items_center()
+            .h(px(42.))
+            .gap_2()
+            .child(primary)
+            .child(
+                named_pill(
+                    "detail-more",
+                    if open { "Less" } else { "More" },
+                    Some(if open { "\u{e711}" } else { MORE }),
+                    PillStyle::Glass,
+                    if open {
+                        "Hide more actions"
+                    } else {
+                        "Show more actions"
+                    },
+                )
+                .w(px(86.))
+                .track_focus(&self.more_focus)
+                .aria_expanded(open)
+                .on_click(
+                    cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
+                ),
+            )
+            .when(open, |row| {
+                row.children(
+                    self.secondary_actions(item, cx)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, button)| {
+                            let button = button.when_some(
+                                self.state.detail_extra_focus.get(index),
+                                |b, (focus, _)| b.track_focus(focus),
+                            );
+                            reveal_panel(
+                                div().flex_none().child(button),
+                                ("detail-inline-action", index),
+                                point(px(-18.), px(0.)),
+                                cx,
+                            )
+                        }),
+                )
+            });
+        let measured = scroll.clone();
         div()
             .relative()
-            .flex_none()
-            .child(
-                pill("detail-more", "More", Some(MORE), PillStyle::Glass)
-                    .track_focus(&self.more_focus)
-                    .aria_expanded(open)
-                    .on_click(
-                        cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
+            .flex()
+            .items_center()
+            .w_full()
+            .min_w_0()
+            .child(rail)
+            .when(overflow, |row| {
+                row.child(
+                    div().flex().flex_none().ml_2().gap_1().children(
+                        [
+                            ("Scroll title actions left", PREV, 1.),
+                            ("Scroll title actions right", NEXT, -1.),
+                        ]
+                        .into_iter()
+                        .map(|(name, glyph, direction)| {
+                            let scroll = scroll.clone();
+                            glyph_button(name, glyph)
+                                .size(px(28.))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    let offset = scroll.offset();
+                                    let step = (scroll.bounds().size.width * 0.7).max(px(64.));
+                                    scroll.set_offset(point(
+                                        (offset.x + step * direction)
+                                            .clamp(-scroll.max_offset().x, px(0.)),
+                                        offset.y,
+                                    ));
+                                    cx.notify();
+                                }))
+                        }),
                     ),
-            )
+                )
+            })
             .child(
                 canvas(
-                    move |bounds, _, _| measured.set(Some(bounds)),
+                    move |_, w, _| {
+                        if (measured.max_offset().x > px(0.5)) != overflow {
+                            w.request_animation_frame();
+                        }
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
-                .inset_0()
-                .size_full(),
+                .size(px(0.)),
             )
-            .when(open, |d| {
-                let viewport = w.viewport_size().width;
-                let width = (viewport * 0.48).clamp(px(255.), px(650.));
-                let gap = px(8.);
-                let margin = px(12.);
-                let anchor = self.state.more_button_bounds.get();
-                let right = anchor.is_some_and(|b| b.right() + width + gap + margin <= viewport);
-                let left = !right && anchor.is_some_and(|b| b.left() >= width + gap + margin);
-                let offset = if right {
-                    point(px(-12.), px(0.))
-                } else if left {
-                    point(px(12.), px(0.))
-                } else {
-                    point(px(0.), px(-8.))
-                };
-                let close = glyph_button("Close more actions", "\u{e711}")
-                    .track_focus(&self.detail_current_focus)
-                    .absolute()
-                    .top(px(7.))
-                    .right(px(7.))
-                    .on_click(
-                        cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
-                    );
-                let panel = glass_panel(div())
-                    .track_focus(&self.detail_panel_focus)
-                    .tab_stop(false)
-                    .relative()
-                    .occlude()
-                    .w(width)
-                    .bg(rgba(POPOVER_GLASS))
-                    .child(close)
-                    .child(
-                        self.secondary_actions(
-                            item,
-                            div()
-                                .pl_2()
-                                .pr(px(48.))
-                                .py_2()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2(),
-                            cx,
-                        ),
-                    );
-                d.child(
-                    div()
-                        .absolute()
-                        .left(if right { relative(1.) } else { relative(0.) })
-                        .ml(if right {
-                            gap
-                        } else if left {
-                            -width - gap
-                        } else {
-                            px(0.)
-                        })
-                        .top(if right || left {
-                            relative(0.)
-                        } else {
-                            relative(1.)
-                        })
-                        .mt(if right || left { px(0.) } else { gap })
-                        .child(
-                            deferred(
-                                anchored()
-                                    .snap_to_window_with_margin(margin)
-                                    .child(reveal_panel(
-                                        panel,
-                                        "detail-actions-reveal",
-                                        offset,
-                                        cx,
-                                    )),
-                            )
-                            .with_priority(2),
-                        ),
-                )
-            })
     }
 
     fn synopsis_layout<'a>(&self, item: &'a Item, w: &Window) -> Option<Synopsis<'a>> {
@@ -348,7 +346,7 @@ impl Library {
                 .children(scores)
         });
 
-        let mut actions = div().flex().items_center().flex_wrap().gap_2();
+        let mut actions = div().flex_none().flex().items_center().gap_2();
         let mut episode_context = None;
         if let Some(ep) = target.filter(|_| is_series) {
             let (time, progress) = episode_timing(ep);
@@ -453,8 +451,9 @@ impl Library {
                 actions = actions.child(strip);
             }
         }
-        actions = actions.child(self.detail_feedback_and_more(item, w, cx));
+        actions = actions.child(self.detail_feedback(item, cx));
         let copy = div()
+            .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
@@ -471,7 +470,7 @@ impl Library {
             ))
             .children(metadata)
             .children(self.detail_synopsis(item, w, cx))
-            .child(actions)
+            .child(self.detail_actions_row(item, actions, cx))
             .children(episode_context);
         let back = glyph_button("Back", BACK)
             .size(px(36.))
@@ -580,7 +579,23 @@ impl Library {
     fn toggle_detail_panel(&mut self, panel: DetailPanel, w: &mut Window, cx: &mut Context<Self>) {
         self.state.detail_panel = (self.state.detail_panel != Some(panel)).then_some(panel);
         self.state.info_open = false;
-        if self.state.detail_panel.is_some() {
+        self.state.detail_extra_focus.clear();
+        if self.state.detail_panel == Some(DetailPanel::More) {
+            if let Screen::Detail(item, _) = &self.state.screen {
+                let count = self.secondary_actions(item, cx).len();
+                self.state.detail_extra_focus = (0..count)
+                    .map(|index| {
+                        let focus = cx.focus_handle();
+                        let reveal = cx.on_focus(&focus, w, move |s, _, cx| {
+                            s.state.detail_actions_scroll.scroll_to_item(index + 2);
+                            cx.notify();
+                        });
+                        (focus, reveal)
+                    })
+                    .collect();
+            }
+            self.more_focus.focus(w, cx);
+        } else if self.state.detail_panel.is_some() {
             let view = cx.weak_entity();
             w.on_next_frame(move |w, cx| {
                 let _ = view.update(cx, |s, cx| {
@@ -591,6 +606,9 @@ impl Library {
                 });
             });
         } else {
+            if panel == DetailPanel::More {
+                self.state.detail_actions_scroll.scroll_to_item(1);
+            }
             self.detail_launcher(panel).focus(w, cx);
         }
         cx.notify();
@@ -622,8 +640,20 @@ impl Library {
                 } else {
                     w.focus_next(cx);
                 }
-                if !self.detail_panel_focus.contains_focused(w, cx) {
+                let inside = match panel {
+                    DetailPanel::More => {
+                        self.more_focus.is_focused(w)
+                            || self
+                                .state
+                                .detail_extra_focus
+                                .iter()
+                                .any(|(focus, _)| focus.is_focused(w))
+                    }
+                    DetailPanel::Editions => self.detail_panel_focus.contains_focused(w, cx),
+                };
+                if !inside {
                     self.state.detail_panel = None;
+                    self.state.detail_extra_focus.clear();
                     self.detail_launcher(panel).focus(w, cx);
                 }
                 return true;

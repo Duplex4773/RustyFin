@@ -49,7 +49,6 @@ use gpui_component::{
 };
 use screens::SettingsPage;
 use std::time::{Duration, Instant};
-use std::{cell::Cell, rc::Rc};
 
 actions!(rustyfin, [NextPlayerControl, PreviousPlayerControl]);
 const PLAYER_KEYS: &str = "RustyFinPlayer";
@@ -139,7 +138,8 @@ struct ViewState {
     choice: MediaChoice,
     info_open: bool,
     detail_panel: Option<DetailPanel>,
-    more_button_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    detail_actions_scroll: ScrollHandle,
+    detail_extra_focus: Vec<(FocusHandle, Subscription)>,
     synopsis_expanded: bool,
     series_focus: SeriesFocus,
     season_scroll: ScrollHandle,
@@ -201,7 +201,8 @@ impl ViewState {
             choice: Default::default(),
             info_open: false,
             detail_panel: None,
-            more_button_bounds: Default::default(),
+            detail_actions_scroll: ScrollHandle::new(),
+            detail_extra_focus: Vec::new(),
             synopsis_expanded: false,
             series_focus: SeriesFocus::Hero,
             season_scroll: ScrollHandle::new(),
@@ -531,6 +532,11 @@ impl Library {
             fullscreen_before_video: None,
             generation: 0,
         };
+        cx.on_focus(&view.more_focus, window, |s, _, cx| {
+            s.state.detail_actions_scroll.scroll_to_item(1);
+            cx.notify();
+        })
+        .detach();
         #[cfg(target_os = "windows")]
         gamepad::listen(window, cx);
         #[cfg(target_os = "windows")]
@@ -1092,6 +1098,10 @@ impl Library {
             return;
         }
         if let Some(panel) = self.state.detail_panel.take() {
+            self.state.detail_extra_focus.clear();
+            if panel == DetailPanel::More {
+                self.state.detail_actions_scroll.scroll_to_item(1);
+            }
             self.detail_launcher(panel).focus(window, cx);
             cx.notify();
             return;

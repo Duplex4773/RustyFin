@@ -968,7 +968,7 @@ impl Library {
                     .on_click(cx.listener(move |s, _, w, cx| s.play_item(episode.clone(), w, cx))),
             );
         }
-        details = details.child(self.secondary_actions(item, actions, cx));
+        details = details.child(actions.children(self.secondary_actions(item, cx)));
         let poster = self.detail_catalog_poster(item, (height * 0.29).clamp(80., 160.));
         if let Some(poster) = poster {
             details = div()
@@ -1000,9 +1000,10 @@ impl Library {
         )
     }
 
-    fn secondary_actions(&self, item: &Item, mut actions: Div, cx: &mut Context<Self>) -> Div {
+    fn secondary_actions(&self, item: &Item, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let mut actions = Vec::new();
         if item.playable() || item.kind == "Series" {
-            actions = actions.child(self.organize_button(item, cx));
+            actions.push(self.organize_button(item, cx));
         }
         let resume_item = if item.kind == "Series" {
             self.state.series_target.as_ref()
@@ -1012,7 +1013,7 @@ impl Library {
         let restart = resume_item.filter(|i| i.playable() && i.position() > 0);
         if let Some(target) = restart {
             let target = target.clone();
-            actions = actions.child(
+            actions.push(
                 pill("restart-title", "Play from beginning", Some(REFRESH), false).on_click(
                     cx.listener(move |s, _, w, cx| {
                         s.play_item_at(target.clone(), Some(0.), w, cx);
@@ -1022,7 +1023,7 @@ impl Library {
         }
         if item.playable() {
             let watched = item.user_data.as_ref().and_then(|u| u.played) == Some(true);
-            actions = actions.child(
+            actions.push(
                 detail_tool(
                     item,
                     if watched {
@@ -1043,7 +1044,7 @@ impl Library {
         }
         if !matches!(item.kind.as_str(), "Movie" | "Series") {
             let favorite = item.user_data.as_ref().and_then(|u| u.is_favorite) == Some(true);
-            actions = actions.child(
+            actions.push(
                 glyph_button(
                     if favorite {
                         "Remove from favorites"
@@ -1062,7 +1063,7 @@ impl Library {
             );
         }
         if item.playable() {
-            actions = actions.child(
+            actions.push(
                 detail_tool(item, "Tracks and file info", "\u{e946}")
                     .bg(rgb(SURFACE))
                     .on_click(cx.listener(|s, _, w, cx| {
@@ -1084,7 +1085,7 @@ impl Library {
         ) {
             for (shuffle, name) in [(false, "Play all"), (true, "Shuffle")] {
                 let parent = item.clone();
-                actions = actions.child(pill(name, name, None, false).on_click(cx.listener(
+                actions.push(pill(name, name, None, false).on_click(cx.listener(
                     move |s, _, w, cx| {
                         s.play_queue(None, Some(parent.clone()), shuffle, false, w, cx)
                     },
@@ -1093,22 +1094,22 @@ impl Library {
         }
         if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
             let parent = item.clone();
-            actions = actions.child(pill("instant-mix", "Instant Mix", None, false).on_click(
-                cx.listener(move |s, _, w, cx| {
-                    s.play_queue(None, Some(parent.clone()), false, true, w, cx)
-                }),
-            ));
+            actions.push(
+                pill("instant-mix", "Instant Mix", None, false).on_click(cx.listener(
+                    move |s, _, w, cx| s.play_queue(None, Some(parent.clone()), false, true, w, cx),
+                )),
+            );
         }
         if item.playable() && item.can_download != Some(false) {
             let target = item.clone();
-            actions = actions.child(detail_tool(item, "Download", "\u{e896}").on_click(
+            actions.push(detail_tool(item, "Download", "\u{e896}").on_click(
                 cx.listener(move |s, _, w, cx| s.open_download_quality(target.clone(), w, cx)),
             ));
         }
         if self.player.as_ref().is_some_and(|p| p.audio_only) && item.playable() {
             for (next, name) in [(true, "Play next"), (false, "Add to queue")] {
                 let target = item.clone();
-                actions = actions.child(pill(name, name, None, false).on_click(cx.listener(
+                actions.push(pill(name, name, None, false).on_click(cx.listener(
                     move |s, _, _, cx| {
                         let q = s.controls.queue.get_or_insert_with(Default::default);
                         if next {
@@ -1123,7 +1124,7 @@ impl Library {
         }
         if matches!(item.kind.as_str(), "Series" | "MusicAlbum" | "Playlist") {
             let target = item.clone();
-            actions = actions.child(pill("download-all", "Download all", None, false).on_click(
+            actions.push(pill("download-all", "Download all", None, false).on_click(
                 cx.listener(move |s, _, w, cx| s.queue_download_group(target.clone(), w, cx)),
             ));
         }
@@ -1132,7 +1133,7 @@ impl Library {
             "Movie" | "Episode" | "Series" | "MusicAlbum" | "Audio"
         ) {
             let edit = item.clone();
-            actions = actions.child(
+            actions.push(
                 detail_tool(item, "Edit metadata and artwork", "\u{e70f}").on_click(cx.listener(
                     move |s, _, w, cx| {
                         s.state.detail_panel = None;

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.64 - 2026-12-02
+
+- Slide More actions into the Details action row as individual buttons. Collapse with Less, and scroll the row on narrower windows without moving the page content.
+
 ## 0.1.63 - 2026-12-02
 
 - Reduce Discover scroll work by limiting card rendering and prefetch to nearby shelves. Keep touchpad gestures on their intended axis over rows.
