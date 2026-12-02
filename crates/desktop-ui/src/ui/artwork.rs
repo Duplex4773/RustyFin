@@ -220,7 +220,16 @@ impl Library {
                 plan.extend(self.artwork.marquee.outgoing.iter().cloned());
                 let available =
                     f32::from(w.viewport_size().width) - 2. * crate::ui::theme::CONTENT_GUTTER;
-                for (shelf, scroll) in self.shelves.iter().zip(&self.shelf_scroll) {
+                for (row, (shelf, scroll)) in
+                    self.shelves.iter().zip(&self.shelf_scroll).enumerate()
+                {
+                    if self
+                        .state
+                        .offscreen_discover_shelf(row, w.viewport_size(), self.keyboard)
+                        .is_some()
+                    {
+                        continue;
+                    }
                     let layout = super::home::ShelfLayout::new(shelf.kind, available);
                     let visible = layout.range(scroll.offset().x, shelf.items.len());
                     plan.extend(

@@ -798,6 +798,29 @@ impl Library {
         scroll = scroll.child(header);
         let available = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;
         for (row, shelf) in self.shelves.iter().enumerate() {
+            if let Some(height) =
+                self.state
+                    .offscreen_discover_shelf(row, w.viewport_size(), self.keyboard)
+            {
+                let viewport = self.state.scroll.bounds();
+                scroll = scroll.child(
+                    div().relative().w_full().h(height).flex_none().child(
+                        canvas(
+                            move |bounds, w, _| {
+                                // Layout may apply a pending keyboard jump after render.
+                                if bounds.intersects(&viewport) {
+                                    w.request_animation_frame();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                    ),
+                );
+                continue;
+            }
             let frosted = shelf.kind == ShelfKind::Continue;
             let layout = crate::ui::home::ShelfLayout::new(shelf.kind, available);
             let width = layout.width;
@@ -811,7 +834,12 @@ impl Library {
                 // Preserve vertical page scrolling even with the pointer over a poster.
                 .overflow_hidden()
                 .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
-                    let delta = event.delta.pixel_delta(px(32.));
+                    let mut delta = event.delta.pixel_delta(px(32.));
+                    if event.delta.precise() && !event.modifiers.shift {
+                        s.state
+                            .discover_gesture
+                            .filter(&mut delta, event.touch_phase);
+                    }
                     let dx = if delta.x.abs() > delta.y.abs() {
                         delta.x
                     } else if event.modifiers.shift {
@@ -993,6 +1021,7 @@ impl Library {
             };
             scroll = scroll.child(section.child(panel.child(heading).child(strip)));
         }
+        self.state.discover_layout_size = Some(w.viewport_size());
         let mut body = div().relative().flex_1().min_w_0().min_h_0().child(scroll);
         if let Some(removed) = &self.home_undo {
             let notice = glass_panel(div())

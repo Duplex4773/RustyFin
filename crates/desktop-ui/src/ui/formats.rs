@@ -29,7 +29,13 @@ impl Library {
                     self.shelves
                         .iter()
                         .zip(&self.shelf_scroll)
-                        .flat_map(|(shelf, scroll)| {
+                        .enumerate()
+                        .filter(|(row, _)| {
+                            self.state
+                                .offscreen_discover_shelf(*row, w.viewport_size(), self.keyboard)
+                                .is_none()
+                        })
+                        .flat_map(|(_, (shelf, scroll))| {
                             let layout = home::ShelfLayout::new(
                                 shelf.kind,
                                 f32::from(w.viewport_size().width)

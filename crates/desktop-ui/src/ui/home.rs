@@ -80,6 +80,12 @@ use crate::preferences::{DismissedTitle, FeaturedFeedback, FeaturedMode, HomeEdi
 
 pub(super) use crate::{jellyfin::home_state::Home, preferences::RemovalScope};
 
+fn shelf_near_viewport(shelf: Bounds<Pixels>, viewport: Bounds<Pixels>, offset: Pixels) -> bool {
+    let padding = viewport.size.height * 0.5;
+    shelf.bottom() + offset >= viewport.top() - padding
+        && shelf.top() + offset <= viewport.bottom() + padding
+}
+
 pub(super) fn home_edit_caption(edit: &HomeEdit) -> &'static str {
     match edit {
         HomeEdit::Continue(_) => "Removed from Continue Watching",
@@ -121,6 +127,29 @@ impl ContinueReflow {
             slot + (old.slot - slot) * (1. - t),
             old.opacity + (1. - old.opacity) * t,
         )
+    }
+}
+
+impl ViewState {
+    pub(super) fn offscreen_discover_shelf(
+        &self,
+        row: usize,
+        viewport_size: Size<Pixels>,
+        keyboard: bool,
+    ) -> Option<Pixels> {
+        if self.discover_layout_size != Some(viewport_size) || (keyboard && self.shelf == Some(row))
+        {
+            return None;
+        }
+        let scroll = &self.scroll;
+        let viewport = scroll.bounds();
+        // The featured header is child zero. The measured shelves are in
+        // content coordinates, so use the latest scroll offset here.
+        let shelf = scroll.bounds_for_item(row + 1)?;
+        (viewport.size.height > px(0.)
+            && shelf.size.height > px(0.)
+            && !shelf_near_viewport(shelf, viewport, scroll.offset().y))
+        .then_some(shelf.size.height)
     }
 }
 
@@ -486,6 +515,7 @@ impl Library {
             {
                 continue;
             }
+            state.discover_layout_size = None;
             let Some(row) = state.shelf else {
                 continue;
             };
@@ -524,12 +554,22 @@ impl Library {
 
 #[cfg(test)]
 mod shelf_layout_tests {
-    use super::{DwellClock, ShelfKind, ShelfLayout};
-    use gpui::px;
+    use super::{DwellClock, ShelfKind, ShelfLayout, shelf_near_viewport};
+    use gpui::{Bounds, point, px, size};
     use std::time::{Duration, Instant};
 
     fn item(id: &str) -> super::Item {
         serde_json::from_value(serde_json::json!({"Id":id,"Name":id})).unwrap()
+    }
+
+    #[test]
+    fn discover_prefetch_follows_the_current_vertical_offset_with_overscan() {
+        let viewport = Bounds::new(point(px(0.), px(40.)), size(px(1080.), px(600.)));
+        let shelf = Bounds::new(point(px(0.), px(1200.)), size(px(1080.), px(290.)));
+        assert!(!shelf_near_viewport(shelf, viewport, px(0.)));
+        assert!(shelf_near_viewport(shelf, viewport, px(-300.)));
+        assert!(shelf_near_viewport(shelf, viewport, px(-1100.)));
+        assert!(!shelf_near_viewport(shelf, viewport, px(-1800.)));
     }
 
     #[test]

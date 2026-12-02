@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.63 - 2026-12-02
+
+- Reduce Discover scroll work by limiting card rendering and prefetch to nearby shelves. Keep touchpad gestures on their intended axis over rows.
+- Open Details actions beside More when space allows, with a close button and no page movement. Show four or five synopsis lines before offering Read more.
+
 ## 0.1.62 - 2026-12-02
 
 - Add per-profile Appearance switches for OLED page backgrounds, artwork accent colours, technical and rating badges, shelf lighting, title logos, reduced motion, and playback dock blur. Existing profiles keep the current appearance.

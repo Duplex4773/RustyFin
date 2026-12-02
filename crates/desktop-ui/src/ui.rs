@@ -49,6 +49,7 @@ use gpui_component::{
 };
 use screens::SettingsPage;
 use std::time::{Duration, Instant};
+use std::{cell::Cell, rc::Rc};
 
 actions!(rustyfin, [NextPlayerControl, PreviousPlayerControl]);
 const PLAYER_KEYS: &str = "RustyFinPlayer";
@@ -138,6 +139,7 @@ struct ViewState {
     choice: MediaChoice,
     info_open: bool,
     detail_panel: Option<DetailPanel>,
+    more_button_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     synopsis_expanded: bool,
     series_focus: SeriesFocus,
     season_scroll: ScrollHandle,
@@ -157,6 +159,8 @@ struct ViewState {
     selection: usize,
     shelf: Option<usize>,
     scroll: ScrollHandle,
+    discover_layout_size: Option<Size<Pixels>>,
+    discover_gesture: OngoingScroll,
     wheel_motion: Option<scrolling::WheelMotion>,
     shelf_motion: Option<scrolling::WheelMotion>,
     continue_reflow: Option<home::ContinueReflow>,
@@ -197,6 +201,7 @@ impl ViewState {
             choice: Default::default(),
             info_open: false,
             detail_panel: None,
+            more_button_bounds: Default::default(),
             synopsis_expanded: false,
             series_focus: SeriesFocus::Hero,
             season_scroll: ScrollHandle::new(),
@@ -216,6 +221,8 @@ impl ViewState {
             selection: 0,
             shelf: None,
             scroll: ScrollHandle::new(),
+            discover_layout_size: None,
+            discover_gesture: OngoingScroll::default(),
             wheel_motion: None,
             shelf_motion: None,
             continue_reflow: None,

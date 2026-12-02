@@ -57,6 +57,7 @@ struct Synopsis<'a> {
     width: Pixels,
     font_size: f32,
     line_height: Pixels,
+    preview_lines: usize,
     expanded_height: Pixels,
 }
 
@@ -76,20 +77,20 @@ impl Synopsis<'_> {
                 w.rem_size() * (self.font_size / 16.),
                 &runs,
                 Some(self.width),
-                Some(3),
+                Some(self.preview_lines + 1),
             )
             .map_or(true, |lines| {
                 lines
                     .iter()
                     .map(|line| line.wrap_boundaries().len() + 1)
                     .sum::<usize>()
-                    > 2
+                    > self.preview_lines
             })
     }
 }
 
 impl Library {
-    fn detail_feedback_and_more(&self, item: &Item, cx: &mut Context<Self>) -> Div {
+    fn detail_feedback_and_more(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
         let current = item.user_data.as_ref().and_then(|d| d.thumb());
         let favourite = item.user_data.as_ref().and_then(|d| d.is_favorite) == Some(true);
         let [up, down, heart] = &self.feedback_focus;
@@ -120,13 +121,109 @@ impl Library {
                 )
                 .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(true, w, cx))),
             )
+            .child(self.detail_more_actions(item, w, cx))
+    }
+
+    fn detail_more_actions(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
+        let open = self.state.detail_panel == Some(DetailPanel::More);
+        let measured = self.state.more_button_bounds.clone();
+        div()
+            .relative()
+            .flex_none()
             .child(
                 pill("detail-more", "More", Some(MORE), PillStyle::Glass)
                     .track_focus(&self.more_focus)
+                    .aria_expanded(open)
                     .on_click(
                         cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
                     ),
             )
+            .child(
+                canvas(
+                    move |bounds, _, _| measured.set(Some(bounds)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
+            .when(open, |d| {
+                let viewport = w.viewport_size().width;
+                let width = (viewport * 0.48).clamp(px(255.), px(650.));
+                let gap = px(8.);
+                let margin = px(12.);
+                let anchor = self.state.more_button_bounds.get();
+                let right = anchor.is_some_and(|b| b.right() + width + gap + margin <= viewport);
+                let left = !right && anchor.is_some_and(|b| b.left() >= width + gap + margin);
+                let offset = if right {
+                    point(px(-12.), px(0.))
+                } else if left {
+                    point(px(12.), px(0.))
+                } else {
+                    point(px(0.), px(-8.))
+                };
+                let close = glyph_button("Close more actions", "\u{e711}")
+                    .track_focus(&self.detail_current_focus)
+                    .absolute()
+                    .top(px(7.))
+                    .right(px(7.))
+                    .on_click(
+                        cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
+                    );
+                let panel = glass_panel(div())
+                    .track_focus(&self.detail_panel_focus)
+                    .tab_stop(false)
+                    .relative()
+                    .occlude()
+                    .w(width)
+                    .bg(rgba(POPOVER_GLASS))
+                    .child(close)
+                    .child(
+                        self.secondary_actions(
+                            item,
+                            div()
+                                .pl_2()
+                                .pr(px(48.))
+                                .py_2()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2(),
+                            cx,
+                        ),
+                    );
+                d.child(
+                    div()
+                        .absolute()
+                        .left(if right { relative(1.) } else { relative(0.) })
+                        .ml(if right {
+                            gap
+                        } else if left {
+                            -width - gap
+                        } else {
+                            px(0.)
+                        })
+                        .top(if right || left {
+                            relative(0.)
+                        } else {
+                            relative(1.)
+                        })
+                        .mt(if right || left { px(0.) } else { gap })
+                        .child(
+                            deferred(
+                                anchored()
+                                    .snap_to_window_with_margin(margin)
+                                    .child(reveal_panel(
+                                        panel,
+                                        "detail-actions-reveal",
+                                        offset,
+                                        cx,
+                                    )),
+                            )
+                            .with_priority(2),
+                        ),
+                )
+            })
     }
 
     fn synopsis_layout<'a>(&self, item: &'a Item, w: &Window) -> Option<Synopsis<'a>> {
@@ -147,11 +244,12 @@ impl Library {
         Some(Synopsis {
             text,
             width: px((width * 0.54)
-                .clamp(430., 740.)
+                .clamp(430., 850.)
                 .min((width - 2. * CONTENT_GUTTER - poster_width - 16.).max(80.))),
             font_size: if compact { 14. } else { 16. },
             line_height: px(if compact { 19. } else { 22. }),
-            expanded_height: px((height * 0.27).clamp(64., 165.)),
+            preview_lines: if compact { 4 } else { 5 },
+            expanded_height: px((height * 0.35).clamp(114., 220.)),
         })
     }
 
@@ -161,7 +259,7 @@ impl Library {
         let expanded = disclose && self.state.synopsis_expanded;
         let text = label(synopsis.text.to_owned(), synopsis.font_size, BODY)
             .line_height(synopsis.line_height)
-            .when(!expanded, |text| text.line_clamp(2));
+            .when(!expanded, |text| text.line_clamp(synopsis.preview_lines));
         Some(
             div()
                 .w(synopsis.width)
@@ -355,7 +453,7 @@ impl Library {
                 actions = actions.child(strip);
             }
         }
-        actions = actions.child(self.detail_feedback_and_more(item, cx));
+        actions = actions.child(self.detail_feedback_and_more(item, w, cx));
         let copy = div()
             .min_w_0()
             .flex()
@@ -387,7 +485,9 @@ impl Library {
             div()
                 .relative()
                 .w_full()
-                .h(px(height + NAV_HEIGHT))
+                .min_h(px(height + NAV_HEIGHT))
+                .flex()
+                .flex_col()
                 .overflow_hidden()
                 .bg(rgb(if self.prefs.appearance.oled_surfaces {
                     DISCOVER_HERO_BG
@@ -409,10 +509,17 @@ impl Library {
                 })
                 .child(
                     div()
-                        .absolute()
-                        .left(px(inset))
-                        .right(px(inset))
-                        .bottom(px(if compact { 16. } else { 26. }))
+                        .relative()
+                        .pt(px(NAV_HEIGHT + NAV_TOP_INSET + 24.))
+                        .px(px(inset))
+                        .child(back),
+                )
+                .child(div().flex_1().min_h(px(12.)))
+                .child(
+                    div()
+                        .relative()
+                        .px(px(inset))
+                        .pb(px(if compact { 16. } else { 26. }))
                         .flex()
                         .items_end()
                         .gap_4()
@@ -420,13 +527,6 @@ impl Library {
                             self.detail_catalog_poster(item, (height * 0.32).clamp(78., 174.)),
                         )
                         .child(copy),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(inset))
-                        .top(px(NAV_HEIGHT + NAV_TOP_INSET + 24.))
-                        .child(back),
                 )
         } else {
             div()
@@ -461,29 +561,6 @@ impl Library {
         };
         let mut head = div().child(hero);
         match self.state.detail_panel {
-            Some(DetailPanel::More) => {
-                head = head.child(reveal_panel(
-                    div()
-                        .track_focus(&self.detail_panel_focus)
-                        .tab_stop(false)
-                        .child(
-                            self.secondary_actions(
-                                item,
-                                div()
-                                    .px(px(inset))
-                                    .py_3()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_2(),
-                                cx,
-                            ),
-                        ),
-                    "detail-actions-reveal",
-                    point(px(0.), px(-4.)),
-                    cx,
-                ));
-            }
             Some(DetailPanel::Editions) => {
                 head = head.child(reveal_panel(
                     div()
@@ -495,7 +572,7 @@ impl Library {
                     cx,
                 ))
             }
-            None => {}
+            Some(DetailPanel::More) | None => {}
         }
         head
     }

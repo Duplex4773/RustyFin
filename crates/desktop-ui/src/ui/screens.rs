@@ -1010,15 +1010,14 @@ impl Library {
             Some(item)
         };
         let restart = resume_item.filter(|i| i.playable() && i.position() > 0);
-        let panel_open = self.state.detail_panel == Some(DetailPanel::More);
         if let Some(target) = restart {
             let target = target.clone();
             actions = actions.child(
-                pill("restart-title", "Play from beginning", Some(REFRESH), false)
-                    .when(panel_open, |b| b.track_focus(&self.detail_current_focus))
-                    .on_click(cx.listener(move |s, _, w, cx| {
+                pill("restart-title", "Play from beginning", Some(REFRESH), false).on_click(
+                    cx.listener(move |s, _, w, cx| {
                         s.play_item_at(target.clone(), Some(0.), w, cx);
-                    })),
+                    }),
+                ),
             );
         }
         if item.playable() {
@@ -1039,9 +1038,6 @@ impl Library {
                     rgba((SURFACE << 8) | 0xcb)
                 })
                 .text_color(rgb(if watched { BG } else { TEXT }))
-                .when(panel_open && restart.is_none(), |b| {
-                    b.track_focus(&self.detail_current_focus)
-                })
                 .on_click(cx.listener(|s, _, w, cx| s.toggle_flag(false, w, cx))),
             );
         }
@@ -1088,15 +1084,11 @@ impl Library {
         ) {
             for (shuffle, name) in [(false, "Play all"), (true, "Shuffle")] {
                 let parent = item.clone();
-                actions = actions.child(
-                    pill(name, name, None, false)
-                        .when(panel_open && restart.is_none() && !shuffle, |b| {
-                            b.track_focus(&self.detail_current_focus)
-                        })
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.play_queue(None, Some(parent.clone()), shuffle, false, w, cx)
-                        })),
-                );
+                actions = actions.child(pill(name, name, None, false).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        s.play_queue(None, Some(parent.clone()), shuffle, false, w, cx)
+                    },
+                )));
             }
         }
         if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
