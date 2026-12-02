@@ -1,4 +1,5 @@
 use super::*;
+use crate::preferences::FeaturedBackground;
 
 const GLASS_INSET: f32 = 14.;
 
@@ -592,6 +593,10 @@ impl Library {
                     }),
                 ))
                 .child(discover_hero_scrim())
+                .when(
+                    self.prefs.home.featured.background != FeaturedBackground::OledBlack,
+                    |d| d.children(self.artwork.glass.featured_background()),
+                )
                 .child(
                     div()
                         .absolute()

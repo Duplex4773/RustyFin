@@ -1,9 +1,11 @@
 use super::*;
+use crate::preferences::FeaturedBackground;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum SettingsPage {
     Overview,
     Playback,
+    Appearance,
     VideoQuality,
     Streaming,
     Tracks,
@@ -20,6 +22,7 @@ impl SettingsPage {
         match self {
             Self::Overview => "Settings",
             Self::Playback => "Video playback",
+            Self::Appearance => "Appearance",
             Self::VideoQuality => "Video quality",
             Self::Streaming => "Streaming and buffer",
             Self::Tracks => "Audio and subtitles",
@@ -364,6 +367,12 @@ impl Library {
                 d.child(self.category(Display, "\u{e7f4}", "Monitor and Windows HDR settings", cx))
             })
             .child(self.category(
+                Appearance,
+                "\u{e790}",
+                "Choose the featured background on Discover",
+                cx,
+            ))
+            .child(self.category(
                 Home,
                 "\u{e713}",
                 "Choose a recommendation provider and arrange shelves",
@@ -525,6 +534,64 @@ impl Library {
         )
     }
 
+    fn appearance_settings(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.prefs.home.featured.background;
+        let choices = [
+            (
+                FeaturedBackground::OledBlack,
+                "OLED Black",
+                "Fade the artwork into pure black.",
+            ),
+            (
+                FeaturedBackground::ArtworkHalo,
+                "Artwork Halo",
+                "Blend colour around the artwork and keep the outer edges black.",
+            ),
+            (
+                FeaturedBackground::ArtworkWash,
+                "Artwork Wash",
+                "Blend two artwork colours across the full banner.",
+            ),
+        ];
+        let description = choices
+            .iter()
+            .find_map(|&(mode, _, description)| (current == mode).then_some(description));
+        group().child(
+            div()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(section_heading("Featured background", 18.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(choices.into_iter().enumerate().map(
+                            |(index, (mode, name, _))| {
+                                self.settings_choice(
+                                    cx,
+                                    ("featured-background", index),
+                                    name,
+                                    current == mode,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, _, cx| {
+                                        if s.prefs.home.featured.background != mode {
+                                            s.update_settings(cx, |settings| {
+                                                settings.home.featured.background = mode
+                                            });
+                                        }
+                                    },
+                                ))
+                            },
+                        )),
+                )
+                .children(description.map(|text| label(text, 14., BODY))),
+        )
+    }
+
     fn profile_settings(&self, cx: &mut Context<Self>) -> Div {
         let active = self.server.as_ref().and_then(Server::identity);
         let mut accounts = group();
@@ -626,6 +693,7 @@ impl Library {
         let card = |form: Div| glass_panel(div()).w_full().p_2().child(form);
         let body = match page {
             SettingsPage::Overview => self.settings_overview(wide, cx),
+            SettingsPage::Appearance => self.appearance_settings(cx),
             SettingsPage::Profiles => self.profile_settings(cx),
             SettingsPage::Shortcuts => self.shortcuts_settings(cx),
             SettingsPage::Home => self.home_settings(wide, cx),

@@ -1834,9 +1834,13 @@ impl Render for Library {
                     .and_then(|item| self.marquee_image(item, w))
             }
         };
-        self.artwork
-            .glass
-            .sample(artwork.as_deref(), discover, motion, w, cx);
+        self.artwork.glass.sample(
+            artwork.as_deref(),
+            discover.then_some(self.prefs.home.featured.background),
+            motion,
+            w,
+            cx,
+        );
         let connecting = self.server.is_none() || self.adding_connection.is_some();
         let content = if connecting {
             self.connection(cx)

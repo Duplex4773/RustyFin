@@ -10,6 +10,10 @@ fn main() -> anyhow::Result<()> {
 
 Pass the host's actual build version. Settings and the Jellyfin client identity use that value. The Windows launcher also handles native diagnostic commands and embeds its executable resources.
 
+## Discover appearance
+
+**Settings → Appearance → Featured background** is saved per profile and included in settings backups. **OLED Black** is the default. **Artwork Halo** adds local colour while keeping a black perimeter. **Artwork Wash** blends colours across the banner. Both colour modes fall back to black when the featured image is missing or has no usable colour.
+
 ## Adopt a desktop revision
 
 In a RustyFin worktree, merge the handoff SHA and build from the workspace root. The launcher already depends on `rustyfin-desktop-ui = { path = "crates/desktop-ui" }`. Port outstanding host changes against `src/platform/linux` in this crate. Check any existing edits to the old screen paths against the corresponding shared screen before resolving merge conflicts.

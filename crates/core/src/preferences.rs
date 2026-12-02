@@ -385,12 +385,21 @@ pub enum FeaturedMedia {
     Shows,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeaturedBackground {
+    #[default]
+    OledBlack,
+    ArtworkHalo,
+    ArtworkWash,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeaturedPreferences {
     #[serde(alias = "mode", deserialize_with = "read_featured_modes")]
     pub modes: BTreeSet<FeaturedMode>,
     pub media: FeaturedMedia,
+    pub background: FeaturedBackground,
     pub include_continue: bool,
     pub prefer_disc: bool,
     pub genres: Vec<String>,
@@ -403,6 +412,7 @@ impl Default for FeaturedPreferences {
         Self {
             modes: [FeaturedMode::CurrentMix].into(),
             media: FeaturedMedia::All,
+            background: FeaturedBackground::default(),
             include_continue: true,
             prefer_disc: false,
             genres: Vec::new(),

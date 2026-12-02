@@ -219,7 +219,7 @@ impl DesktopSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preferences;
+    use crate::preferences::{self, FeaturedBackground};
 
     #[test]
     fn desktop_settings_keep_the_existing_profile_schema() {
@@ -243,6 +243,10 @@ mod tests {
         );
         assert!(desktop.network.all_servers);
         assert_eq!(
+            desktop.home.featured.background,
+            FeaturedBackground::OledBlack
+        );
+        assert_eq!(
             serde_json::to_value(&desktop).unwrap(),
             serde_json::to_value(&profile).unwrap(),
         );
@@ -262,6 +266,7 @@ mod tests {
         let mut desktop = DesktopSettings::default();
         desktop.playback.autoplay = false;
         desktop.video.transcoding.force_hevc = true;
+        desktop.home.featured.background = FeaturedBackground::ArtworkWash;
         desktop.discord_app = Some("device-setting".into());
         desktop.anime_sync = true;
         preferences::save(&path, &desktop).unwrap();
@@ -276,6 +281,10 @@ mod tests {
         let wire = ProfilePreferences::import(&backup).unwrap();
         assert!(!wire.autoplay);
         assert!(wire.transcode_hevc);
+        assert_eq!(
+            wire.home.featured.background,
+            FeaturedBackground::ArtworkWash
+        );
         assert!(wire.discord_app.is_none());
         assert!(!wire.anime_sync);
 
@@ -285,5 +294,9 @@ mod tests {
         assert!(restored.anime_sync);
         assert!(!restored.playback.autoplay);
         assert!(restored.video.transcoding.force_hevc);
+        assert_eq!(
+            restored.home.featured.background,
+            FeaturedBackground::ArtworkWash
+        );
     }
 }

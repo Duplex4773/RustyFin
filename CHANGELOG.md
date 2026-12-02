@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.61 - 2026-12-02
+
+- Add Featured background under Settings → Appearance. Keep OLED Black by default, or choose Artwork Halo with black edges or Artwork Wash across the banner. Both use colours from the featured artwork.
+
 ## 0.1.60 - 2026-12-02
 
 - Fade Discover’s featured artwork to pure black around the edges for OLED displays.

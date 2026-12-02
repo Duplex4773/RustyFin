@@ -1,4 +1,5 @@
 use super::theme::{AMBIENT_BASE, AMBIENT_INDIGO, AMBIENT_MIDNIGHT, BG, SURFACE};
+use crate::preferences::FeaturedBackground;
 use gpui::{App, Div, Hsla, ImageId, RenderImage, Rgba, Window, hsla, rgb};
 use gpui::{Bounds, ObjectFit, canvas, div, img, point, prelude::*, px, relative, size};
 use std::{
@@ -197,6 +198,48 @@ fn wash_frame(palette: &Palette) -> image::RgbaImage {
     })
 }
 
+fn featured_background_frame(
+    palette: &Palette,
+    mode: FeaturedBackground,
+) -> Option<image::RgbaImage> {
+    if mode == FeaturedBackground::OledBlack || palette.tint == Hsla::from(rgb(NEUTRAL)) {
+        return None;
+    }
+    let light = |hue: Hsla| Rgba::from(hsla(hue.h, hue.s.min(0.48), 0.39, 1.));
+    let (left, right) = if palette.main_x < 0.5 {
+        (light(palette.tint), light(palette.accent))
+    } else {
+        (light(palette.accent), light(palette.tint))
+    };
+    let pool = |x: f32, y: f32| (-(x * x + y * y)).exp();
+    Some(image::RgbaImage::from_fn(
+        WASH_WIDTH + 2,
+        WASH_HEIGHT + 2,
+        |ix, iy| {
+            let x = ix.saturating_sub(1).min(WASH_WIDTH - 1) as f32 / (WASH_WIDTH - 1) as f32;
+            let y = iy.saturating_sub(1).min(WASH_HEIGHT - 1) as f32 / (WASH_HEIGHT - 1) as f32;
+            let vertical = ease((y / 0.32).min(1.)) * ease(((1. - y) / 0.36).min(1.));
+            let (l, r) = match mode {
+                FeaturedBackground::ArtworkHalo => {
+                    let edge = ease((x.min(1. - x) / 0.12).min(1.));
+                    (
+                        edge * 0.30 * pool((x - 0.23) / 0.20, (y - 0.56) / 0.30),
+                        edge * 0.46 * pool((x - 0.82) / 0.20, (y - 0.51) / 0.37),
+                    )
+                }
+                FeaturedBackground::ArtworkWash => (0.47 * (1. - x).powi(2), 0.60 * x.powi(2)),
+                FeaturedBackground::OledBlack => (0., 0.),
+            };
+            let opacity = l + r;
+            let ink = left.blend(Rgba {
+                a: r / opacity.max(f32::EPSILON),
+                ..right
+            });
+            image::Rgba([ink.b, ink.g, ink.r, vertical * opacity].map(|c| (255. * c).round() as u8))
+        },
+    ))
+}
+
 // A low-resolution translucent ellipse behind the hero copy. Position it on
 // the copy side and borrow the image hue without tinting the whole backdrop.
 fn hero_glow_frame(palette: &Palette) -> image::RgbaImage {
@@ -239,6 +282,7 @@ struct ShelfTextures {
 struct ArtworkLayers {
     ambient: Arc<RenderImage>,
     glow: Arc<RenderImage>,
+    featured_background: Option<Arc<RenderImage>>,
     shelves: Option<ShelfTextures>,
     diffuse: Arc<RenderImage>,
 }
@@ -248,6 +292,9 @@ impl ArtworkLayers {
         cx.drop_image(self.ambient, Some(w));
         cx.drop_image(self.glow, Some(w));
         cx.drop_image(self.diffuse, Some(w));
+        if let Some(background) = self.featured_background {
+            cx.drop_image(background, Some(w));
+        }
         if let Some(shelves) = self.shelves {
             cx.drop_image(shelves.wash, Some(w));
             cx.drop_image(shelves.light, Some(w));
@@ -280,7 +327,7 @@ fn ease(t: f32) -> f32 {
 }
 
 pub(super) struct ArtworkGlass {
-    source: Option<(ImageId, bool)>,
+    source: Option<(ImageId, Option<FeaturedBackground>)>,
     start: Instant,
     duration: f32,
     layers: Option<ArtworkLayers>,
@@ -321,12 +368,13 @@ impl ArtworkGlass {
     pub fn sample(
         &mut self,
         image: Option<&RenderImage>,
-        discover: bool,
+        featured: Option<FeaturedBackground>,
         animate: bool,
         w: &mut Window,
         cx: &mut App,
     ) {
-        let source = image.map(|im| (im.id, discover));
+        let discover = featured.is_some();
+        let source = image.map(|im| (im.id, featured));
         if self.source != source {
             if let Some(old) = self.outgoing.take() {
                 old.release(w, cx);
@@ -343,6 +391,9 @@ impl ArtworkGlass {
                 self.layers = Some(ArtworkLayers {
                     ambient: texture(ambient_frame(Some(&palette))),
                     glow: texture(hero_glow_frame(&palette)),
+                    featured_background: featured
+                        .and_then(|mode| featured_background_frame(&palette, mode))
+                        .map(texture),
                     shelves: discover.then(|| ShelfTextures {
                         wash: texture(wash_frame(&palette)),
                         light: texture(shelf_light_frame(palette.tint)),
@@ -426,6 +477,12 @@ impl ArtworkGlass {
                     .object_fit(ObjectFit::Fill)
                     .opacity(weight)
             }))
+    }
+
+    pub fn featured_background(&self) -> impl Iterator<Item = gpui::Img> + '_ {
+        self.visible_layers().filter_map(|(layers, weight)| {
+            Some(padded_image(layers.featured_background.clone()?).opacity(weight))
+        })
     }
 
     pub fn wash(&self, start: f32, end: f32) -> Div {
@@ -543,6 +600,37 @@ mod tests {
             artwork_palette(warm.as_flattened(), 40, 24).tint,
             Hsla::from(rgb(NEUTRAL))
         );
+    }
+
+    #[test]
+    fn featured_backgrounds_use_artwork_colours_and_preserve_their_edges() {
+        use FeaturedBackground::*;
+        let palette = Palette {
+            tint: hsla(0.06, 0.48, 0.32, 1.),
+            accent: hsla(0.58, 0.48, 0.32, 1.),
+            main_x: 0.23,
+        };
+        assert!(featured_background_frame(&palette, OledBlack).is_none());
+        let neutral = artwork_palette(&[128, 128, 128, 255], 1, 1);
+        assert!(featured_background_frame(&neutral, ArtworkHalo).is_none());
+        assert!(featured_background_frame(&neutral, ArtworkWash).is_none());
+
+        let halo = featured_background_frame(&palette, ArtworkHalo).unwrap();
+        let wash = featured_background_frame(&palette, ArtworkWash).unwrap();
+        for texture in [&halo, &wash] {
+            let middle = texture.height() / 2;
+            let [left_b, _, left_r, left_a] = texture[(32, middle)].0;
+            let [right_b, _, right_r, right_a] = texture[(114, middle)].0;
+            assert!(left_r > left_b && right_b > right_r);
+            assert!(left_a > 30 && right_a > 60);
+            assert_eq!(texture[(72, 0)][3], 0);
+            assert_eq!(texture[(72, texture.height() - 1)][3], 0);
+        }
+        let row = halo.height() / 2;
+        assert_eq!(halo[(0, row)][3], 0);
+        assert_eq!(halo[(halo.width() - 1, row)][3], 0);
+        assert!(wash[(0, row)][3] > 0);
+        assert!(wash[(wash.width() - 1, row)][3] > 0);
     }
 
     #[test]
