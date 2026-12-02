@@ -1,6 +1,6 @@
 <resources>
     <color name="rustyfin_background">#0c1015</color>
-    <style name="Theme.RustyFin" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.RustyFin" parent="Theme.AppCompat.NoActionBar">
         <item name="android:windowBackground">@color/rustyfin_background</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>

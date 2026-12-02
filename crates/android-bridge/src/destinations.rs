@@ -408,6 +408,8 @@ pub struct PhoneSettings {
     pub search_all: bool,
     pub autoplay: bool,
     pub performance: bool,
+    pub detail_theme_songs: bool,
+    pub detail_theme_backdrops: bool,
     pub subtitle_size: u32,
     pub grid_size: GridSize,
     pub rustyfin_recommendations: bool,
@@ -421,6 +423,8 @@ impl From<Preferences> for PhoneSettings {
             search_all: prefs.all_servers,
             autoplay: prefs.autoplay,
             performance: prefs.performance_overlay,
+            detail_theme_songs: prefs.detail_theme_songs,
+            detail_theme_backdrops: prefs.detail_theme_backdrops,
             subtitle_size: prefs.subtitle_size.clamp(16, 72),
             grid_size: match prefs.poster_size {
                 PosterSize::Small => GridSize::Small,
@@ -453,6 +457,8 @@ pub enum SettingsChange {
     SearchAll { enabled: bool },
     Autoplay { enabled: bool },
     Performance { enabled: bool },
+    DetailThemeSongs { enabled: bool },
+    DetailThemeBackdrops { enabled: bool },
     SubtitleSize { points: u32 },
     PosterGrid { size: GridSize },
     Recommendations { rustyfin: bool },
@@ -504,6 +510,8 @@ impl Client {
                     SettingsChange::SearchAll { enabled } => prefs.all_servers = enabled,
                     SettingsChange::Autoplay { enabled } => prefs.autoplay = enabled,
                     SettingsChange::Performance { enabled } => prefs.performance_overlay = enabled,
+                    SettingsChange::DetailThemeSongs { enabled } => prefs.detail_theme_songs = enabled,
+                    SettingsChange::DetailThemeBackdrops { enabled } => prefs.detail_theme_backdrops = enabled,
                     SettingsChange::SubtitleSize { points } => prefs.subtitle_size = points,
                     SettingsChange::PosterGrid { size } => {
                         prefs.poster_size = match size {

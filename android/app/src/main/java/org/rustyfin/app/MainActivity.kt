@@ -5,11 +5,11 @@ import android.content.res.Configuration
 import android.os.Build
 import android.graphics.PixelFormat
 import android.os.Bundle
+import android.text.format.Formatter
 import android.view.Display
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -53,7 +54,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.CancellationException
 import org.rustyfin.bridge.Details
+import org.rustyfin.bridge.DownloadOption
 import org.rustyfin.bridge.BrowseLibrary
 import org.rustyfin.bridge.GridSize
 import org.rustyfin.bridge.Selection
@@ -72,7 +76,7 @@ private val Scheme = darkColorScheme(
     onSurfaceVariant = Secondary,
 )
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val model by viewModels<PhoneModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,41 +122,46 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Surface(Modifier.fillMaxSize(), color = Canvas) {
-                    when {
-                        playback != null && videoWindowReady -> VideoScreen(model, playback)
-                        playback != null || !model.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator()
-                        }
-                        profile == null || model.addingAccount -> SignInScreen(model)
-                        details != null -> key(details.title.key) { DetailsScreen(model, details) }
-                        model.downloadsVisible -> DownloadScreen(model)
-                        orientation == Configuration.ORIENTATION_PORTRAIT -> {
-                            val account = model.libraryProfile?.key
-                            when (model.destination) {
-                                BrowserDestination.SEARCH -> savedScreens.SaveableStateProvider("search:$account") {
-                                    SearchScreen(model)
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f)) {
+                            when {
+                                playback != null && videoWindowReady -> VideoScreen(model, playback)
+                                playback != null || !model.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
                                 }
-                                BrowserDestination.SETTINGS -> SettingsScreen(model)
-                                BrowserDestination.SHELF -> savedScreens.SaveableStateProvider("shelf:$account:${model.openShelf?.id}") {
-                                    ShelfScreen(model)
-                                }
-                                BrowserDestination.HOME -> BrowserHome(model) { area ->
-                                    Box(area) {
-                                        if (model.tab == HomeTab.DISCOVER) {
-                                            savedScreens.SaveableStateProvider("discover:$account") { DiscoverScreen(model) }
-                                        } else {
-                                            val grid = when (model.library) {
-                                                BrowseLibrary.MOVIES -> movieGrid
-                                                BrowseLibrary.SHOWS -> showGrid
-                                                BrowseLibrary.COLLECTIONS -> collectionGrid
+                                profile == null || model.addingAccount -> SignInScreen(model)
+                                details != null -> key(details.title.key) { DetailsScreen(model, details) }
+                                model.downloadsVisible -> DownloadScreen(model)
+                                orientation == Configuration.ORIENTATION_PORTRAIT -> {
+                                    val account = model.libraryProfile?.key
+                                    when (model.destination) {
+                                        BrowserDestination.SEARCH -> savedScreens.SaveableStateProvider("search:$account") {
+                                            SearchScreen(model)
+                                        }
+                                        BrowserDestination.SETTINGS -> SettingsScreen(model)
+                                        BrowserDestination.SHELF -> savedScreens.SaveableStateProvider("shelf:$account:${model.openShelf?.id}") {
+                                            ShelfScreen(model)
+                                        }
+                                        BrowserDestination.HOME -> BrowserHome(model) { area ->
+                                            Box(area) {
+                                                if (model.tab == HomeTab.DISCOVER) {
+                                                    savedScreens.SaveableStateProvider("discover:$account") { DiscoverScreen(model) }
+                                                } else {
+                                                    val grid = when (model.library) {
+                                                        BrowseLibrary.MOVIES -> movieGrid
+                                                        BrowseLibrary.SHOWS -> showGrid
+                                                        BrowseLibrary.COLLECTIONS -> collectionGrid
+                                                    }
+                                                    LibraryScreen(model, grid)
+                                                }
                                             }
-                                            LibraryScreen(model, grid)
                                         }
                                     }
                                 }
+                                else -> Unit
                             }
                         }
-                        else -> Unit
+                        if (playback == null && profile != null && !model.addingAccount) CastControls(model.cast)
                     }
                 }
                 model.error?.let { message ->
@@ -318,7 +327,10 @@ private fun DownloadScreen(model: PhoneModel) {
             items(model.savedDownloads.size) { index ->
                 val download = model.savedDownloads[index]
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(download.title.name, Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text(download.title.name)
+                        Text(download.quality, style = MaterialTheme.typography.labelMedium, color = Secondary)
+                    }
                     when {
                         download.ready -> TextButton(onClick = { model.playDownload(download) }, enabled = !model.busy) {
                             Text(if (download.resumeSeconds > 0.0) "Resume offline at ${clock(download.resumeSeconds)}" else "Play offline")
@@ -359,14 +371,20 @@ internal fun Poster(
 private fun DetailsScreen(model: PhoneModel, details: Details) {
     val title = details.title
     var native by rememberSaveable { mutableStateOf(false) }
+    var downloadQualityOpen by rememberSaveable { mutableStateOf(false) }
     val allowNative = BuildConfig.NATIVE_HDR_PROTOTYPE && model.videoDecodeMode == VideoDecodeMode.HARDWARE
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        TextButton(onClick = model::closeDetails, enabled = !model.busy) { Text("‹ Back") }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = model::closeDetails, enabled = !model.busy) { Text("‹ Back") }
+            Spacer(Modifier.weight(1f))
+            CastRouteButton(model.cast)
+        }
         if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            DetailTheme(model, title.key)
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(104.dp)) { Poster(model, title) }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -422,11 +440,10 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         model.choose(chosen.copy(subtitle = if (selected == 1) -1 else subtitles.getOrNull(selected - 2)?.index))
                     }
                 }
-                Text("Original quality", color = Secondary, style = MaterialTheme.typography.labelLarge)
-                TextButton(onClick = model::queueDownload, enabled = !model.busy) { Text("Save offline") }
+                TextButton(onClick = { downloadQualityOpen = true }, enabled = !model.busy) { Text("Save offline") }
             } else {
                 if (title.kind != "Person") {
-                    TextButton(onClick = model::queueDownload, enabled = !model.busy) { Text("Save all offline") }
+                    TextButton(onClick = { model.queueDownload() }, enabled = !model.busy) { Text("Save all offline") }
                 }
                 if (title.kind == "Series") {
                     Row {
@@ -457,6 +474,51 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
             }
         }
     }
+    if (downloadQualityOpen) {
+        DownloadQualityDialog(model, title, { downloadQualityOpen = false })
+    }
+}
+
+@Composable
+private fun DownloadQualityDialog(model: PhoneModel, title: Title, dismiss: () -> Unit) {
+    val choice = model.selection
+    val context = LocalContext.current
+    var failed by remember(title.key, choice) { mutableStateOf(false) }
+    val options by produceState<List<DownloadOption>?>(null, title.key, choice) {
+        try {
+            value = model.downloadOptions(title, choice)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Download quality") },
+        text = {
+            val choices = options
+            when {
+                failed -> Text("Could not check available download qualities.")
+                choices == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                choices.isEmpty() -> Text("This edition is unavailable for download.")
+                else -> Column {
+                    for (option in choices) {
+                        val size = option.estimatedBytes?.let {
+                            Formatter.formatFileSize(context, it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())
+                        }
+                        TextButton(onClick = {
+                            dismiss()
+                            model.queueDownload(option.rendition)
+                        }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !model.busy) {
+                            Text(listOfNotNull(option.label, size?.let { "About $it" }).joinToString(" · "))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

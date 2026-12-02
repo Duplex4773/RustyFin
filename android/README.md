@@ -6,13 +6,15 @@ For internet access, enter your Jellyfin server's reachable HTTPS base address, 
 
 Android runs one libmpv instance at a time. The GPU player parks its video output during Surface recreation and rebinds the replacement Surface with the active decoder and subtitle cue. The native MediaCodec prototype reopens the original file at the last position with the selected tracks and pause state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
 
-Downloads can be queued, paused, resumed, and played from the Downloads screen. Android schedules transfers and offline progress reconciliation while the app is in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.
+Use **Save offline** on a video to pick Original, 1080p or 720p for the selected edition. The quality picker shows estimated sizes when Jellyfin provides enough information. Optimized downloads use HEVC. Each rendition has its own queue entry, and renditions of an edition share offline watch progress. Series and season downloads still queue original files. Android schedules transfers and offline progress reconciliation in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.
 
 ## Discover, Search, Collections and Settings
 
 Discover shows featured artwork and shelves from the shared Home feeds, including direct resume from **Continue Watching**. Use **See all** to open a shelf. Search covers movies, shows, episodes, people and videos. **All servers** groups hits by their library, including when servers use the same item IDs. Collections shows the selected library's Jellyfin box sets and opens their member titles.
 
 Profile settings include autoplay, subtitle size, poster density, Discover shelves and search scope. **External services** validates Seerr, AniList and MDBList connections and saves their credentials with Android Keystore encryption. **Export settings** and **Import settings** use Android's document picker and the version 1 RustyFin preferences format. Account and service credentials stay in the device's private storage.
+
+**Settings → Video playback → Title details** enables theme songs and theme backdrops separately for the selected profile. Details uses assigned theme media from the title's owning library. The backdrop plays muted, and the song observes Android audio focus. Theme media stops when the Details view closes or playback starts and creates no watch-progress reports.
 
 ## Landscape playback controls
 
@@ -27,6 +29,12 @@ Under **Settings → Video playback → Video decoder**, choose **Prefer hardwar
 **Quality** shows the active decoder once video is ready. The optional performance overlay shows separate libmpv output and decoder drop counters when available.
 
 Dolby Vision Profile 5 uses software decoding with libmpv's libplacebo renderer. The player uses the Dolby Vision metadata to reshape the image and sends tone-mapped SDR to the Surface. **Quality** reports **Dolby Vision → SDR** when that output is active, including when the native MediaCodec prototype was requested.
+
+## Google Cast
+
+Use the Cast button in the library or Details to select the official stable Jellyfin receiver. Start or resume the title with the desired edition selected. The phone provides play, pause, seek and stop controls. The receiver opens the source on the title's owning Jellyfin server and reports its own playback progress. The phone uses local libmpv playback when the route is disconnected. The receiver needs its own network access to the server address, including any reverse-proxy base path. Disconnect Cast to play an offline download on the phone. [Jellyfin receiver](https://github.com/jellyfin/jellyfin-chromecast) · [Jellyfin Web sender](https://github.com/jellyfin/jellyfin-web/tree/master/src/plugins/chromecastPlayer)
+
+RustyFin sends the owning account's authorization only over the confirmed Jellyfin Cast session and keeps credentials and message contents out of sender logs. The official receiver's v1.3.2 source logs incoming messages in its receiver console. [Jellyfin receiver message handler](https://github.com/jellyfin/jellyfin-chromecast/blob/v1.3.2/src/components/maincontroller.ts)
 
 **Episodes** opens the current season and playback queue. Play an episode immediately, or add it to **Up next**. An explicitly queued episode can advance with autoplay off. **End of title** takes precedence over both. When playing a download, the list uses ready downloads from the owning profile. Android media buttons control the same playback session.
 
@@ -43,7 +51,7 @@ The build defaults to arm64-v8a and x86_64. For a single device architecture, us
 
 The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` for the first Android-only build on a shared base. Android maintains its separate, increasing `versionCode` for APK releases. See the [publishing handoff](../CONTRIBUTING.md#github-publishing) for the required version and commit details.
 
-The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `817bdcb770350c80b822194f86d01caa35fa608f`. Android prepares the original file with `Server::prepare_original` and chooses the decoder for its own output. [Published 0.1.48 baseline](https://github.com/Duplex4773/RustyFin/commit/817bdcb770350c80b822194f86d01caa35fa608f) · [Cross-platform workflow](../CONTRIBUTING.md)
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `707f7d46d4247ecb9ceb66b9e890507093a8bc2b`. Android prepares the original file with `Server::prepare_original` and chooses the decoder for its own output. [Published 0.1.51 baseline](https://github.com/Duplex4773/RustyFin/commit/707f7d46d4247ecb9ceb66b9e890507093a8bc2b) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 
@@ -63,6 +71,12 @@ python android/verification/phone_flow.py --apk android/app/build/outputs/apk/de
 ```
 
 Use `--adb`, `--serial`, or `--ffmpeg` when those tools or the target need explicit selection. `--reset-fixture-app` clears only the RustyFin app's data on the selected test device. The fixture records original-file requests and report payloads. Screenshots check the selected edition's decoded video, including after the surface is recreated.
+
+On a fixture emulator with Google Play services, the shared-media probe opens the Cast route chooser, exercises local playback after dismissing it, and checks Details themes and original and optimized downloads for one edition. It verifies the shared offline checkpoint. A Chromecast is required for an end-to-end Cast playback check.
+
+```powershell
+python -B android/verification/shared_media.py --serial emulator-5554 --output android/app/build/verification/shared-media
+```
 
 ## Exercise shared playback and downloads
 

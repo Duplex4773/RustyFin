@@ -2,6 +2,8 @@ use super::{
     BridgeError, Prepared, Title, Track, action, failure,
     offline::{self, LocalMedia},
 };
+
+mod ambient;
 use anyhow::{Result, ensure};
 use jni::{
     JNIEnv,

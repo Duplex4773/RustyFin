@@ -142,6 +142,7 @@ private fun BrowserHeader(model: PhoneModel) {
             verticalAlignment = Alignment.CenterVertically) {
             RustyFinWordmark(Modifier.width(124.dp).height(34.dp))
             Spacer(Modifier.weight(1f))
+            CastRouteButton(model.cast)
             IconButton(onClick = model::openSearch) { Icon(Icons.Outlined.Search, "Search") }
             IconButton(onClick = model::openDownloads) {
                 Icon(painterResource(R.drawable.ic_download), "Downloads", Modifier.size(22.dp))
