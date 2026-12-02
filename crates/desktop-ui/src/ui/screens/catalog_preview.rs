@@ -1,10 +1,6 @@
 use super::*;
 use crate::jellyfin::Art;
-use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub(in crate::ui) fn preview_art(item: &Item, screen: &Screen, w: &Window) -> Option<Art> {
     if item.art(ArtKind::Backdrop).is_some() {
@@ -348,56 +344,24 @@ pub(in crate::ui) struct CatalogCover {
     entrance: Option<CoverEntrance>,
 }
 
+#[derive(Clone, Copy)]
 struct CoverEntrance {
-    source: Option<Bounds<Pixels>>,
+    source: Bounds<Pixels>,
     offset: Point<Pixels>,
-    clock: CoverClock,
+    started: Instant,
 }
 
-const COVER_SECONDS: f32 = 0.64;
-const POSTER_FADE: f32 = 0.23;
-const POSTER_OUT: f32 = 0.66;
-
-#[derive(Clone, Copy, Default)]
-enum CoverTime {
-    #[default]
-    Waiting,
-    Scheduled,
-    Running(Instant),
-}
-
-#[derive(Default)]
-struct CoverClock(Rc<Cell<CoverTime>>);
-
-impl CoverClock {
-    fn fraction_at(&self, now: Instant) -> f32 {
-        match self.0.get() {
-            CoverTime::Running(started) => {
-                now.saturating_duration_since(started).as_secs_f32() / COVER_SECONDS
-            }
-            CoverTime::Waiting | CoverTime::Scheduled => 0.,
-        }
-    }
-
-    fn start_after_frame(&self, w: &Window) {
-        if matches!(self.0.get(), CoverTime::Waiting) {
-            self.0.set(CoverTime::Scheduled);
-            let stage = self.0.clone();
-            // Navigation and the first full-size Details layout can take time.
-            // Start after the first frame so they cannot spend the poster's lifetime.
-            w.on_next_frame(move |_, _| stage.set(CoverTime::Running(Instant::now())));
-        }
-    }
-}
+const COVER_SECONDS: f32 = 0.32;
+const POSTER_OUT: f32 = 0.46;
 
 pub(in crate::ui) struct CoverReturn {
     from: f32,
-    clock: CoverClock,
+    started: Instant,
 }
 
 impl CoverReturn {
     fn progress(&self) -> f32 {
-        (self.from - self.clock.fraction_at(Instant::now())).max(0.)
+        (self.from - self.started.elapsed().as_secs_f32() / COVER_SECONDS).max(0.)
     }
 
     pub(in crate::ui) fn finished(&self) -> bool {
@@ -412,19 +376,14 @@ fn smooth(t: f32) -> f32 {
 
 #[derive(Clone, Copy)]
 pub(super) struct CoverFrame {
-    source: Option<Bounds<Pixels>>,
+    source: Bounds<Pixels>,
     offset: Point<Pixels>,
     progress: f32,
 }
 
 impl CoverFrame {
     pub fn page_opacity(self) -> f32 {
-        let fade = smooth((self.progress - 0.26) / 0.64);
-        if self.source.is_some() {
-            fade
-        } else {
-            0.30 + 0.70 * fade
-        }
+        smooth((self.progress - 0.12) / 0.67)
     }
 
     fn poster(self) -> Option<(Bounds<Pixels>, f32)> {
@@ -433,17 +392,15 @@ impl CoverFrame {
         }
         // Keep the cover the same shape as its card. Hand off to the actual
         // banner before the cover can grow over the rest of the page.
-        let source = self.source?;
         let travel = smooth(self.progress / POSTER_OUT);
-        let width = source.size.width * (1. + 0.38 * travel);
-        let height = source.size.height * (1. + 0.38 * travel);
-        let center = source.center() - self.offset * (4.4 * travel);
+        let width = self.source.size.width * (1. + 0.28 * travel);
+        let height = self.source.size.height * (1. + 0.28 * travel);
+        let center = self.source.center() - self.offset * (2.2 * travel);
         let bounds = Bounds::new(
             center - point(width * 0.5, height * 0.5),
             size(width, height),
         );
-        let opacity = 1. - smooth((self.progress - POSTER_FADE) / (POSTER_OUT - POSTER_FADE));
-        Some((bounds, opacity))
+        Some((bounds, 1. - travel))
     }
 }
 
@@ -457,10 +414,7 @@ fn artwork_entry_offset(source: Bounds<Pixels>, viewport: Size<Pixels>) -> Point
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Bounds, CoverClock, CoverFrame, CoverTime, Duration, Instant, POSTER_OUT,
-        artwork_entry_offset, point, px, size,
-    };
+    use super::{Bounds, CoverFrame, POSTER_OUT, artwork_entry_offset, point, px, size};
 
     #[test]
     fn fullscreen_shelf_distance_does_not_turn_into_banner_travel() {
@@ -479,36 +433,21 @@ mod tests {
     fn poster_matches_its_card_and_fades_before_the_full_page_is_visible() {
         let source = Bounds::new(point(px(24.), px(992.)), size(px(144.), px(216.)));
         let mut frame = CoverFrame {
-            source: Some(source),
+            source,
             offset: point(px(-16.), px(6.)),
             progress: 0.,
         };
         assert_eq!(frame.poster(), Some((source, 1.)));
         assert_eq!(frame.page_opacity(), 0.);
-        frame.progress = 0.23;
-        assert_eq!(frame.poster().unwrap().1, 1.);
-        frame.progress = 0.57;
+        frame.progress = POSTER_OUT * 0.8;
         let (bounds, opacity) = frame.poster().unwrap();
-        assert!(bounds.size.width <= source.size.width * 1.38);
-        assert!(bounds.size.height <= source.size.height * 1.38);
+        assert!(bounds.size.width <= source.size.width * 1.28);
+        assert!(bounds.size.height <= source.size.height * 1.28);
         assert!(opacity < 0.15);
         frame.progress = POSTER_OUT;
         assert!(frame.poster().is_none() && frame.page_opacity() < 1.);
         frame.progress = 1.;
         assert_eq!(frame.page_opacity(), 1.);
-    }
-
-    #[test]
-    fn slow_first_layout_does_not_advance_the_animation() {
-        let clock = CoverClock::default();
-        let click = Instant::now();
-        let paint = click + Duration::from_millis(820);
-        assert_eq!(clock.fraction_at(paint), 0.);
-        clock.0.set(CoverTime::Scheduled);
-        assert_eq!(clock.fraction_at(paint), 0.);
-        clock.0.set(CoverTime::Running(paint));
-        let progress = clock.fraction_at(paint + Duration::from_millis(160));
-        assert!((progress - 0.25).abs() < 0.001);
     }
 }
 
@@ -539,20 +478,18 @@ impl Library {
             return None;
         }
         item.art(kind)?;
-        let entrance = scrolling::animations_enabled(cx).then(|| {
-            let source = self
-                .state
-                .cover_anchors
-                .get(origin)
-                .filter(|_| self.artwork.get(item.art(kind)).is_some());
-            CoverEntrance {
-                source,
-                offset: source.map_or(point(px(0.), px(7.)), |from| {
-                    artwork_entry_offset(from, w.viewport_size())
-                }),
-                clock: CoverClock::default(),
-            }
-        });
+        let entrance = self
+            .state
+            .cover_anchors
+            .get(origin)
+            .filter(|_| {
+                scrolling::animations_enabled(cx) && self.artwork.get(item.art(kind)).is_some()
+            })
+            .map(|from| CoverEntrance {
+                source: from,
+                offset: artwork_entry_offset(from, w.viewport_size()),
+                started: Instant::now(),
+            });
         if entrance.is_none() && !self.catalog_preview_visible() {
             return None;
         }
@@ -579,11 +516,11 @@ impl Library {
             return None;
         };
         let cover = self.state.catalog_cover.as_ref()?;
-        let entrance = cover.entrance.as_ref()?;
+        let entrance = cover.entrance?;
         if self.state.scroll.offset().y < px(-24.)
-            || entrance.source.is_some_and(|source| {
-                !source.intersects(&Bounds::new(Point::default(), w.viewport_size()))
-            })
+            || !entrance
+                .source
+                .intersects(&Bounds::new(Point::default(), w.viewport_size()))
         {
             return None;
         }
@@ -595,9 +532,10 @@ impl Library {
         {
             return None;
         }
+        self.artwork.get(item.art(cover.kind))?;
         Some(CoverReturn {
             from: self.cover_frame(w).map_or(1., |frame| frame.progress),
-            clock: CoverClock::default(),
+            started: Instant::now(),
         })
     }
 
@@ -605,25 +543,17 @@ impl Library {
         if self.state.organizer.is_some() || self.adding_connection.is_some() {
             return None;
         }
-        let cover = self.state.catalog_cover.as_ref()?;
-        let entrance = cover.entrance.as_ref()?;
-        let (progress, clock) = self.cover_return.as_ref().map_or_else(
-            || (entrance.clock.fraction_at(Instant::now()), &entrance.clock),
-            |returning| (returning.progress(), &returning.clock),
+        let entrance = self.state.catalog_cover.as_ref()?.entrance?;
+        let progress = self.cover_return.as_ref().map_or_else(
+            || entrance.started.elapsed().as_secs_f32() / COVER_SECONDS,
+            CoverReturn::progress,
         );
         if progress >= 1. {
             return None;
         }
-        clock.start_after_frame(w);
         w.request_animation_frame();
-        let source = entrance.source.filter(|_| {
-            let Screen::Detail(item, _) = &self.state.screen else {
-                return false;
-            };
-            self.artwork.get(item.art(cover.kind)).is_some()
-        });
         Some(CoverFrame {
-            source,
+            source: entrance.source,
             offset: entrance.offset,
             progress,
         })
@@ -667,8 +597,8 @@ impl Library {
             .overflow_hidden()
             .child(art.when_some(self.cover_frame(w), |art, frame| {
                 let remaining = 1. - smooth(frame.progress);
-                art.layer_translate(frame.offset * (2.6 * remaining))
-                    .layer_scale(1. + 0.14 * remaining)
+                art.layer_translate(frame.offset * (1.8 * remaining))
+                    .layer_scale(1. + 0.09 * remaining)
             }))
     }
 
