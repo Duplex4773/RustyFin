@@ -97,6 +97,7 @@ const FILTER: &str = "\u{e71c}";
 const SORT: &str = "\u{e8cb}";
 const VIDEO: &str = "\u{e714}";
 const MORE: &str = "\u{e712}";
+const DOWNLOAD_ICON: &str = "nav/downloads";
 
 impl ViewState {
     pub(super) fn reveal_row(&self, index: usize, w: &Window) {
@@ -144,6 +145,15 @@ pub(super) fn icon(code: &'static str, size: f32) -> Div {
         .text_center()
         .child(code)
 }
+
+fn svg_icon(path: &'static str, size: f32, color: u32) -> Svg {
+    svg()
+        .path(path)
+        .size(px(size))
+        .flex_none()
+        .text_color(rgb(color))
+}
+
 fn label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div()
         .text_size(rems(size / 16.))
@@ -302,6 +312,22 @@ fn named_pill(
     style: impl Into<PillStyle>,
     accessible_name: impl Into<SharedString>,
 ) -> Stateful<Div> {
+    pill_with_icon(
+        id,
+        text,
+        code.map(|code| icon(code, 13.).into_any_element()),
+        style,
+        accessible_name,
+    )
+}
+
+fn pill_with_icon(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    leading_icon: Option<AnyElement>,
+    style: impl Into<PillStyle>,
+    accessible_name: impl Into<SharedString>,
+) -> Stateful<Div> {
     let style = style.into();
     let mut control = div()
         .id(id)
@@ -343,9 +369,7 @@ fn named_pill(
             }),
         }));
     }
-    let control = control
-        .when_some(code, |d, code| d.child(icon(code, 13.)))
-        .child(text.into());
+    let control = control.children(leading_icon).child(text.into());
     let control = match style {
         PillStyle::Primary => primary_action(control),
         PillStyle::Glass => control
@@ -592,7 +616,7 @@ impl Library {
                 .px_2()
                 .py_1()
                 .text_color(rgb(TEXT))
-                .child(icon("nav/downloads", 12.))
+                .child(svg_icon(DOWNLOAD_ICON, 12., TEXT))
                 .child(label(text, 11., TEXT)),
         )
     }
@@ -2071,11 +2095,12 @@ impl Render for Library {
                             .items_center()
                             .gap_2()
                             .child(
-                                pill(
+                                pill_with_icon(
                                     "offline-downloads",
                                     "Downloads",
-                                    Some("nav/downloads"),
+                                    Some(svg_icon(DOWNLOAD_ICON, 13., BODY).into_any_element()),
                                     false,
+                                    "Downloads",
                                 )
                                 .on_click(
                                     cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)),

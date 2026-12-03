@@ -195,13 +195,11 @@ impl Link {
     ) -> Stateful<Div> {
         let target = self.screen.clone();
         let button = nav_button(id, width, self.active, style)
-            .child(
-                svg()
-                    .path(self.glyph)
-                    .size(px(style.size.scale(ICON_SIZE)))
-                    .flex_none()
-                    .text_color(rgb(if self.active { TEXT } else { BODY })),
-            )
+            .child(svg_icon(
+                self.glyph,
+                style.size.scale(ICON_SIZE),
+                if self.active { TEXT } else { BODY },
+            ))
             .when(show_name, |d| {
                 d.child(
                     div()
@@ -459,7 +457,7 @@ impl Library {
                 menu.separator().label("On this device").item(
                     Link::new(
                         "Downloaded library",
-                        "nav/downloads",
+                        DOWNLOAD_ICON,
                         Screen::Downloads,
                         downloaded,
                     )
@@ -493,7 +491,7 @@ impl Library {
             ),
             Link::new(
                 "Download activity",
-                "nav/downloads",
+                DOWNLOAD_ICON,
                 Screen::Downloads,
                 downloaded,
             ),
@@ -512,7 +510,15 @@ impl Library {
         ] {
             if matches!(link.screen, Screen::Downloads) {
                 let button = nav_button("nav-downloads".into(), button_height, false, style)
-                    .child(svg().path(link.glyph).size(px(nav_size.scale(ICON_SIZE))))
+                    .child(svg_icon(
+                        DOWNLOAD_ICON,
+                        nav_size.scale(ICON_SIZE),
+                        if self.downloads.activity_open {
+                            TEXT
+                        } else {
+                            BODY
+                        },
+                    ))
                     .when(self.downloads.active.is_some(), |b| {
                         b.child(
                             div()

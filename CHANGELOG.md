@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.88 - 2026-12-03
+
+- Restore the download icons in the desktop navigation bar, downloaded badges and offline banner.
+
 ## 0.1.87 - 2026-12-03
 
 - Keep Discover controls clear of the navigation bar. Organize More by destination and add a Downloaded library with movie and show posters.
