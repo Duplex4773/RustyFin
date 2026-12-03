@@ -1879,7 +1879,9 @@ impl Render for Library {
                     .and_then(|item| self.marquee_image(item, w))
             }
         };
-        let featured_artwork = if self.prefs.appearance.artwork_accent_colours {
+        let sample_featured = self.prefs.appearance.artwork_accent_colours
+            || self.prefs.appearance.artwork_glass_navigation;
+        let featured_artwork = if sample_featured {
             if discover {
                 artwork.clone()
             } else {
@@ -1892,7 +1894,7 @@ impl Render for Library {
         };
         self.artwork.glass.sample_featured_accent(
             featured_artwork.as_deref(),
-            discover && motion && self.prefs.appearance.artwork_accent_colours,
+            discover && motion && sample_featured,
         );
         let transition_start = if discover {
             self.artwork.marquee_transition_start()

@@ -673,6 +673,12 @@ impl Library {
                 |p| &mut p.artwork_accent_colours,
             ),
             row(
+                "artwork-glass-navigation",
+                "Artwork glass navigation",
+                "Blend the centred tabs and toolbar with the featured artwork",
+                |p| &mut p.artwork_glass_navigation,
+            ),
+            row(
                 "ambient-shelf-lighting",
                 "Show ambient shelf lighting",
                 "Show artwork lighting behind shelves on Discover",

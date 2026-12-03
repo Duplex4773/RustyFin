@@ -59,7 +59,6 @@ pub(super) fn tabular_font() -> Font {
     })
     .clone()
 }
-pub(super) const OSD_GLASS: u32 = (BG << 8) | 0xc7;
 const PLAYER_GLASS_INK: u32 = 0x0c0e13;
 pub(super) const PLAYER_GLASS_EDGE: u32 = 0xffffff30;
 pub(super) const PLAYER_DOCK_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0x87;

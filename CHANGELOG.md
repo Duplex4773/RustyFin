@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.79 - 2026-12-03
+
+- Centre the desktop navigation tabs, give Discover its own tab and add optional Artwork glass navigation under Appearance.
+
 ## 0.1.78 - 2026-12-03
 
 - Open Details on a single card click in Collections and Favourites.

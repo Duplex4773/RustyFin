@@ -332,7 +332,11 @@ impl Library {
 
     fn marquee_pagination(&self, align_right: bool, cx: &mut Context<Self>) -> Div {
         let reduce_motion = self.prefs.appearance.reduce_motion;
-        let accent = self.artwork.glass.featured_accent();
+        let accent = if self.prefs.appearance.artwork_accent_colours {
+            self.artwork.glass.featured_accent()
+        } else {
+            None
+        };
         let mut controls = div()
             .flex()
             .items_center()

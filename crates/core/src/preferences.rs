@@ -208,6 +208,7 @@ pub struct AppearancePreferences {
     pub reduce_motion: bool,
     pub blur_player_dock: bool,
     pub artwork_accent_colours: bool,
+    pub artwork_glass_navigation: bool,
     pub gallery_mode: GalleryMode,
 }
 
@@ -222,6 +223,7 @@ impl Default for AppearancePreferences {
             reduce_motion: false,
             blur_player_dock: true,
             artwork_accent_colours: false,
+            artwork_glass_navigation: false,
             gallery_mode: GalleryMode::Off,
         }
     }

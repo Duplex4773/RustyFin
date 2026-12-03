@@ -1,6 +1,65 @@
 use super::*;
 
 const BUTTON_HEIGHT: f32 = 36.;
+const BRAND_WIDTH: f32 = 112.;
+const MORE_WIDTH: f32 = 68.;
+const GROUP_INSET: f32 = 4.;
+const TAB_GAP: f32 = 4.;
+const GROUP_GAP: f32 = 8.;
+const TOOLS_WIDTH: f32 = 4. * BUTTON_HEIGHT + 3. * TAB_GAP + 2. * GROUP_INSET;
+const COPPER: u32 = 0xeda36f;
+
+#[derive(Clone, Copy)]
+struct NavStyle {
+    accent: Rgba,
+    glass_tint: Option<Rgba>,
+}
+
+impl NavStyle {
+    fn group(self) -> Div {
+        div()
+            .flex_none()
+            .h(px(BUTTON_HEIGHT + 2. * GROUP_INSET))
+            .flex()
+            .items_center()
+            .gap(px(TAB_GAP))
+            .px(px(GROUP_INSET - 1.))
+            .border_1()
+            .border_color(rgba(0))
+            .rounded(px(12.))
+            .when_some(self.glass_tint, |d, tint| {
+                let top = rgb(0x191b20).blend(Rgba { a: 0.13, ..tint });
+                let bottom = rgb(0x111217).blend(Rgba { a: 0.07, ..tint });
+                d.border_color(Rgba { a: 0.26, ..tint }).bg(linear_gradient(
+                    180.,
+                    linear_color_stop(Rgba { a: 0.82, ..top }, 0.),
+                    linear_color_stop(Rgba { a: 0.90, ..bottom }, 1.),
+                ))
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NavSpace {
+    width: f32,
+    left: f32,
+    right: f32,
+    after_min: f32,
+}
+
+impl NavSpace {
+    fn tab_budget(self) -> f32 {
+        self.width - self.left - self.right - GROUP_GAP - self.after_min
+    }
+
+    fn gaps(self, tabs: f32) -> (f32, f32) {
+        let free = self.width - self.left - self.right - tabs;
+        // Center in the window when it fits. On smaller windows, stop before the tools.
+        let before = ((self.width - tabs) / 2. - self.left)
+            .clamp(GROUP_GAP, (free - self.after_min).max(GROUP_GAP));
+        (before, (free - before).max(self.after_min))
+    }
+}
 
 #[derive(Clone)]
 struct Link {
@@ -10,7 +69,7 @@ struct Link {
     active: bool,
 }
 
-fn nav_button(id: ElementId, width: f32, active: bool, accent: Option<Rgba>) -> Stateful<Div> {
+fn nav_button(id: ElementId, width: f32, active: bool, style: NavStyle) -> Stateful<Div> {
     div()
         .id(id)
         .focusable()
@@ -24,6 +83,8 @@ fn nav_button(id: ElementId, width: f32, active: bool, accent: Option<Rgba>) -> 
         .gap(px(7.))
         .px(px(6.))
         .rounded_md()
+        .border_1()
+        .border_color(rgba(0))
         .cursor_pointer()
         .relative()
         .text_color(rgb(BODY))
@@ -35,23 +96,27 @@ fn nav_button(id: ElementId, width: f32, active: bool, accent: Option<Rgba>) -> 
             duration: (0.20, 0.16),
             draw: Box::new(move |t, _| {
                 div().size_full().rounded_md().when(t > 0., |d| {
-                    let background = if accent.is_some() {
-                        rgb(SELECTED)
-                    } else {
-                        rgba(MICRO_FILL)
-                    };
-                    d.bg(background)
-                        .when(accent.is_none(), |d| d.opacity(t))
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom(px(2.))
-                                .left(relative(0.5 - t * 0.37))
-                                .right(relative(0.5 - t * 0.37))
-                                .h(px(2.))
-                                .rounded_full()
-                                .bg(accent.unwrap_or_else(|| rgb(TEXT))),
-                        )
+                    let glass = style.glass_tint.is_some();
+                    let edge = relative(0.5 - t * if glass { 0.15 } else { 0.37 });
+                    d.when(glass, |d| {
+                        d.bg(Rgba {
+                            a: 0.16 * t,
+                            ..style.accent
+                        })
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(2.))
+                            .left(edge)
+                            .right(edge)
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(Rgba {
+                                a: t,
+                                ..style.accent
+                            }),
+                    )
                 })
             }),
         }))
@@ -79,11 +144,11 @@ impl Link {
         id: ElementId,
         width: f32,
         show_name: bool,
-        accent: Option<Rgba>,
+        style: NavStyle,
         cx: &Context<Library>,
     ) -> Stateful<Div> {
         let target = self.screen.clone();
-        let button = nav_button(id, width, self.active, accent)
+        let button = nav_button(id, width, self.active, style)
             .child(
                 svg()
                     .path(self.glyph)
@@ -137,15 +202,25 @@ impl Library {
             Screen::Library(tab, q) => Some((*tab, q)),
             _ => None,
         };
-        let accent = self.artwork.glass.featured_accent();
-        let home = nav_button(
-            "nav-home".into(),
-            112.,
-            matches!(section, Screen::Discover),
-            accent,
-        )
-        .child(crate::navigation_icons::waterline(96., 24.));
+        let palette = self.artwork.glass.featured_accent();
+        let glass = self.prefs.appearance.artwork_glass_navigation;
+        let style = NavStyle {
+            accent: if self.prefs.appearance.artwork_accent_colours {
+                palette.unwrap_or_else(|| rgb(COPPER))
+            } else {
+                rgb(COPPER)
+            },
+            glass_tint: glass.then(|| palette.unwrap_or_else(|| rgb(COPPER))),
+        };
+        let home = nav_button("nav-home".into(), BRAND_WIDTH, false, style)
+            .child(crate::navigation_icons::waterline(96., 24.));
         let mut tabs = vec![
+            Link::new(
+                "Discover",
+                "nav/home",
+                Screen::Discover,
+                matches!(section, Screen::Discover),
+            ),
             Link::new(
                 "Favourites",
                 "nav/heart",
@@ -200,69 +275,41 @@ impl Library {
         let gutter = inset + margin * floating;
         let vertical_padding = (NAV_HEIGHT - BUTTON_HEIGHT) / 2.;
         let button_top = NAV_TOP_INSET * floating + vertical_padding;
+        let drag_width = if titlebar::visible(w) {
+            titlebar::MIN_DRAG_WIDTH
+        } else {
+            GROUP_GAP
+        };
+        let space_for = |gutter| NavSpace {
+            width,
+            left: gutter + BRAND_WIDTH,
+            right: gutter + controls_width + TOOLS_WIDTH,
+            after_min: drag_width,
+        };
         // Explicit spacers give Windows caption hitboxes between the clickable controls.
         let space = |width| titlebar::drag_area(w).flex_none().w(px(width)).h_full();
-        let mut bar = div()
-            .track_focus(&self.navigation_focus)
-            .tab_group()
-            .tab_stop(false)
-            .relative()
-            .w_full()
-            .block_mouse_except_scroll()
-            .h(px(BUTTON_HEIGHT))
-            .flex()
-            .items_center()
-            .child(space(gutter))
-            .child(
-                accessibility::keyboard_focus(tip(home, "Home"), cx)
-                    .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Discover, w, cx))),
-            );
+        let mut tab_group = style.group();
         let mut overflow = Vec::new();
-        // Reserve the home link, More and the utility buttons before fitting library names.
-        // Budget for the floating width even while docked to keep the shortcuts in place.
-        let connection = self
-            .server
-            .as_ref()
-            .filter(|_| matches!(screen, Screen::Discover))
-            .and_then(|server| {
-                let status = self.home.server_status(&server.identity()?.key());
-                Some((status, format!("{status} · {}", server.host())))
-            });
-        let status_width = if connection.is_none() {
-            0.
-        } else if width >= 920. {
-            162.
-        } else {
-            20.
-        };
-        let mut remaining = width
-            - controls_width
-            - 2. * (inset + margin + 1.)
-            - 112.
-            - 76.
-            - 4. * 36.
-            - 36.
-            - status_width;
-        if titlebar::visible(w) {
-            remaining -= titlebar::MIN_DRAG_WIDTH + 4.;
-        }
+        // Fit the same tabs while scrolling between the floating and docked positions.
+        let budget = space_for(inset + margin).tab_budget();
+        let mut tabs_width = MORE_WIDTH + 2. * GROUP_INSET;
         for (i, link) in tabs.into_iter().enumerate() {
-            // Keep the library names legible on small windows. The two fixed shortcuts have distinct icons.
-            let show_name = width >= 900. || i >= 2;
+            // The fixed shortcuts have distinct icons. Keep user-defined library names legible.
+            let show_name = budget >= 530. || i >= 3 || (i == 0 && budget >= 260.);
             let tab_width = if show_name {
-                (45. + link.name.chars().count() as f32 * 8.).clamp(76., 158.)
+                (40. + link.name.chars().count() as f32 * 7.).clamp(70., 158.)
             } else {
-                36.
+                BUTTON_HEIGHT
             };
-            if remaining >= tab_width && overflow.is_empty() {
-                bar = bar.child(space(4.)).child(link.button(
+            if tabs_width + tab_width + TAB_GAP <= budget && overflow.is_empty() {
+                tab_group = tab_group.child(link.button(
                     ("nav-tab", i).into(),
                     tab_width,
                     show_name,
-                    accent,
+                    style,
                     cx,
                 ));
-                remaining -= tab_width + 4.;
+                tabs_width += tab_width + TAB_GAP;
             } else {
                 overflow.push(link);
             }
@@ -317,7 +364,7 @@ impl Library {
         let active = overflow.iter().any(|link| link.active);
         let more = ElementId::from("more-navigation");
         let open = self.popup_menu.as_ref().is_some_and(|(id, _)| *id == more);
-        let more_button = nav_button(more.clone(), 76., active, accent)
+        let more_button = nav_button(more.clone(), MORE_WIDTH, active, style)
             .when(open, |d| d.bg(rgb(SELECTED)))
             .text_size(px(14.))
             .child("More")
@@ -326,66 +373,39 @@ impl Library {
             accessibility::button(more_button, "More navigation", None, false),
             cx,
         );
-        bar = bar
-            .child(space(4.))
-            .child(self.popup_trigger(
-                more,
-                more_button,
-                None,
-                move |mut menu, owner| {
-                    menu = menu.min_w(px(195.));
-                    for link in &overflow {
-                        let target = link.screen.clone();
-                        let owner = owner.clone();
-                        menu = menu.item(
-                            accessibility::menu_item(link.name.clone())
-                                .checked(link.active)
-                                .on_click(move |_, w, cx| {
-                                    let _ =
-                                        owner.update(cx, |s, cx| s.navigate(target.clone(), w, cx));
-                                }),
-                        );
-                    }
-                    menu
-                },
-                cx,
-            ))
-            .child(space(4.))
-            .child(
-                titlebar::drag_area(w)
-                    .flex_1()
-                    .h_full()
-                    .when(titlebar::visible(w), |d| {
-                        d.min_w(px(titlebar::MIN_DRAG_WIDTH))
-                    }),
-            )
-            .when_some(connection, |d, (state, text)| {
-                let dot = if state == "Connected" { 0xa7d5c7 } else { META };
-                d.child(space(4.)).child(
-                    titlebar::drag_area(w).flex().items_center().h_full().child(
-                        div()
-                            .id("home-server-status")
-                            .relative()
-                            .max_w(px(status_width))
-                            .h(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap_1()
-                            .px(px(6.))
-                            .rounded_full()
-                            .bg(rgba(OSD_GLASS))
-                            .border_1()
-                            .border_color(rgba(REST_EDGE))
-                            .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(dot)))
-                            .when(width >= 920., |p| {
-                                p.child(label(text.clone(), 12., BODY).min_w_0().truncate())
-                            })
-                            .children(accessibility::status(&text))
-                            .tooltip(move |w, cx| Tooltip::new(text.clone()).build(w, cx)),
-                    ),
-                )
+        tab_group = tab_group.child(self.popup_trigger(
+            more,
+            more_button,
+            None,
+            move |mut menu, owner| {
+                menu = menu.min_w(px(195.));
+                for link in &overflow {
+                    let target = link.screen.clone();
+                    let owner = owner.clone();
+                    menu = menu.item(
+                        accessibility::menu_item(link.name.clone())
+                            .checked(link.active)
+                            .on_click(move |_, w, cx| {
+                                let _ = owner.update(cx, |s, cx| s.navigate(target.clone(), w, cx));
+                            }),
+                    );
+                }
+                menu
+            },
+            cx,
+        ));
+        let connection = self
+            .server
+            .as_ref()
+            .filter(|_| matches!(screen, Screen::Discover))
+            .and_then(|server| {
+                let status = self.home.server_status(&server.identity()?.key());
+                Some((status, format!("Profiles · {status} · {}", server.host())))
             });
+        let profiles_label = connection
+            .as_ref()
+            .map_or_else(|| "Profiles".into(), |(_, label)| label.clone());
+        let mut utilities = style.group();
         for link in [
             Link::new(
                 "Search",
@@ -406,33 +426,74 @@ impl Library {
                 matches!(section, Screen::Settings(page) if *page != SettingsPage::Profiles),
             ),
             Link::new(
-                "Profiles",
+                profiles_label,
                 "nav/profiles",
                 Screen::Settings(SettingsPage::Profiles),
                 matches!(section, Screen::Settings(SettingsPage::Profiles)),
             ),
         ] {
-            bar = bar.child(space(4.)).child(
-                link.button(link.glyph.into(), 36., false, accent, cx)
+            let connection_dot = connection.as_ref().and_then(|(status, _)| {
+                (link.glyph == "nav/profiles").then_some(if *status == "Connected" {
+                    0xa7d5c7
+                } else {
+                    META
+                })
+            });
+            utilities = utilities.child(
+                link.button(link.glyph.into(), BUTTON_HEIGHT, false, style, cx)
                     .when(matches!(link.screen, Screen::Search(_)), |b| {
                         accessibility::focus(b, &self.search_link_focus)
+                    })
+                    .when_some(connection_dot, |b, dot| {
+                        b.child(
+                            div()
+                                .absolute()
+                                .right(px(6.))
+                                .bottom(px(7.))
+                                .size(px(7.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(0x17181c))
+                                .bg(rgb(dot)),
+                        )
                     }),
             );
         }
         // Programmatic keyboard/Back scrolls can settle in prepaint, after render read the handle.
-        let bar = bar.child(space(gutter + controls_width)).child(
-            canvas(
-                move |_, w, _| {
-                    let actual = progress(scroll.offset().y);
-                    if (actual - docked).abs() > 0.001 {
-                        w.request_animation_frame();
-                    }
-                },
-                |_, _, _, _| {},
+        let (before, after) = space_for(gutter).gaps(tabs_width);
+        let bar = div()
+            .track_focus(&self.navigation_focus)
+            .tab_group()
+            .tab_stop(false)
+            .relative()
+            .w_full()
+            .block_mouse_except_scroll()
+            .h(px(BUTTON_HEIGHT))
+            .flex()
+            .items_center()
+            .child(space(gutter))
+            .child(
+                accessibility::keyboard_focus(tip(home, "Home"), cx)
+                    .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Discover, w, cx))),
             )
-            .absolute()
-            .size(px(1.)),
-        );
+            .child(space(before))
+            .child(tab_group)
+            .child(space(after))
+            .child(utilities)
+            .child(space(gutter + controls_width))
+            .child(
+                canvas(
+                    move |_, w, _| {
+                        let actual = progress(scroll.offset().y);
+                        if (actual - docked).abs() > 0.001 {
+                            w.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size(px(1.)),
+            );
         let height = NAV_HEIGHT + 48.;
         let background = if self.prefs.appearance.oled_surfaces
             || (self.state.organizer.is_none()
@@ -444,6 +505,8 @@ impl Library {
         } else {
             BG
         };
+        let bar_bottom = NAV_HEIGHT + NAV_TOP_INSET * floating;
+        let opacity = if glass { 70. + 155. * docked } else { 255. };
         div()
             .absolute()
             .top_0()
@@ -452,9 +515,23 @@ impl Library {
             .h(px(height))
             .bg(linear_gradient(
                 180.,
-                linear_color_stop(rgba((background << 8) | (199. + 50. * docked) as u32), 0.22),
+                linear_color_stop(
+                    rgba((background << 8) | opacity as u32),
+                    bar_bottom / height,
+                ),
                 linear_color_stop(rgba(background << 8), 1.),
             ))
+            .when(!glass, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(bar_bottom - 1.))
+                        .h(px(1.))
+                        .bg(rgba(0xffffff18)),
+                )
+            })
             .child(
                 div()
                     .w_full()
@@ -468,5 +545,40 @@ impl Library {
             .when(!w.is_maximized() && titlebar::visible(w), |d| {
                 d.child(titlebar::top_resize_edge())
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BUTTON_HEIGHT, GROUP_GAP, GROUP_INSET, MORE_WIDTH, NavSpace, TAB_GAP, titlebar};
+
+    #[test]
+    fn navigation_centers_when_clear_and_reserves_room_for_window_drag() {
+        let side = NavSpace {
+            width: 1920.,
+            left: 150.,
+            right: 355.,
+            after_min: titlebar::MIN_DRAG_WIDTH,
+        };
+        let tabs = 560.;
+        let (before, after) = side.gaps(tabs);
+        assert_eq!(side.left + before + tabs / 2., side.width / 2.);
+        assert_eq!(side.left + before + tabs + after + side.right, side.width);
+
+        let compact = NavSpace {
+            width: 650.,
+            left: 132.,
+            right: 337.,
+            ..side
+        };
+        let tabs = MORE_WIDTH + 2. * GROUP_INSET + BUTTON_HEIGHT + TAB_GAP;
+        assert!(tabs <= compact.tab_budget());
+        let (before, after) = compact.gaps(tabs);
+        assert!(before >= GROUP_GAP);
+        assert_eq!(after, titlebar::MIN_DRAG_WIDTH);
+        assert_eq!(
+            compact.left + before + tabs + after + compact.right,
+            compact.width
+        );
     }
 }

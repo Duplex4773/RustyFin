@@ -317,6 +317,10 @@ mod tests {
     #[test]
     fn appearance_overrides_are_profile_local_and_portable() {
         let dir = tempfile::tempdir().unwrap();
+        let legacy: AppearancePreferences =
+            serde_json::from_str(r#"{"artwork_accent_colours":true}"#).unwrap();
+        assert!(legacy.artwork_accent_colours);
+        assert!(!legacy.artwork_glass_navigation);
         let mut settings = DesktopSettings::default();
         settings.appearance = AppearancePreferences {
             oled_surfaces: true,
@@ -327,6 +331,7 @@ mod tests {
             reduce_motion: true,
             blur_player_dock: false,
             artwork_accent_colours: true,
+            artwork_glass_navigation: true,
             gallery_mode: preferences::GalleryMode::ArtworkThenBlack,
         };
         let profile = dir.path().join("first/settings.json");
