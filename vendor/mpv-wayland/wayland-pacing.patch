@@ -1,0 +1,447 @@
+diff --git a/player/loadfile.c b/player/loadfile.c
+index d4427df..01ccbd3 100644
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -1666,7 +1666,8 @@ void update_vo_chain_el_pair(struct MPContext *mpctx)
+         return;
+     struct track *track = mpctx->current_track[0][STREAM_VIDEO];
+     mp_output_chain_set_el_stream(mpctx->vo_chain->filter,
+-        track ? sh_stream_dependent_sibling(track->stream) : NULL);
++        track && !(mpctx->vo_chain->vo->driver->caps & VO_CAP_BASE_LAYER_ONLY)
++            ? sh_stream_dependent_sibling(track->stream) : NULL);
+ }
+ 
+ void update_lavfi_complex(struct MPContext *mpctx)
+diff --git a/player/video.c b/player/video.c
+index 279646a..9345887 100644
+--- a/player/video.c
++++ b/player/video.c
+@@ -193,7 +193,8 @@ int init_video_decoder(struct MPContext *mpctx, struct track *track)
+     if (!track->dec)
+         goto err_out;
+ 
+-    if (sh_stream_dependent_sibling(track->stream))
++    if (sh_stream_dependent_sibling(track->stream) &&
++        !(track->vo_c && (track->vo_c->vo->driver->caps & VO_CAP_BASE_LAYER_ONLY)))
+         mp_decoder_wrapper_set_extra_hw_frames(track->dec, MP_ENHANCEMENT_PAIR_QUEUE_MAX);
+ 
+     if (!mp_decoder_wrapper_reinit(track->dec))
+@@ -796,7 +797,8 @@ static bool using_spdif_passthrough(struct MPContext *mpctx)
+ // From d(av_diff)/dt = other * (comp - 1) with other = playback_speed *
+ // speed_factor_v, the comp that makes av_diff_lp decay with time
+ // constant AVD_RECOVERY_TIME is (1 - av_diff_lp / (τ · other)).
+-static void adjust_audio_drift_compensation(struct MPContext *mpctx, double vsync)
++static void adjust_audio_drift_compensation(struct MPContext *mpctx, double vsync,
++                                            bool observed_display)
+ {
+     struct MPOpts *opts = mpctx->opts;
+     int mode = mpctx->video_out->opts->video_sync;
+@@ -813,9 +815,9 @@ static void adjust_audio_drift_compensation(struct MPContext *mpctx, double vsyn
+     // Low-pass time constant on av_diff. Long enough to suppress
+     // per-frame vsync-rounding jitter, short enough not to lag the
+     // recovery loop noticeably.
+-    const double AVD_FILTER_TIME = 1.0;
++    const double AVD_FILTER_TIME = observed_display ? 0.15 : 1.0;
+     // Target exponential decay time of av_diff_lp toward zero.
+-    const double AVD_RECOVERY_TIME = 10.0;
++    const double AVD_RECOVERY_TIME = observed_display ? 0.5 : 10.0;
+     // Per-frame ceiling on comp motion, expressed as a fraction of the
+     // full compensation budget. Adaptive slew (|p_delta|) normally
+     // governs; this cap only bites for large post-seek kicks, spreading
+@@ -913,7 +915,21 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
+ 
+     // If we are too far ahead/behind, attempt to drop/repeat frames.
+     // Tolerate some desync to avoid frame dropping due to jitter.
+-    if (drop && fabs(av_diff) >= 0.020 && fabs(av_diff) / vsync >= 1)
++    // Near one picture per refresh, the media PTS at scanout gives the audio
++    // controller a phase reference. The queued picture can be several refreshes ahead.
++    bool use_presentation = vo->reports_presented_pts && mode == VS_DISP_RESAMPLE &&
++                            fabs(frame_duration - vsync) < 0.002;
++    double displayed = MP_NOPTS_VALUE;
++    if (use_presentation)
++        displayed = vo_get_presented_pts(vo, mpctx->video_speed);
++    bool observed_display = displayed != MP_NOPTS_VALUE &&
++                            fabs(displayed - mpctx->video_pts) < 0.3;
++    // Let the resampler absorb individual late refreshes. A phase estimate
++    // from before the first presentation after a seek can cause repeated drops.
++    if (use_presentation)
++        av_diff = observed_display ? mpctx->avd_filtered : 0;
++    double correction_threshold = use_presentation ? 0.120 : 0.020;
++    if (drop && fabs(av_diff) >= correction_threshold && fabs(av_diff) / vsync >= 1)
+         drop_repeat = -av_diff / vsync; // round towards 0
+ 
+     // We can only drop all frames at most. We can repeat much more frames,
+@@ -950,11 +966,19 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
+ 
+     mpctx->total_avsync_change = 0;
+     update_av_diff(mpctx, time_left * opts->playback_speed);
++    if (use_presentation && !observed_display)
++        mpctx->last_av_difference = 0;
++    if (observed_display && mpctx->audio_status == STATUS_PLAYING &&
++        mpctx->video_status == STATUS_PLAYING) {
++        double audio = playing_audio_pts(mpctx);
++        if (audio != MP_NOPTS_VALUE)
++            mpctx->last_av_difference = audio - displayed + opts->audio_delay;
++    }
+ 
+     mpctx->past_frames[0].num_vsyncs = num_vsyncs;
+ 
+     if (resample || mode == VS_DISP_ADROP || mode == VS_DISP_TEMPO) {
+-        adjust_audio_drift_compensation(mpctx, vsync);
++        adjust_audio_drift_compensation(mpctx, vsync, observed_display);
+     } else {
+         mpctx->speed_factor_a = 1.0;
+     }
+diff --git a/video/out/vo.c b/video/out/vo.c
+index e5e14bb..200ad0f 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -133,6 +133,9 @@ struct vo_internal {
+ 
+     bool hasframe;
+     bool hasframe_rendered;
++    double presented_pts;
++    int64_t presented_at;
++    uint64_t first_presentable_id;
+     bool request_redraw;            // redraw request from player to VO
+     bool want_redraw;               // redraw request from VO to player
+     bool send_reset;                // send VOCTRL_RESET
+@@ -707,6 +710,8 @@ static void forget_frames(struct vo *vo)
+     talloc_free(in->frame_queued);
+     in->frame_queued = NULL;
+     in->current_frame_id += VO_MAX_REQ_FRAMES + 1;
++    in->first_presentable_id = in->current_frame_id;
++    in->presented_at = 0;
+     // don't unref current_frame; we always want to be able to redraw it
+     if (in->current_frame) {
+         in->current_frame->num_vsyncs = 0; // but reset future repeats
+@@ -875,6 +880,29 @@ bool vo_is_visible(struct vo *vo)
+     return r;
+ }
+ 
++void vo_record_presented_pts(struct vo *vo, uint64_t frame_id, double pts, int64_t when)
++{
++    struct vo_internal *in = vo->in;
++    mp_mutex_lock(&in->lock);
++    if (frame_id >= in->first_presentable_id && when > in->presented_at) {
++        in->presented_pts = pts;
++        in->presented_at = when;
++    }
++    mp_mutex_unlock(&in->lock);
++}
++
++double vo_get_presented_pts(struct vo *vo, double playback_speed)
++{
++    struct vo_internal *in = vo->in;
++    mp_mutex_lock(&in->lock);
++    int64_t age = mp_time_ns() - in->presented_at;
++    double pts = MP_NOPTS_VALUE;
++    if (in->presented_at && age >= 0 && age < MP_TIME_MS_TO_NS(100))
++        pts = in->presented_pts + age / 1e9 * playback_speed;
++    mp_mutex_unlock(&in->lock);
++    return pts;
++}
++
+ // Direct the VO thread to put the currently queued image on the screen.
+ // vo_is_ready_for_frame() must have returned true before this call.
+ // Ownership of frame is handed to the vo.
+diff --git a/video/out/vo.h b/video/out/vo.h
+index 04165ca..70db814 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -205,6 +205,8 @@ enum {
+     VO_CAP_FRAMEOWNER   = 1 << 5,
+     // VO does handle mp_image_params.vflip
+     VO_CAP_VFLIP        = 1 << 6,
++    // Presents the decoded base-layer buffer without enhancement-layer composition.
++    VO_CAP_BASE_LAYER_ONLY = 1 << 7,
+ };
+ 
+ enum {
+@@ -484,6 +486,7 @@ struct vo {
+     bool probing;
+     // The VO can submit a frame with less than its normal lookahead.
+     bool allow_partial_lookahead;
++    bool reports_presented_pts;
+ 
+     // --- The following fields are only changed with vo_reconfig(), and can
+     //     be accessed unsynchronized (read-only).
+@@ -533,6 +536,8 @@ int vo_control(struct vo *vo, int request, void *data);
+ void vo_control_async(struct vo *vo, int request, void *data);
+ bool vo_is_ready_for_frame(struct vo *vo, int64_t next_pts);
+ bool vo_is_visible(struct vo *vo);
++void vo_record_presented_pts(struct vo *vo, uint64_t frame_id, double pts, int64_t when);
++double vo_get_presented_pts(struct vo *vo, double playback_speed);
+ void vo_queue_frame(struct vo *vo, struct vo_frame *frame);
+ void vo_wait_frame(struct vo *vo);
+ void vo_wait_on_vo(struct vo *vo, bool wait);
+diff --git a/video/out/vo_dmabuf_wayland.c b/video/out/vo_dmabuf_wayland.c
+index 49e43f4..f3b6052 100644
+--- a/video/out/vo_dmabuf_wayland.c
++++ b/video/out/vo_dmabuf_wayland.c
+@@ -112,6 +112,7 @@ struct priv {
+     bool force_window;
+     bool host_attached;
+     bool host_layout_pending;
++    bool host_skip_flip;
+     uint64_t host_frame_id;
+     double host_media_pts;
+     int64_t host_target_ns;
+@@ -788,7 +789,18 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+         return VO_FALSE;
+     }
+ 
++#if HAVE_VAAPI
++    // While KWin latches the previous update, wait for the next decoder
++    // surface to become readable. Keep the slot check before attaching it.
++    if (frame->current && wl->host_fifo && p->hwdec_type == HWDEC_VAAPI &&
++        !host_acquire_vaapi(vo, frame->current)) {
++        talloc_free(frame);
++        return VO_FALSE;
++    }
++#endif
++
+     if (frame->current && !vo_wayland_host_wait_for_slot(wl)) {
++        p->host_skip_flip = true;
+         if (frame->redraw) {
+             talloc_free(frame);
+         } else {
+@@ -826,7 +838,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+             p->host_color_logged = true;
+         }
+ #if HAVE_VAAPI
+-        if (wl->rustyfin && p->hwdec_type == HWDEC_VAAPI &&
++        if (wl->rustyfin && !wl->host_fifo && p->hwdec_type == HWDEC_VAAPI &&
+             !host_acquire_vaapi(vo, frame->current)) {
+             talloc_free(frame);
+             return VO_FALSE;
+@@ -861,6 +873,12 @@ static void flip_page(struct vo *vo)
+     struct priv *p = vo->priv;
+     struct vo_wayland_state *wl = vo->wl;
+ 
++    if (p->host_skip_flip) {
++        // A commit without this frame's FIFO barrier can supersede an update
++        // already waiting on the video surface.
++        p->host_skip_flip = false;
++        return;
++    }
+     if (wl->rustyfin && !wl->host_bounds_serial)
+         return;
+     if (p->host_attached)
+@@ -897,6 +915,9 @@ static void get_vsync(struct vo *vo, struct vo_vsync_info *info)
+     struct vo_wayland_state *wl = vo->wl;
+     if (wl->use_present)
+         present_sync_get_info(wl->present, info);
++    int64_t queued_time = vo_wayland_host_queued_time(wl);
++    if (queued_time > 0)
++        info->last_queue_display_time = queued_time;
+ }
+ 
+ static int query_format(struct vo *vo, int format)
+@@ -1046,6 +1067,7 @@ static int preinit(struct vo *vo)
+         // before the refresh at which it can latch the queued buffer.
+         vo_set_queue_params(vo, MP_TIME_MS_TO_NS(50), 5, 10);
+         vo->allow_partial_lookahead = true;
++        vo->reports_presented_pts = true;
+         // The FIFO can still present a slightly late frame at the next
+         // available refresh. Keep an expiration deadline for sustained lag.
+         vo_set_frame_drop_grace(vo, MP_TIME_MS_TO_NS(100));
+@@ -1119,6 +1141,7 @@ const struct vo_driver video_out_dmabuf_wayland = {
+     .caps = VO_CAP_ROTATE90 |
+             VO_CAP_FRAMEOWNER |
+             VO_CAP_VFLIP |
++            VO_CAP_BASE_LAYER_ONLY |
+             0x0,
+     .preinit = preinit,
+     .query_format = query_format,
+diff --git a/video/out/wayland_common.c b/video/out/wayland_common.c
+index f7e68d2..8d43f27 100644
+--- a/video/out/wayland_common.c
++++ b/video/out/wayland_common.c
+@@ -257,6 +257,7 @@ struct vo_wayland_feedback {
+     struct wp_presentation_feedback *object;
+     uint64_t frame_id;
+     int64_t pts_ms;
++    double media_pts;
+     int64_t target_ns;
+     int64_t submit_ns;
+ };
+@@ -2716,6 +2717,16 @@ static void feedback_presented(void *data, struct wp_presentation_feedback *fbac
+         fback_pool->last_zero_copy = current_zero_copy;
+     }
+ 
++    if (wl->host_fifo && feedback.frame_id && ust > wl->host_last_presentation_ns)
++        wl->host_last_presentation_ns = ust;
++    if (wl->host_fifo && feedback.frame_id && feedback.media_pts != MP_NOPTS_VALUE) {
++        struct timespec now;
++        if (!clock_gettime(wl->present_clock_id, &now)) {
++            int64_t age = MP_TIME_S_TO_NS(now.tv_sec) + now.tv_nsec - ust;
++            vo_record_presented_pts(wl->vo, feedback.frame_id, feedback.media_pts,
++                                    mp_time_ns() - age);
++        }
++    }
+     wl->refresh_interval = (int64_t)refresh_nsec;
+ 
+     // Very similar to oml_sync_control, in this case we assume that every
+@@ -2748,25 +2759,57 @@ static const struct wp_presentation_feedback_listener feedback_listener = {
+ };
+ 
+ static void request_presentation_feedback(struct vo_wayland_state *wl, uint64_t frame_id,
+-                                          int64_t pts_ms, int64_t target_ns, int64_t submit_ns)
++                                          double media_pts, int64_t pts_ms, int64_t target_ns, int64_t submit_ns)
+ {
+     wl->use_present = wl->present_clock && wl->opts->wl_present;
+     if (wl->use_present) {
+         struct wp_presentation_feedback *fback =
+             wp_presentation_feedback(wl->presentation, wl->callback_surface);
+         add_feedback(wl->fback_pool, (struct vo_wayland_feedback){
+-            .object = fback, .frame_id = frame_id, .pts_ms = pts_ms,
++            .object = fback, .frame_id = frame_id, .media_pts = media_pts, .pts_ms = pts_ms,
+             .target_ns = target_ns, .submit_ns = submit_ns,
+         });
+         wp_presentation_feedback_add_listener(fback, &feedback_listener, wl->fback_pool);
+     }
+ }
+ 
++// Display-synced playback asks when the last submitted frame will be visible.
++// The latest feedback describes an older surface commit while FIFO is active.
++int64_t vo_wayland_host_queued_time(struct vo_wayland_state *wl)
++{
++    int64_t refresh = wl->refresh_interval;
++    if (!wl->host_fifo || refresh <= 0 || !wl->host_last_presentation_ns)
++        return 0;
++    struct timespec now;
++    if (clock_gettime(wl->present_clock_id, &now) < 0)
++        return 0;
++    int64_t age = MP_TIME_S_TO_NS(now.tv_sec) + now.tv_nsec - wl->host_last_presentation_ns;
++    if (age < 0 || age > 6 * refresh)
++        return 0;
++    int queued = 0;
++    for (int n = 0; n < wl->fback_pool->len; n++) {
++        if (wl->fback_pool->entries[n].object && wl->fback_pool->entries[n].frame_id)
++            queued++;
++    }
++    return mp_time_ns() - age + queued * refresh;
++}
++
++static int host_frame_slot(struct vo_wayland_state *wl, struct wl_callback *callback)
++{
++    for (int slot = 0; slot < MP_ARRAY_SIZE(wl->host_frame_callbacks); slot++) {
++        if (wl->host_frame_callbacks[slot] == callback)
++            return slot;
++    }
++    return -1;
++}
++
+ static void host_frame_done(void *data, struct wl_callback *callback, uint32_t time)
+ {
+     struct vo_wayland_state *wl = data;
++    int slot = host_frame_slot(wl, callback);
++    mp_assert(slot >= 0);
++    wl->host_frame_callbacks[slot] = NULL;
+     wl_callback_destroy(callback);
+-    wl->host_frame_callback = NULL;
+ }
+ 
+ static const struct wl_callback_listener host_frame_listener = {
+@@ -2783,8 +2826,11 @@ void vo_wayland_host_prepare_present(struct vo_wayland_state *wl, uint64_t frame
+         // KWin obtains that surface's feedback before releasing its barrier.
+         wp_fifo_v1_wait_barrier(wl->host_fifo);
+         wp_fifo_v1_set_barrier(wl->host_fifo);
+-        wl->host_frame_callback = wl_surface_frame(wl->video_surface);
+-        wl_callback_add_listener(wl->host_frame_callback, &host_frame_listener, wl);
++        int slot = host_frame_slot(wl, NULL);
++        mp_assert(slot >= 0);
++        struct wl_callback *callback = wl_surface_frame(wl->video_surface);
++        wl->host_frame_callbacks[slot] = callback;
++        wl_callback_add_listener(callback, &host_frame_listener, wl);
+     }
+     int64_t pts_ms = media_pts == MP_NOPTS_VALUE ? INT64_MIN : llround(media_pts * 1000);
+     vo_wayland_host_trace(wl, "direct_submit frame=%" PRIu64 " pts_ms=%" PRId64 "\n",
+@@ -2799,7 +2845,7 @@ void vo_wayland_host_prepare_present(struct vo_wayland_state *wl, uint64_t frame
+                 presentation_target = submit_ns + target_ns - mp_time_ns();
+         }
+     }
+-    request_presentation_feedback(wl, frame_id, pts_ms, presentation_target, submit_ns);
++    request_presentation_feedback(wl, frame_id, media_pts, pts_ms, presentation_target, submit_ns);
+ }
+ 
+ static const struct wl_callback_listener frame_listener;
+@@ -2815,7 +2861,7 @@ static void frame_callback(void *data, struct wl_callback *callback, uint32_t ti
+     wl_callback_add_listener(wl->frame_callback, &frame_listener, wl);
+ 
+     if (!wl->rustyfin)
+-        request_presentation_feedback(wl, 0, 0, 0, 0);
++        request_presentation_feedback(wl, 0, MP_NOPTS_VALUE, 0, 0, 0);
+ 
+     wl->frame_wait = false;
+     wl->hidden = false;
+@@ -4375,9 +4421,14 @@ static void wayland_dispatch_events(struct vo_wayland_state *wl, int nfds, int64
+     };
+ 
+     while ((wl->host_queue ? wl_display_prepare_read_queue(wl->display, wl->host_queue)
+-                           : wl_display_prepare_read(wl->display)) != 0)
++                           : wl_display_prepare_read(wl->display)) != 0) {
+         if (dispatch_pending(wl) < 0)
+             return;
++        // GPUI can read a FIFO callback into our queue before prepare_read.
++        // Give the hosted caller a chance to use the slot before polling again.
++        if (wl->host_fifo)
++            return;
++    }
+     wl_display_flush(wl->display);
+ 
+     mp_poll(fds, nfds, timeout_ns);
+@@ -5158,8 +5209,10 @@ void vo_wayland_uninit(struct vo *vo)
+ 
+     if (wl->frame_callback)
+         wl_callback_destroy(wl->frame_callback);
+-    if (wl->host_frame_callback)
+-        wl_callback_destroy(wl->host_frame_callback);
++    for (int slot = 0; slot < MP_ARRAY_SIZE(wl->host_frame_callbacks); slot++) {
++        if (wl->host_frame_callbacks[slot])
++            wl_callback_destroy(wl->host_frame_callbacks[slot]);
++    }
+ 
+     if (wl->idle_inhibitor)
+         zwp_idle_inhibitor_v1_destroy(wl->idle_inhibitor);
+@@ -5357,14 +5410,14 @@ bool vo_wayland_host_wait_for_slot(struct vo_wayland_state *wl)
+     if (!wl->host_fifo)
+         return true;
+ 
+-    // Keep one update waiting to be latched. Its frame callback releases
+-    // the slot before the physical presentation reply arrives.
++    // Keep a bounded queue ready through decode or compositor delays.
++    // Each frame callback frees its slot independently of feedback.
+     int64_t refresh = wl->refresh_interval > 0 ? wl->refresh_interval : MP_TIME_MS_TO_NS(17);
+     int64_t deadline = mp_time_ns() + MPMIN(refresh * 3, MP_TIME_MS_TO_NS(50));
+     while (wl->display_fd >= 0) {
+         if (dispatch_pending(wl) < 0)
+             break;
+-        if (!wl->host_frame_callback)
++        if (host_frame_slot(wl, NULL) >= 0)
+             return true;
+ 
+         int64_t remaining = deadline - mp_time_ns();
+diff --git a/video/out/wayland_common.h b/video/out/wayland_common.h
+index 197dd47..de5e3e0 100644
+--- a/video/out/wayland_common.h
++++ b/video/out/wayland_common.h
+@@ -60,7 +60,8 @@ struct vo_wayland_state {
+     struct wl_subsurface *host_subsurface;
+     struct wp_fifo_manager_v1 *host_fifo_manager;
+     struct wp_fifo_v1 *host_fifo;
+-    struct wl_callback *host_frame_callback;
++    struct wl_callback *host_frame_callbacks[2];
++    int64_t host_last_presentation_ns;
+     struct mp_rect host_bounds;
+     uint32_t host_bounds_serial;
+     int host_render_fd;
+@@ -264,6 +265,7 @@ int vo_wayland_host_roundtrip(struct vo_wayland_state *wl);
+ void vo_wayland_host_prepare_present(struct vo_wayland_state *wl, uint64_t frame_id,
+                                      double media_pts, int64_t target_ns);
+ bool vo_wayland_host_wait_for_slot(struct vo_wayland_state *wl);
++int64_t vo_wayland_host_queued_time(struct vo_wayland_state *wl);
+ void vo_wayland_host_trace(struct vo_wayland_state *wl, const char *format, ...)
+     MP_PRINTF_ATTRIBUTE(2, 3);
+ 

@@ -159,6 +159,12 @@ impl Mpv {
                     ("vo".into(), "dmabuf-wayland".into()),
                     ("hwdec".into(), "vaapi".into()),
                 ]);
+                if request.frame_rate.is_some_and(|fps| fps >= 50.0) {
+                    renderer_options.extend([
+                        ("video-sync".into(), "display-resample".into()),
+                        ("video-sync-max-audio-change".into(), "1".into()),
+                    ]);
+                }
             }
             (library, direct)
         };

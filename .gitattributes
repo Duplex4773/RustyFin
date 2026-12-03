@@ -1,2 +1,2 @@
 vendor/mpv-wayland/build.sh text eol=lf
-vendor/mpv-wayland/*.patch text eol=lf
+vendor/mpv-wayland/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
