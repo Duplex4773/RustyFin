@@ -130,6 +130,15 @@ impl Library {
             move || {
                 let full = server.item(&item.id).unwrap_or(*item);
                 let page = server.collection_lineup(&full)?;
+                if let Ok(profile) = server.profile_path() {
+                    crate::ui::offline::remember_title(&profile, &full);
+                    crate::ui::offline::remember_page(
+                        &profile,
+                        &crate::ui::offline::children_key(&full.id, None),
+                        0,
+                        &page,
+                    );
+                }
                 Ok((full, page))
             },
             |s, (item, page), w, cx| {
@@ -278,7 +287,7 @@ impl Library {
         let nav_clearance = NavSize::for_width(w.viewport_size().width).clearance();
         let inset = ((f32::from(w.viewport_size().width) - layout.width) / 2.).max(CONTENT_GUTTER);
         let mut actions = div().flex().flex_wrap().items_center().gap_2();
-        if let Some(next) = next {
+        if let Some(next) = next.filter(|title| self.can_play_title(title)) {
             let resume = next.position() > 0 || watched_count > 0;
             actions = actions.child(
                 pill(
@@ -478,6 +487,11 @@ impl Library {
             .when(!next, |d| {
                 d.child(div().absolute().inset_0().bg(rgba(0x00000030)))
             })
+            .children(
+                self.downloaded_badge(item)
+                    .map(|badge| badge.absolute().left(px(12.)).top(px(12.))),
+            )
+            .when(!self.can_play_title(item), |art| art.opacity(0.55))
             .when_some(status, |d, status| {
                 d.child(
                     label(status, 12., if next { 0x271609 } else { TEXT })

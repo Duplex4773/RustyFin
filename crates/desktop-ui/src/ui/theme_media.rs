@@ -100,7 +100,8 @@ impl Library {
         match &self.state.screen {
             Screen::Detail(item, _)
                 if (self.prefs.detail_theme_songs || self.prefs.detail_theme_backdrops)
-                    && matches!(item.kind.as_str(), "Movie" | "Series") =>
+                    && matches!(item.kind.as_str(), "Movie" | "Series")
+                    && !self.is_offline(Some(item)) =>
             {
                 Some(item)
             }

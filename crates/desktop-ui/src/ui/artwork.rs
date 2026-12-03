@@ -387,8 +387,13 @@ impl Library {
             };
             let svg = cx.svg_renderer();
             let fetch = key.clone();
+            let online = !self.offline.owner_offline(
+                key.origin
+                    .as_deref()
+                    .or_else(|| server.identity().map(|a| a.key.as_str())),
+            );
             let work = cx.background_executor().spawn(async move {
-                disk::load(&server, &fetch, |image| {
+                disk::load(&server, &fetch, online, |image| {
                     image.to_image_data(svg.clone()).ok()
                 })
             });

@@ -16,6 +16,7 @@ pub(super) struct CatalogWall {
     pub page_error: Option<String>,
     pub index_error: Option<String>,
     pub rail_focus: Option<char>,
+    cached: bool,
 }
 
 impl Default for CatalogWall {
@@ -34,6 +35,7 @@ impl Default for CatalogWall {
             page_error: None,
             index_error: None,
             rail_focus: None,
+            cached: false,
         }
     }
 }
@@ -51,6 +53,9 @@ impl CatalogWall {
 
     pub fn suspend(&mut self) {
         self.needs_prefetch = true;
+        if self.page_job.is_some() {
+            self.cached = false;
+        }
         self.page_job = None;
         self.index_job = None;
         self.rail_focus = None;
@@ -59,6 +64,7 @@ impl CatalogWall {
     // Preserve the viewport while refreshing membership or metadata.
     pub fn invalidate(&mut self) {
         self.suspend();
+        self.cached = false;
         self.pages.invalidate();
         self.page_error = None;
         self.index_error = None;
@@ -149,7 +155,48 @@ impl Library {
         let shortlist_servers =
             (q.filters.watch_later && q.library.is_none()).then(|| self.browse_servers());
         let alphabetical = self.state.screen.alphabetical();
+        let offline = self.is_offline(None);
         let wall = &mut self.state.wall;
+        if offline {
+            if wall.cached {
+                return;
+            }
+            wall.suspend();
+            wall.cached = true;
+            wall.pages = CatalogPages::default();
+            wall.pages.whole_result = true;
+            let worker = cx.background_executor().spawn(async move {
+                let profile = server.profile_path().ok()?;
+                let owner = &server.identity()?.key;
+                super::offline::cached_page(&profile, &super::offline::query_key(&q), owner)
+            });
+            wall.page_job = Some(cx.spawn_in(w, async move |view, cx| {
+                let page = worker.await;
+                let _ = view.update(cx, |s, cx| {
+                    let wall = &mut s.state.wall;
+                    wall.page_job = None;
+                    if let Some(page) = page {
+                        wall.receive(0, page, alphabetical, s.state.selection);
+                        s.state.selection = s
+                            .state
+                            .selection
+                            .min(wall.pages.total.unwrap_or(0).saturating_sub(1));
+                    } else {
+                        wall.pages.total = Some(0);
+                        wall.page_error = Some(
+                            "This library view has not been cached. Downloads are still available."
+                                .into(),
+                        );
+                    }
+                    cx.notify();
+                });
+            }));
+            return;
+        }
+        if wall.cached {
+            wall.invalidate();
+            wall.pages = CatalogPages::default();
+        }
         wall.pages.whole_result = q.local_filters();
         if wall.page_job.is_none()
             && wall.page_error.is_none()
@@ -157,6 +204,7 @@ impl Library {
         {
             let query = q.clone();
             let source = server.clone();
+            let owner = server.identity().map(|account| account.key());
             let worker = cx.background_executor().spawn(async move {
                 if let Some(servers) = shortlist_servers {
                     return Server::combined_shortlist(&query, &servers);
@@ -166,6 +214,14 @@ impl Library {
                 } else {
                     source.catalog(&query, None, offset, LIBRARY_PAGE_SIZE)
                 }?;
+                if let Ok(profile) = source.profile_path() {
+                    super::offline::remember_page(
+                        &profile,
+                        &super::offline::query_key(&query),
+                        offset,
+                        &page,
+                    );
+                }
                 Ok((page, Vec::new()))
             });
             wall.page_job = Some(cx.spawn_in(w, async move |view, cx| {
@@ -186,6 +242,10 @@ impl Library {
                                 .state
                                 .selection
                                 .min(wall.pages.total.unwrap_or(0).saturating_sub(1));
+                        }
+                        Err(e) if super::offline::unavailable(&e) && owner.is_some() => {
+                            s.mark_offline(owner.unwrap());
+                            s.state.wall.needs_prefetch = true;
                         }
                         Err(e) => wall.page_error = Some(format!("Could not load titles. {e:#}")),
                     }

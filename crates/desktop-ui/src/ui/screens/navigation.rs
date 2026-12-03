@@ -449,7 +449,11 @@ impl Library {
             .as_ref()
             .filter(|_| matches!(screen, Screen::Discover))
             .and_then(|server| {
-                let status = self.home.server_status(&server.identity()?.key());
+                let status = if self.is_offline(None) {
+                    "Offline"
+                } else {
+                    self.home.server_status(&server.identity()?.key())
+                };
                 Some((status, format!("Profiles · {status} · {}", server.host())))
             });
         let profiles_label = connection

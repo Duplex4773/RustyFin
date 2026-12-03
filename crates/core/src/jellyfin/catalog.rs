@@ -597,9 +597,14 @@ impl Server {
     }
 
     pub fn libraries(&self) -> Result<Vec<Item>> {
+        self.libraries_with_timeout(std::time::Duration::from_secs(20))
+    }
+
+    pub fn libraries_with_timeout(&self, timeout: std::time::Duration) -> Result<Vec<Item>> {
         let page: Page = read(
             self.get(&["UserViews"])
-                .query(&[("userId", self.user_id()?)]),
+                .query(&[("userId", self.user_id()?)])
+                .timeout(timeout),
         )?;
         Ok(page
             .items

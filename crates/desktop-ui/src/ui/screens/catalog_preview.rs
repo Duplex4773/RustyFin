@@ -218,6 +218,7 @@ impl Library {
             .items_center()
             .gap(px(9.))
             .child(label(metadata(item), 12., BODY).min_w_0().truncate())
+            .children(self.downloaded_badge(item))
             .children(
                 self.formats
                     .for_item(item)
@@ -240,7 +241,7 @@ impl Library {
                 )
             });
         let mut actions = div().flex().items_center().gap(px(8.));
-        if item.playable() || item.kind == "Series" {
+        if (item.playable() || item.kind == "Series") && self.can_play_title(item) {
             let action = if item.position() > 0 {
                 "Resume"
             } else {

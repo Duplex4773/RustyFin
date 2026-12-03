@@ -20,6 +20,7 @@ mod gamepad;
 mod glass;
 mod history;
 mod home;
+mod offline;
 mod scrolling;
 mod services;
 pub(crate) mod theme;
@@ -286,6 +287,7 @@ pub struct Library {
     shelves: Vec<Shelf>,
     libraries: Vec<Item>,
     library_list_job: Option<Task<()>>,
+    offline: offline::Offline,
     similar_job: Option<Task<()>>,
     theme_media: theme_media::ThemeMedia,
     extras_jobs: [Option<Task<()>>; 2],
@@ -499,6 +501,7 @@ impl Library {
             shelves: vec![],
             libraries: vec![],
             library_list_job: None,
+            offline: Default::default(),
             similar_job: None,
             theme_media: Default::default(),
             extras_jobs: Default::default(),
@@ -576,6 +579,7 @@ impl Library {
                 if view
                     .update_in(cx, |s, w, cx| {
                         s.download_tick(w, cx);
+                        s.refresh_library_connection(w, cx);
                         s.refresh_live_shelf(w, cx);
                         s.refresh_featured_if_due(w, cx);
                         s.update_presence();
@@ -1257,26 +1261,18 @@ impl Library {
         let Some(server) = self.server.clone() else {
             return;
         };
-        // The top bar still needs library shortcuts when navigation cancels the page request.
-        if self.library_list_job.is_none() {
-            let source = server.clone();
-            let worker = cx
-                .background_executor()
-                .spawn(async move { source.libraries() });
-            self.library_list_job = Some(cx.spawn_in(window, async move |view, cx| {
-                let result = worker.await;
-                let _ = view.update_in(cx, |s, _, cx| {
-                    match result {
-                        Ok(libraries) => s.libraries = libraries,
-                        Err(_) => s.library_list_job = None,
-                    }
-                    cx.notify();
-                });
-            }));
+        self.refresh_library_connection(window, cx);
+        if let Screen::Detail(item, _) = &self.state.screen
+            && self.is_offline(Some(item))
+        {
+            self.load_offline_detail(window, cx);
+            return;
         }
         let offset = self.state.offset;
         match self.state.screen.clone() {
-            Screen::Discover => self.load_home(window, cx),
+            Screen::Discover if self.offline.checked && !self.is_offline(None) => {
+                self.load_home(window, cx)
+            }
             Screen::Settings(SettingsPage::Display | SettingsPage::VideoQuality)
                 if crate::player::PLAYBACK_CAPS.display_controls =>
             {
@@ -1320,7 +1316,9 @@ impl Library {
                 },
             ),
             Screen::Library(..) => cx.notify(),
-            Screen::Search(query) if !query.is_empty() => self.load_search(query, window, cx),
+            Screen::Search(query) if !query.is_empty() && !self.is_offline(None) => {
+                self.load_search(query, window, cx)
+            }
             Screen::Detail(item, _) if item.playable() => {
                 let Some(server) = self.source_server(item.origin.as_deref()) else {
                     self.message = "This title’s Jellyfin account is unavailable.".into();
@@ -1332,6 +1330,9 @@ impl Library {
                     cx,
                     move || {
                         let mut full = server.item(&item.id)?;
+                        if let Ok(path) = server.profile_path() {
+                            offline::remember_title(&path, &full);
+                        }
                         full.showcase_source = item.showcase_source;
                         let mut choice = preferences::load(&preferences::item_path(
                             &server.profile_path()?,
@@ -1403,6 +1404,26 @@ impl Library {
                             offset,
                             target.as_ref().filter(|_| hydrate),
                         )?;
+                        if let Ok(path) = server.profile_path() {
+                            offline::remember_title(&path, &item);
+                            offline::remember_page(
+                                &path,
+                                &offline::children_key(&item.id, season.as_deref()),
+                                start,
+                                &page,
+                            );
+                            if !seasons.is_empty() {
+                                offline::remember_page(
+                                    &path,
+                                    &offline::seasons_key(&item.id),
+                                    0,
+                                    &Page {
+                                        items: seasons.clone(),
+                                        total_record_count: seasons.len(),
+                                    },
+                                );
+                            }
+                        }
                         Ok((page, seasons, season, item, target, start))
                     },
                     move |s, (page, seasons, season, item, target, start), w, cx| {
@@ -1448,6 +1469,9 @@ impl Library {
         let Screen::Detail(item, season) = &self.state.screen else {
             return;
         };
+        if self.is_offline(Some(item)) {
+            return;
+        }
         if item.kind != "Series" || self.series_target_job.is_some() {
             return;
         }

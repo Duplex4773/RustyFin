@@ -468,7 +468,9 @@ impl Library {
                 false,
             );
         }
-        actions = actions.child(self.detail_feedback(item, cx));
+        if !self.is_offline(Some(item)) {
+            actions = actions.child(self.detail_feedback(item, cx));
+        }
         let copy = div()
             .flex_1()
             .min_w_0()
@@ -486,6 +488,7 @@ impl Library {
                 },
             ))
             .children(metadata)
+            .children(self.downloaded_badge(item))
             .children(self.detail_synopsis(item, w, cx))
             .child(self.detail_actions_row(item, primary, actions, cx))
             .children(episode_context);

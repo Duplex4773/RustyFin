@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.86 - 2026-12-03
+
+- Open and resume saved downloads while Jellyfin is offline. Keep recently browsed libraries on disk and show which titles are available to play.
+
 ## 0.1.85 - 2026-12-03
 
 - Choose the folder or drive for new desktop downloads in Settings. Existing downloads and their offline progress remain available.

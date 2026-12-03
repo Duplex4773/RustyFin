@@ -212,6 +212,69 @@ fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()>
     Ok(())
 }
 
+#[test]
+fn restored_profile_opens_and_resumes_download_after_jellyfin_stops() -> Result<()> {
+    use rustyfin_core::jellyfin::{
+        failure::{FailureKind, classify},
+        offline::{Download, Transfer, prepare_download_destination},
+    };
+
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let storage = StorageRoots {
+        data: root.path().join("profile"),
+        cache: root.path().join("cache"),
+    };
+    let config = ClientConfig {
+        device_name: "Offline fixture".into(),
+        installation_id: "offline-test".into(),
+        app_version: "0.1.86".into(),
+        storage,
+    };
+    let connection = Server::new(&fixture.url("west"), config.clone())?;
+    let account = connection.authenticate_by_name("west", "fixture-password")?;
+    let saved_sign_in = account.encode_for_vault()?;
+    let online = Server::restore(account, config.clone())?;
+    let profile = online.profile_path()?;
+    let media = root.path().join("offline media");
+    std::fs::create_dir(&media)?;
+    prepare_download_destination(&profile, &media)?;
+    preferences::save(
+        &profile.join("preferences.json"),
+        &Preferences {
+            download_destination: Some(media.clone()),
+            ..Default::default()
+        },
+    )?;
+    let download = online.add_download(&online.item("episode-1")?, &MediaChoice::default())?;
+    online.transfer(&download, &Transfer::default())?;
+    download.progress(&profile, 420_000_000, false)?;
+    drop((download, online, connection, fixture));
+
+    let offline = Server::restore(Account::decode_from_vault(&saved_sign_in)?, config)?;
+    let error = offline
+        .libraries_with_timeout(Duration::from_millis(250))
+        .err()
+        .unwrap();
+    assert!(matches!(
+        classify(&error),
+        FailureKind::Connection | FailureKind::Timeout
+    ));
+    let reopened = offline.profile_path()?;
+    assert_eq!(reopened, profile);
+    let records = Download::list(&reopened)?;
+    let (_, playback, _) = records[0].local(&reopened)?;
+    assert!(playback.url.to_file_path().unwrap().starts_with(&media));
+    assert_eq!(playback.resume, 42.0);
+    assert!(playback.reporter.is_none());
+    drop(playback);
+    records[0].progress(&reopened, 490_000_000, false)?;
+    let again = Download::list(&reopened)?;
+    let (_, resumed, _) = again[0].local(&reopened)?;
+    assert_eq!(resumed.resume, 49.0);
+    Ok(())
+}
+
 fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Result<Server> {
     let config = ClientConfig {
         device_name: "Linux".into(),

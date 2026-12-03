@@ -559,6 +559,7 @@ impl Library {
             .unwrap_or_default();
         self.rotate = self.prefs.rotate;
         self.open_downloads();
+        self.restore_cached_libraries();
         self.restore_seerr();
         self.restore_services();
         self.restore_anime();
@@ -648,6 +649,11 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let has_download = self.downloads_for(&item) > 0;
+        if self.is_offline(Some(&item)) || (!self.offline.checked && has_download) {
+            self.begin_offline(&item, position, w, cx);
+            return;
+        }
         let Some(server) = self.source_server(item.origin.as_deref()) else {
             self.message = "This title’s Jellyfin account is unavailable.".into();
             cx.notify();
@@ -662,12 +668,14 @@ impl Library {
         let choice = (item.showcase_source.is_some() && self.state.choice.source.is_some()
             && matches!(&self.state.screen, Screen::Detail(i, _) if i.id == item.id && i.origin == item.origin))
             .then(|| self.state.choice.clone());
+        let fallback = item.clone();
+        let owner = server.identity().map(|account| account.key());
         self.retryable_work(
             w,
             cx,
             move || {
                 let rewind = prefs.playback.resume_rewind;
-                let mut prepared = prepare(
+                let mut prepared = match prepare(
                     &server,
                     item,
                     position,
@@ -678,13 +686,26 @@ impl Library {
                     sdr,
                     PLAYBACK_POLICY,
                     display_limit,
-                )?;
+                ) {
+                    Ok(prepared) => prepared,
+                    Err(error) if has_download && offline::unavailable(&error) => return Ok(None),
+                    Err(error) => return Err(error),
+                };
                 if position.is_none() {
                     prepared.request.rewind_resume(rewind);
                 }
-                Ok(prepared)
+                Ok(Some(prepared))
             },
-            Self::play_prepared,
+            move |s, prepared, w, cx| {
+                if let Some(prepared) = prepared {
+                    return s.play_prepared(prepared, w, cx);
+                }
+                if let Some(owner) = owner {
+                    s.mark_offline(owner);
+                }
+                s.begin_offline(&fallback, position, w, cx);
+                Ok(())
+            },
         );
     }
 
@@ -1760,6 +1781,11 @@ impl Library {
             self.stop();
         }
         if self.busy || self.player.is_some() {
+            return;
+        }
+        if self.is_offline(Some(&item)) || (!self.offline.checked && self.downloads_for(&item) > 0)
+        {
+            self.begin_offline(&item, position, w, cx);
             return;
         }
         if item.kind == "Series" {

@@ -313,7 +313,8 @@ impl Library {
         } else {
             CARD_INSET
         };
-        let playable = item.playable();
+        let available = self.can_play_title(item);
+        let playable = item.playable() && available;
         let resume = item.position() > 0;
         let mut overlay = div().absolute().top_0().left_0();
         if missing {
@@ -339,8 +340,15 @@ impl Library {
                     .child(icon("\u{e73e}", 11.)),
             );
         }
+        overlay = overlay.children(self.downloaded_badge(item).map(|badge| {
+            badge
+                .absolute()
+                .top(px(CARD_INSET + 25.))
+                .right(px(CARD_INSET))
+        }));
         div()
             .relative()
+            .when(!available, |card| card.opacity(0.55))
             .w_full()
             .h(height + px(CARD_CAPTION_HEIGHT))
             .child(MotionFace {

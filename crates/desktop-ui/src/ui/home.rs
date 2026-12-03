@@ -370,6 +370,10 @@ impl Library {
     }
 
     pub(super) fn load_home(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.is_offline(None) {
+            cx.notify();
+            return;
+        }
         if !self.home.is_empty() && !self.home_dirty {
             cx.notify();
             return;
@@ -431,6 +435,9 @@ impl Library {
         let Some(origin) = server.identity().map(|a| a.key()) else {
             return;
         };
+        if self.offline.owner_offline(Some(&origin)) {
+            return;
+        }
         let Some(request) = self.home.begin(&origin, feed) else {
             return;
         };

@@ -550,7 +550,9 @@ impl Library {
                         .object_fit(ObjectFit::Cover),
                 )
             })
-            .child(overlay)
+            .when(self.can_play_title(play_target), |still| {
+                still.child(overlay)
+            })
             .children(self.card_format_strip(episode, &("episode", index).into(), image_width, cx));
         let heading = episode.index_number.map_or_else(
             || episode.name.clone(),
@@ -640,6 +642,8 @@ impl Library {
                 selected,
             ))
             .child(copy)
+            .children(self.downloaded_badge(episode))
+            .when(!self.can_play_title(episode), |row| row.opacity(0.55))
             .when(played, |d| {
                 d.child(
                     div()

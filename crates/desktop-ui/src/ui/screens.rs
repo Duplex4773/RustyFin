@@ -564,6 +564,38 @@ fn card_frame(face: Div, width: f32, id: ElementId) -> Stateful<Div> {
 }
 
 impl Library {
+    pub(super) fn downloaded_badge(&self, item: &Item) -> Option<Div> {
+        let count = self.downloads_for(item);
+        if count == 0 {
+            return None;
+        }
+        let text = match item.kind.as_str() {
+            "Series" | "Season" => format!(
+                "{count} episode{} downloaded",
+                if count == 1 { "" } else { "s" }
+            ),
+            "MusicAlbum" => format!(
+                "{count} track{} downloaded",
+                if count == 1 { "" } else { "s" }
+            ),
+            _ => "Downloaded".to_owned(),
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .bg(rgba(0x101319e8))
+                .px_2()
+                .py_1()
+                .text_color(rgb(TEXT))
+                .child(icon("nav/downloads", 12.))
+                .child(label(text, 11., TEXT)),
+        )
+    }
+
     fn imdb_score(&self) -> Option<f64> {
         self.state
             .ratings
@@ -680,7 +712,13 @@ impl Library {
         let format_width = if continued { width - 36. } else { width };
         picture = picture
             .child(poster_edge(div().absolute().inset_0(), selected, px(8.)))
-            .children(self.card_format_strip(item, id, format_width, cx));
+            .children(self.card_format_strip(item, id, format_width, cx))
+            .children(self.downloaded_badge(item).map(|badge| {
+                badge
+                    .absolute()
+                    .left(px(CARD_INSET))
+                    .bottom(px(CARD_INSET + CARD_PROGRESS_HEIGHT))
+            }));
         if continued {
             let button = icon_button_surface("continue-actions", icon(MORE, 16.))
                 .size(px(28.))
@@ -775,7 +813,7 @@ impl Library {
             .font_weight(FontWeight::SEMIBOLD)
             .truncate();
         let detail = label(secondary, CARD_META_SIZE, META).line_height(px(CARD_META_LINE));
-        let quick = (item.playable() && !live).then(|| {
+        let quick = (item.playable() && !live && self.can_play_title(item)).then(|| {
             let target = item.clone();
             quick_play_button(
                 &item.name,
@@ -789,6 +827,7 @@ impl Library {
         });
         div()
             .relative()
+            .when(!self.can_play_title(item), |card| card.opacity(0.55))
             .child(face_motion::art_card(
                 picture, width, height, selected, quick, progress,
             ))
@@ -850,6 +889,13 @@ impl Library {
     }
 
     fn play_button(&self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
+        if !self.can_play_title(item) {
+            return pill("play-title-offline", "Unavailable offline", None, false)
+                .h(px(42.))
+                .px_5()
+                .opacity(0.60)
+                .tab_stop(false);
+        }
         let text = if self.busy {
             "Opening…".into()
         } else if item.position() > 0 {
@@ -983,9 +1029,13 @@ impl Library {
         } else if let Some(episode) = self.state.page.as_ref().and_then(|p| {
             p.items
                 .iter()
-                .filter(|i| i.playable())
+                .filter(|i| i.playable() && self.can_play_title(i))
                 .find(|i| i.user_data.as_ref().and_then(|d| d.played) != Some(true))
-                .or_else(|| p.items.iter().find(|i| i.playable()))
+                .or_else(|| {
+                    p.items
+                        .iter()
+                        .find(|i| i.playable() && self.can_play_title(i))
+                })
         }) {
             let episode = episode.clone();
             let text = episode_action(&episode);
@@ -995,7 +1045,9 @@ impl Library {
                     .on_click(cx.listener(move |s, _, w, cx| s.play_item(episode.clone(), w, cx))),
             );
         }
-        details = details.child(actions.children(self.secondary_actions(item, cx)));
+        details = details
+            .child(actions.children(self.secondary_actions(item, cx)))
+            .children(self.downloaded_badge(item));
         let poster = self.detail_catalog_poster(item, (height * 0.29).clamp(80., 160.));
         if let Some(poster) = poster {
             details = div()
@@ -1031,6 +1083,9 @@ impl Library {
     }
 
     fn secondary_actions(&self, item: &Item, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        if self.is_offline(Some(item)) {
+            return Vec::new();
+        }
         let mut actions = Vec::new();
         if item.playable() || item.kind == "Series" {
             actions.push(self.organize_button(item, cx));
@@ -1994,6 +2049,47 @@ impl Render for Library {
         )
         .children(cover.and_then(|frame| self.cover_handoff(frame)))
         .when(!connecting, |d| d.child(self.top_navigation(w, cx)))
+        .when(!connecting && self.is_offline(None), |d| {
+            let text = "Offline · Showing saved content";
+            d.child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .bg(rgb(SURFACE))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(label(text, 13., BODY))
+                    .children(accessibility::status(text))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                pill(
+                                    "offline-downloads",
+                                    "Downloads",
+                                    Some("nav/downloads"),
+                                    false,
+                                )
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)),
+                                ),
+                            )
+                            .child(
+                                pill("offline-reconnect", "Reconnect", Some(REFRESH), false)
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| {
+                                            s.retry_offline_connection(w, cx)
+                                        }),
+                                    ),
+                            ),
+                    ),
+            )
+        })
         .when_some(
             self.player.as_ref().filter(|p| p.audio_only && !connecting),
             |r, p| r.child(self.mini_player(p, cx)),

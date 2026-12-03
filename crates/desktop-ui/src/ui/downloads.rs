@@ -1,6 +1,7 @@
 use super::*;
 use crate::jellyfin::offline::{Download, DownloadQuality, Transfer};
 use std::{
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, atomic::Ordering},
 };
@@ -20,6 +21,8 @@ pub(super) struct Downloads {
     pub notice: String,
     pub playing: Option<Download>,
     pub queue: std::collections::VecDeque<Download>,
+    available: HashMap<String, usize>,
+    availability_job: Option<Task<()>>,
 }
 impl Drop for Downloads {
     fn drop(&mut self) {
@@ -30,6 +33,18 @@ impl Drop for Downloads {
     }
 }
 impl Library {
+    pub(super) fn downloads_for(&self, item: &Item) -> usize {
+        if self.owns_download_scope(item) {
+            self.downloads.available.get(&item.id).copied().unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn can_play_title(&self, item: &Item) -> bool {
+        !self.is_offline(Some(item)) || self.downloads_for(item) > 0
+    }
+
     pub(super) fn choose_download_destination(&mut self, w: &Window, cx: &mut Context<Self>) {
         let Some(profile) = self.downloads.profile.clone() else {
             return;
@@ -94,6 +109,10 @@ impl Library {
                 Err(e) => self.downloads.notice = e.to_string(),
             }
             self.downloads.profile = Some(path);
+            self.downloads.available = ready_titles(
+                &self.downloads.records,
+                self.downloads.profile.as_deref().unwrap(),
+            );
         }
     }
     pub(super) fn enqueue_download(
@@ -294,6 +313,10 @@ impl Library {
         }));
     }
     pub(super) fn download_tick(&mut self, w: &Window, cx: &mut Context<Self>) {
+        self.refresh_download_availability(w, cx);
+        if self.is_offline(None) {
+            return;
+        }
         self.discover_downloads(w, cx);
         let (Some(path), Some(server)) = (self.downloads.profile.as_ref(), self.server.clone())
         else {
@@ -359,6 +382,32 @@ impl Library {
             });
         }));
         cx.notify();
+    }
+
+    fn refresh_download_availability(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.downloads.profile.clone() else {
+            return;
+        };
+        if self.downloads.availability_job.is_some() || self.downloads.records.is_empty() {
+            return;
+        }
+        let records = self.downloads.records.clone();
+        let observed = profile.clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { ready_titles(&records, &observed) });
+        self.downloads.availability_job = Some(cx.spawn_in(w, async move |view, cx| {
+            let available = work.await;
+            let _ = view.update(cx, |s, cx| {
+                if s.downloads.profile.as_ref() == Some(&profile) {
+                    s.downloads.availability_job = None;
+                    if s.downloads.available != available {
+                        s.downloads.available = available;
+                        cx.notify();
+                    }
+                }
+            });
+        }));
     }
     pub(super) fn play_download(&mut self, d: Download, w: &mut Window, cx: &mut Context<Self>) {
         self.open_download_playback(d, None, w, cx);
@@ -461,4 +510,31 @@ impl Library {
             self.downloads.notice = format!("Could not save offline progress. {e}");
         }
     }
+}
+
+fn ready_titles(records: &[Download], profile: &std::path::Path) -> HashMap<String, usize> {
+    use crate::jellyfin::offline::LocalIntegrity;
+    let mut seen = HashSet::new();
+    let mut counts = HashMap::new();
+    for record in records {
+        if record.removed(profile)
+            || !matches!(record.integrity(profile), Ok(LocalIntegrity::Ready { .. }))
+            || !seen.insert(&record.item.id)
+        {
+            continue;
+        }
+        let title = &record.item;
+        for id in [
+            Some(&title.id),
+            title.series_id.as_ref(),
+            title.season_id.as_ref(),
+            title.album_id.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *counts.entry(id.clone()).or_insert(0) += 1;
+        }
+    }
+    counts
 }

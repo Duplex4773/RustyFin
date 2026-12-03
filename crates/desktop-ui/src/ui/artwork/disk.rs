@@ -8,6 +8,7 @@ const DISK_BUDGET: u64 = 1024 * 1024 * 1024;
 pub(super) fn load(
     server: &Server,
     art: &Art,
+    online: bool,
     decode: impl Fn(&Image) -> Option<Arc<RenderImage>>,
 ) -> Option<Arc<RenderImage>> {
     let entry = crate::preferences::artwork_cache_path()
@@ -25,6 +26,9 @@ pub(super) fn load(
         return Some(image);
     }
 
+    if !online {
+        return None;
+    }
     let encoded = Image::from_bytes(format, server.artwork(art).ok()?);
     let image = decode(&encoded)?;
     if let Some(entry) = entry {
