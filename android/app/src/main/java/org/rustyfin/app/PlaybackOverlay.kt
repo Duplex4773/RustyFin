@@ -3,6 +3,7 @@ package org.rustyfin.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -170,13 +171,13 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                 Modifier.align(Alignment.Center).semantics(mergeDescendants = true) {
                     liveRegion = LiveRegionMode.Polite
                 },
-                shape = CircleShape, color = Color(0xE51B222B),
+                shape = CircleShape, color = PlayerColors.notice,
             ) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(18.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
-                    Text(waiting, color = Color.White, style = MaterialTheme.typography.labelLarge)
+                    Text(waiting, color = PrimaryText, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -190,13 +191,17 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
             Row(
                 Modifier.align(Alignment.TopStart)
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.80f), Color.Transparent)))
+                    .background(Brush.verticalGradient(
+                        0f to PlayerColors.title,
+                        0.75f to PlayerColors.title,
+                        1f to Color.Transparent,
+                    ))
                     .padding(start = 8.dp, end = if (pane != null && maxWidth >= 480.dp) panelWidth + 24.dp else 8.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PlayerAction(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onClick = ::goBack)
                 Column(Modifier.weight(1f)) {
-                    Text(title.name, color = Color.White, maxLines = 1,
+                    Text(title.name, color = PrimaryText, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     if (model.nativePlayback) {
                         val route = status?.videoOutput ?: "starting"
@@ -233,7 +238,7 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
         if (!controls && !locked && !metrics.isNullOrEmpty()) {
             Surface(
                 Modifier.align(Alignment.TopStart).padding(12.dp),
-                color = Color.Black.copy(alpha = 0.76f), shape = RoundedCornerShape(8.dp),
+                color = PlayerColors.notice, shape = RoundedCornerShape(8.dp),
             ) {
                 Box(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) { PlayerReadout(metrics) }
             }
@@ -263,7 +268,7 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
 
 @Composable
 private fun PlayerReadout(text: String) {
-    Text(text, color = Color.White.copy(alpha = 0.86f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+    Text(text, color = Secondary, maxLines = 2, overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.labelMedium)
 }
 
@@ -289,10 +294,13 @@ private fun TransportBar(
     val hasEpisodes = model.playingTitle?.kind == "Episode"
     val toolsWidth = (48 * (1 + listOf(hasAudioChoices, hasCaptions, hasChapters, hasEpisodes).count { it })).dp
 
+    val dockShape = RoundedCornerShape(16.dp)
     Column(
         modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(0f to Color.Transparent, 0.35f to Color(0xA9000000),
-                1f to Color(0xF4000000)))
+            // Keep the glass and timeline legible over bright video.
+            .background(Color.Black.copy(alpha = 0.55f), dockShape)
+            .background(Brush.verticalGradient(listOf(PlayerColors.dockTop, PlayerColors.dock)), dockShape)
+            .border(1.dp, PlayerColors.edge, dockShape)
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
     ) {
         PlaybackTimeline(
@@ -310,11 +318,14 @@ private fun TransportBar(
                 if (showEpisodeSkips && previous) {
                     PlayerAction(PlaybackIcons.Previous, "Previous episode", ready, onClick = model::playPrevious)
                 }
-                PlayerAction(PlaybackIcons.BackTen, "Back 10 seconds", seekable) { model.skip(-10.0) }
-                FilledIconButton(onClick = model::pause, enabled = ready, modifier = Modifier.size(52.dp)) {
+                PlayerAction(PlaybackIcons.BackTen, "Back 10 seconds", seekable, tint = PrimaryText) { model.skip(-10.0) }
+                FilledIconButton(
+                    onClick = model::pause, enabled = ready, modifier = Modifier.size(52.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = PrimaryText, contentColor = Canvas),
+                ) {
                     Icon(if (paused) Icons.Filled.PlayArrow else PlaybackIcons.Pause, if (paused) "Play" else "Pause")
                 }
-                PlayerAction(PlaybackIcons.ForwardTen, "Forward 10 seconds", seekable) { model.skip(10.0) }
+                PlayerAction(PlaybackIcons.ForwardTen, "Forward 10 seconds", seekable, tint = PrimaryText) { model.skip(10.0) }
                 if (showEpisodeSkips && next) {
                     PlayerAction(PlaybackIcons.Next, "Next episode", ready, onClick = model::playNext)
                 }
@@ -367,16 +378,16 @@ private fun PlayerAction(
     label: String,
     enabled: Boolean = true,
     selected: Boolean = false,
+    tint: Color = Secondary,
     onClick: () -> Unit,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
     IconButton(
         onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)
             .semantics { if (selected) this.selected = true },
         colors = IconButtonDefaults.iconButtonColors(
-            containerColor = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
-            contentColor = if (selected) accent else Color.White,
-            disabledContentColor = Color.White.copy(alpha = 0.38f),
+            containerColor = if (selected) Selected else Color.Transparent,
+            contentColor = if (selected) PrimaryText else tint,
+            disabledContentColor = Muted,
         ),
     ) { Icon(icon, label) }
 }
@@ -399,8 +410,8 @@ private fun PlaybackSheet(
     val settingsScroll = rememberScrollState()
     Surface(
         modifier.semantics { paneTitle = pane.title }, shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = PlayerColors.drawer,
+        border = BorderStroke(1.dp, PlayerColors.edge),
         shadowElevation = 12.dp,
     ) {
         Column {
@@ -670,6 +681,9 @@ private fun VolumeControl(value: Double, change: (Double) -> Unit) {
         value = drag ?: value.toFloat(), onValueChange = { drag = it },
         onValueChangeFinished = { drag?.let { change(it.toDouble()) }; drag = null },
         modifier = Modifier.padding(horizontal = 16.dp),
+        colors = SliderDefaults.colors(
+            thumbColor = PrimaryText, activeTrackColor = Secondary, inactiveTrackColor = PlayerColors.rail,
+        ),
     )
     TextButton(onClick = { change(if (value == 0.0) 1.0 else 0.0) },
         modifier = Modifier.padding(start = 8.dp)) { Text(if (value == 0.0) "Unmute" else "Mute") }

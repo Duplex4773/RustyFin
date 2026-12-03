@@ -80,14 +80,13 @@ internal fun PlaybackTimeline(
     val elapsed = clock(displayed)
     val chapterIndex = chapters.indexOfLast { it.position <= displayed }
     val chapter = chapters.getOrNull(chapterIndex)?.label(chapterIndex)
-    val accent = MaterialTheme.colorScheme.primary
     val clockStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
     val interactions = remember { MutableInteractionSource() }
     val hasFocus by interactions.collectIsFocusedAsState()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val currentDuration by rememberUpdatedState(duration)
     val commitSeek by rememberUpdatedState(onSeek)
-    val clockBackground = Modifier.background(Color(0xD51B222B), CircleShape)
+    val clockBackground = Modifier.background(PlayerColors.clock, CircleShape)
         .padding(horizontal = 8.dp, vertical = 2.dp)
 
     Column {
@@ -96,24 +95,24 @@ internal fun PlaybackTimeline(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(elapsed, clockBackground, color = if (scrubbing) accent else Color.White, maxLines = 1, style = clockStyle)
+            Text(elapsed, clockBackground, color = PrimaryText, maxLines = 1, style = clockStyle)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 if (showChapter && chapter != null) {
                     Text(
-                        chapter, Modifier.background(Color(0xD51B222B), CircleShape)
+                        chapter, Modifier.background(PlayerColors.clock, CircleShape)
                             .padding(horizontal = 10.dp, vertical = 2.dp).clearAndSetSemantics {},
-                        color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.labelMedium,
+                        color = Secondary, style = MaterialTheme.typography.labelMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             if (duration > 0) {
-                Text("−${clock(duration - displayed)}", clockBackground, color = Color.White.copy(alpha = 0.85f),
+                Text("−${clock(duration - displayed)}", clockBackground, color = PrimaryText,
                     maxLines = 1, style = clockStyle)
             }
         }
         TimelineTrack(
-            rangeEnd, sliderValue.toDouble(), bufferedRanges, chapters, rtl, scrubbing, hasFocus, seekable, accent,
+            rangeEnd, sliderValue.toDouble(), bufferedRanges, chapters, rtl, scrubbing, hasFocus, seekable,
             Modifier.fillMaxWidth().height(48.dp)
                 .onPreviewKeyEvent { event ->
                     if (!seekable || (event.key != Key.DirectionLeft && event.key != Key.DirectionRight)) {
@@ -189,7 +188,6 @@ private fun TimelineTrack(
     scrubbing: Boolean,
     focused: Boolean,
     enabled: Boolean,
-    accent: Color,
     modifier: Modifier,
 ) {
     Canvas(modifier) {
@@ -210,9 +208,9 @@ private fun TimelineTrack(
             addRoundRect(RoundRect(Rect(inset, top, inset + length, bottom), CornerRadius(thickness / 2)))
         }
         clipPath(rail) {
-            segment(0.0, duration, Color.White.copy(alpha = 0.25f))
-            for (range in bufferedRanges) segment(range.start, range.end, Color(0xFF929BA6))
-            segment(0.0, position, accent)
+            segment(0.0, duration, PlayerColors.rail)
+            for (range in bufferedRanges) segment(range.start, range.end, PlayerColors.buffered)
+            segment(0.0, position, PrimaryText)
         }
         val markerGap = 5.dp.toPx()
         var lastMark = 0f
@@ -223,14 +221,14 @@ private fun TimelineTrack(
             val strokeX = x(chapter.position)
             val from = Offset(strokeX, top - 1.dp.toPx())
             val to = Offset(strokeX, bottom + 1.dp.toPx())
-            drawLine(Color(0xC9151A20), from, to, 3.dp.toPx(), StrokeCap.Round)
-            drawLine(Color(0xFFE7EBEF), from, to, 1.dp.toPx(), StrokeCap.Round)
+            drawLine(PlayerColors.chapterEdge, from, to, 3.dp.toPx(), StrokeCap.Round)
+            drawLine(Secondary, from, to, 1.dp.toPx(), StrokeCap.Round)
         }
         val knob = Offset(x(position), center.y)
         val radius = if (scrubbing || focused) inset else 7.dp.toPx()
         val edge = 1.dp.toPx()
-        drawCircle(if (enabled) accent else Color.LightGray, radius, knob)
-        drawCircle(if (focused) Color.White else Color(0xA6000000), radius - edge / 2, knob, style = Stroke(edge))
-        if (scrubbing) drawCircle(Color.White, 2.5.dp.toPx(), knob)
+        drawCircle(if (enabled) PrimaryText else Muted, radius, knob)
+        if (focused) drawCircle(PlayerColors.focus, radius, knob, style = Stroke(edge))
+        if (scrubbing) drawCircle(Canvas, 2.5.dp.toPx(), knob)
     }
 }
