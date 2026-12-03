@@ -451,6 +451,13 @@ impl Library {
             (height * 0.20).clamp(78., 126.)
         };
         let summary_line = 20.;
+        let summary_lines = if height >= 470. {
+            4
+        } else if height >= 410. {
+            3
+        } else {
+            2
+        };
         let wordmark = self
             .title_logo(item, (text_width * 0.82).min(400.), wordmark_height)
             .unwrap_or_else(|| {
@@ -523,9 +530,10 @@ impl Library {
             .when(!compact, |d| {
                 d.child(
                     div()
-                        .max_w(px(text_width.min(600.)))
+                        .w_full()
+                        .flex_none()
                         .mt(px(5.))
-                        .h(px(17. + 2. * summary_line))
+                        .h(px(17. + summary_lines as f32 * summary_line))
                         .flex()
                         .flex_col()
                         .children(item.featured_reason.as_ref().map(|reason| {
@@ -536,8 +544,11 @@ impl Library {
                         }))
                         .child(
                             label(summary, 15., BODY)
+                                .w_full()
+                                .flex_none()
                                 .line_height(px(summary_line))
-                                .line_clamp(2),
+                                .line_clamp(summary_lines)
+                                .text_ellipsis(),
                         ),
                 )
             })

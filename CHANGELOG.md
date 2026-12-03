@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.76 - 2026-12-03
+
+- Wrap Discover Featured synopses to the available width, use more lines on taller layouts, and show an ellipsis when the preview runs out of room.
+
 ## 0.1.75 - 2026-12-03
 
 - Steady the Discover feature composition and synchronize its artwork and colour fades. Align Browse and Discover card captions, badges, focus outlines and progress bars.
