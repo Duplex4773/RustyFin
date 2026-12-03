@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.78 - 2026-12-03
+
+- Open Details on a single card click in Collections and Favourites.
+
 ## 0.1.77 - 2026-12-03
 
 - Open Details on a single click in Movies and Shows. The poster's Play and Resume buttons still start playback directly.

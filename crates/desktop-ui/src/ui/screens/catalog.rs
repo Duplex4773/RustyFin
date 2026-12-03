@@ -194,11 +194,14 @@ impl Library {
         let focused = self.keyboard && self.focus.is_focused(w);
         let animate = scrolling::animations_enabled(cx);
         let preview = self.catalog_preview_visible();
-        let click_selects_preview = preview
-            && !matches!(
-                &self.state.screen,
-                Screen::Library(Tab::Browse, query) if matches!(query.kind, "Movie" | "Series")
-            );
+        let opens_details = match &self.state.screen {
+            Screen::Library(Tab::Collections, _) => true,
+            Screen::Library(Tab::Browse, query) => {
+                query.favorites || matches!(query.kind, "Movie" | "Series" | "BoxSet")
+            }
+            _ => false,
+        };
+        let click_selects_preview = preview && !opens_details;
         let mut line = div()
             .size_full()
             .flex()
