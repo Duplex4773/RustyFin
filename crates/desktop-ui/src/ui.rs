@@ -247,6 +247,8 @@ impl ViewState {
 pub struct Library {
     #[cfg(target_os = "linux")]
     closing: bool,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    update: screens::UpdateState,
     _accessibility: Option<accessibility::Accessibility>,
     address: Entity<InputState>,
     password_sign_in: Option<PasswordSignIn>,
@@ -458,6 +460,8 @@ impl Library {
         let mut view = Self {
             #[cfg(target_os = "linux")]
             closing: false,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            update: Default::default(),
             _accessibility: accessibility::Accessibility::attach(window, cx),
             focus: cx.focus_handle(),
             more_focus: cx.focus_handle(),

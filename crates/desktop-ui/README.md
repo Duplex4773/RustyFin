@@ -10,6 +10,10 @@ fn main() -> anyhow::Result<()> {
 
 Pass the host's actual build version. Settings and the Jellyfin client identity use that value. The Windows launcher also handles native diagnostic commands and embeds its executable resources.
 
+## App updates
+
+Windows x64 exposes **Check for updates** under **Settings → App updates**. After finding a stable release, **Download and open installer** checks the GitHub asset's size and SHA-256. It verifies that Windows trusts the signatures on both the running app and the installer and that the signing certificates match. Setup opens interactively. For unsigned local builds or a signing certificate change, use the GitHub Releases link for manual installation. See the [shared updater contract](../core/README.md#github-releases-updater) for Linux integration.
+
 ## Discover and Details appearance
 
 **Settings → Appearance → Featured background** applies to Discover and the banners on movie, TV show and collection Details. It is saved per profile and included in settings backups. **OLED Black** is the default. **Artwork Halo** adds local colour while keeping a black perimeter. **Artwork Wash** blends colours across the banner. Each banner uses its own artwork. Both colour modes fall back to black when there is no usable artwork colour.

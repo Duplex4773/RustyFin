@@ -529,6 +529,11 @@ impl Library {
             )
             .on_click(cx.listener(|s, _, w, cx| s.settings_file(false, w, cx))),
         ]);
+        let management = section_stack()
+            .child(self.settings_section("Connections", connections, cx))
+            .child(self.settings_section("Settings backup", advanced, cx));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let management = management.child(self.app_updates(cx));
         settings_columns(
             wide,
             section_stack()
@@ -536,9 +541,7 @@ impl Library {
                 .child(self.settings_section("Details theme media", theme_media, cx))
                 .child(self.settings_section("Controls", controls, cx))
                 .child(self.settings_section("Downloads", downloads, cx)),
-            section_stack()
-                .child(self.settings_section("Connections", connections, cx))
-                .child(self.settings_section("Settings backup", advanced, cx)),
+            management,
         )
     }
 

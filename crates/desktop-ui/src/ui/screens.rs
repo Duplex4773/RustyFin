@@ -33,7 +33,11 @@ mod series;
 pub(super) use series::SeasonSwap;
 mod settings;
 mod settings_navigation;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod updates;
 pub(super) use search::{SearchState, search_grid};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) use updates::UpdateState;
 mod similar;
 pub(super) use settings::SettingsPage;
 pub(super) use settings_navigation::SettingsNavigation;

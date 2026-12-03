@@ -78,6 +78,20 @@ Hosts can set `PlaybackLimits::detect_remote` to classify finite online video ev
 
 These APIs can be adopted one flow at a time. Each host owns scheduling, focus, rendering and permission prompts.
 
+## GitHub Releases updater
+
+Use `updater::UpdateClient::check` on a worker with the installed application version and one explicit `UpdateTarget`. The client selects the highest matching stable public GitHub release above the installed version. It compares version components numerically, including the optional positive Android or Linux hotfix counter.
+
+| Target | Tag | Uploaded package |
+| --- | --- | --- |
+| `WindowsX64Inno` | `windows-v<version>` | `RustyFin-<version>-windows-x64-setup.exe` |
+| `LinuxX86_64TarGz` | `linux-v<version>` | `RustyFin-<version>-linux-x86_64.tar.gz` |
+| `AndroidApk` | `android-v<version>` | `RustyFin-<version>-android.apk` |
+
+After user approval, call `download(&update, staging, progress)` on a worker. Supply an existing app-private staging directory. Progress reports transferred and expected bytes. The client streams the asset over HTTPS, checks the byte count and compares SHA-256 with the digest in GitHub's release asset metadata. Keep the returned `VerifiedPackage` alive while the platform reads its `path()`. Dropping it removes the temporary file. A failed transfer or digest check leaves no usable package.
+
+The platform owns package identity, signing, permissions and the installer lifecycle. Windows x64 uses this API in Settings and compares Authenticode signing certificates before it opens interactive Inno Setup. Android can adopt it by accepting the release application ID, matching the APK signer to the installed application, requiring a higher `versionCode` and handing off to Android's package installer. A Linux archive adapter should validate its supported installation and archive contents before replacement. Flatpaks and distribution packages use their platform package manager. The updater has no Jellyfin account dependency.
+
 ## Platform boundaries
 
 Windows uses reqwest with Schannel. Linux uses rustls with bundled WebPKI roots and the Linux CA store, including a PEM bundle supplied through `SSL_CERT_FILE`. Certificate and hostname verification stay enabled. Android uses rustls with bundled WebPKI roots. Installing a private CA in Android's system trust store alone does not add it to the Rust client.

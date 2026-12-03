@@ -9,6 +9,9 @@ mod preferences;
 use rustyfin_core::services::{anilist, seerr};
 mod services;
 mod ui;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "platform/windows/updater.rs"]
+mod updater;
 mod window_placement;
 
 use gpui::{prelude::*, *};

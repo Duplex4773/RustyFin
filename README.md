@@ -27,6 +27,8 @@ Windows and Linux share the [GPUI desktop UI](crates/desktop-ui/README.md). The 
 
 Run `RustyFin-<version>-windows-x64-setup.exe` to install RustyFin for your Windows account. Setup adds a Start menu shortcut and offers a desktop shortcut. Run a newer installer to upgrade in place. Uninstall through **Settings → Apps → Installed apps**. Your profiles, artwork cache and sign-in data are stored separately from the installed files.
 
+Open **Settings → App updates** in the Windows x64 client to check GitHub for a newer stable release. From a signed release, RustyFin verifies the download and opens the installer for confirmation.
+
 The installer includes libmpv, the Windows Media Foundation backend, FFmpeg, Visual C++ runtime files and shaders for offline installation. The mpv build needs the Vulkan runtime supplied by your graphics driver. Windows N editions also need the Media Feature Pack for Media Foundation playback.
 
 ## Run

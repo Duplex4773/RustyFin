@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.82 - 2026-12-03
+
+- Add a shared GitHub Releases updater and a manual Windows x64 update check in Settings. Verify package size, SHA-256 and the Windows signing certificate before opening Setup.
+
 ## 0.1.81 - 2026-12-03
 
 - Give visible navigation tabs enough room for their full labels, including Shows at large window sizes.

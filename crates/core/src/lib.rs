@@ -9,3 +9,4 @@ pub mod session;
 pub mod shader_file;
 pub mod text_cues;
 pub mod timeline;
+pub mod updater;

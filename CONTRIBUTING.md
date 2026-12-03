@@ -91,6 +91,8 @@ Every handoff includes the following.
 
 The GitHub publishing chat checks the commit, version and artifact, then pushes the requested source refs. For a package release it tags the exact build commit using a platform-prefixed tag such as `windows-v0.1.13`, `linux-v0.1.13.1` or `android-v0.1.13.1`, then publishes the package, SHA-256 checksum and release notes to GitHub.
 
+The [shared updater](crates/core/README.md#github-releases-updater) uses stable platform tags, the retail filenames and the SHA-256 digest GitHub records for each uploaded asset. For Windows in-app upgrades, the launcher and Inno installer need valid Authenticode signatures from the same approved project certificate. Mark preview releases as prereleases.
+
 ## Release builds and privacy
 
 Main / Windows, Linux and Android can build, install and test binaries and packages privately using their platform development workflows. Local test builds may be unsigned where the platform allows it. An installable Android test APK can use the standard debug signature. Keep test artifacts private and reserve the Android project release key for packages prepared for publication.
