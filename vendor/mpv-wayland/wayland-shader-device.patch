@@ -1,0 +1,225 @@
+diff --git a/options/options.c b/options/options.c
+index a43241455191197d70b2f4588a369691a07b4514..a8d75aec0b70b8612bef180472598a5f1c198130 100644
+--- a/options/options.c
++++ b/options/options.c
+@@ -222,6 +222,7 @@ static const m_option_t mp_vo_opt_list[] = {
+     {"wayland-edge-pixels-touch", OPT_INT(wl_edge_pixels_touch),
+         M_RANGE(0, INT_MAX)},
+     {"wayland-present", OPT_BOOL(wl_present)},
++    {"rustyfin-wayland-auto-device", OPT_BOOL(rustyfin_wayland_auto_device)},
+     {"wayland-session", OPT_STRING(wayland_session)},
+ #endif
+ #if HAVE_WIN32_DESKTOP
+diff --git a/options/options.h b/options/options.h
+index 1f8e7cb0934dea93ac3771de6d7485d6260e1e49..bdb7205054fd965491d0360938958b26d5f9edbb 100644
+--- a/options/options.h
++++ b/options/options.h
+@@ -44,6 +44,7 @@ typedef struct mp_vo_opts {
+     int wl_edge_pixels_pointer;
+     int wl_edge_pixels_touch;
+     bool wl_present;
++    bool rustyfin_wayland_auto_device;
+ 
+     float panscan;
+     float zoom;
+diff --git a/player/client.c b/player/client.c
+index d976d69572502c4f8f9abda64aa1a8a452ef8a9e..01f5561c762d971e1adee3ad44121b6432a186d3 100644
+--- a/player/client.c
++++ b/player/client.c
+@@ -1088,6 +1088,11 @@ MPV_EXPORT int mpv_rustyfin_wayland_shader_v1(void)
+ {
+     return 1;
+ }
++
++MPV_EXPORT int mpv_rustyfin_wayland_shader_auto_v1(void)
++{
++    return 1;
++}
+ #endif
+ #endif
+ 
+diff --git a/video/out/opengl/context_wayland.c b/video/out/opengl/context_wayland.c
+index 142d254874e791d3d4c94dc4cc69eb99dfbf7e24..561dee67335c3141a543fda7e48de19045d2e7d0 100644
+--- a/video/out/opengl/context_wayland.c
++++ b/video/out/opengl/context_wayland.c
+@@ -16,6 +16,8 @@
+  * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <stdlib.h>
++#include <string.h>
+ #include <wayland-egl.h>
+ #include <EGL/egl.h>
+ #include <EGL/eglext.h>
+@@ -103,15 +105,155 @@ static void wayland_egl_get_vsync(struct ra_ctx *ctx, struct vo_vsync_info *info
+         info->last_queue_display_time = queued_time;
+ }
+ 
++static void probe_global(void *data, struct wl_registry *registry, uint32_t name,
++                         const char *interface, uint32_t version)
++{
++    struct wl_compositor **compositor = data;
++    if (!*compositor && !strcmp(interface, wl_compositor_interface.name))
++        *compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 1);
++}
++
++static void probe_global_remove(void *data, struct wl_registry *registry, uint32_t name)
++{
++}
++
++static const struct wl_registry_listener probe_registry_listener = {
++    .global = probe_global,
++    .global_remove = probe_global_remove,
++};
++
++// Try one EGL buffer on an unmapped surface over a separate Wayland connection.
++// The compositor can reject that buffer without disconnecting the GPUI window.
++static bool probe_egl_device(struct ra_ctx *ctx, PFNEGLGETPLATFORMDISPLAYPROC get_display,
++                             const EGLAttrib *attrs)
++{
++    struct wl_display *connection = wl_display_connect(NULL);
++    if (!connection)
++        return false;
++    struct wl_registry *registry = wl_display_get_registry(connection);
++    struct wl_compositor *compositor = NULL;
++    struct wl_surface *surface = NULL;
++    struct wl_egl_window *window = NULL;
++    EGLDisplay display = EGL_NO_DISPLAY;
++    EGLContext context = EGL_NO_CONTEXT;
++    EGLSurface egl_surface = EGL_NO_SURFACE;
++    EGLConfig config;
++    bool ok = false;
++
++    if (!registry)
++        goto done;
++    wl_registry_add_listener(registry, &probe_registry_listener, &compositor);
++    if (wl_display_roundtrip(connection) < 0 || !compositor)
++        goto done;
++
++    display = get_display(EGL_PLATFORM_WAYLAND_EXT, connection, attrs);
++    if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL) ||
++        !mpegl_create_context(ctx, display, &context, &config))
++        goto done;
++
++    surface = wl_compositor_create_surface(compositor);
++    if (!surface)
++        goto done;
++    window = wl_egl_window_create(surface, 64, 64);
++    if (!window)
++        goto done;
++    egl_surface = mpegl_create_window_surface(display, config, window);
++    if (egl_surface == EGL_NO_SURFACE)
++        egl_surface = eglCreateWindowSurface(display, config, window, NULL);
++    if (egl_surface == EGL_NO_SURFACE ||
++        !eglMakeCurrent(display, egl_surface, egl_surface, context))
++        goto done;
++
++    eglSwapInterval(display, 0);
++    ok = eglSwapBuffers(display, egl_surface) && wl_display_roundtrip(connection) >= 0;
++
++done:
++    if (context != EGL_NO_CONTEXT)
++        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
++    if (egl_surface != EGL_NO_SURFACE)
++        eglDestroySurface(display, egl_surface);
++    if (context != EGL_NO_CONTEXT)
++        eglDestroyContext(display, context);
++    if (display != EGL_NO_DISPLAY)
++        eglTerminate(display);
++    if (window)
++        wl_egl_window_destroy(window);
++    if (surface)
++        wl_surface_destroy(surface);
++    if (compositor)
++        wl_compositor_destroy(compositor);
++    if (registry)
++        wl_registry_destroy(registry);
++    wl_display_disconnect(connection);
++    return ok;
++}
++
++static EGLDisplay choose_cuda_egl_display(struct ra_ctx *ctx)
++{
++    struct vo_wayland_state *wl = ctx->vo->wl;
++    // wl_display_connect would consume the inherited connection instead of
++    // opening a separate probe connection.
++    if (getenv("WAYLAND_SOCKET"))
++        return EGL_NO_DISPLAY;
++
++    const char *extensions = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
++    if (!gl_check_extension(extensions, "EGL_EXT_explicit_device") ||
++        !gl_check_extension(extensions, "EGL_EXT_device_enumeration"))
++        return EGL_NO_DISPLAY;
++
++    PFNEGLQUERYDEVICESEXTPROC query_devices =
++        (PFNEGLQUERYDEVICESEXTPROC)eglGetProcAddress("eglQueryDevicesEXT");
++    PFNEGLQUERYDEVICESTRINGEXTPROC query_device_string =
++        (PFNEGLQUERYDEVICESTRINGEXTPROC)eglGetProcAddress("eglQueryDeviceStringEXT");
++    PFNEGLGETPLATFORMDISPLAYPROC get_display =
++        (PFNEGLGETPLATFORMDISPLAYPROC)eglGetProcAddress("eglGetPlatformDisplay");
++    if (!query_devices || !query_device_string || !get_display)
++        return EGL_NO_DISPLAY;
++
++    EGLDeviceEXT devices[32];
++    EGLint count = 0;
++    if (!query_devices(0, NULL, &count) || count <= 0 || count > MP_ARRAY_SIZE(devices) ||
++        !query_devices(count, devices, &count))
++        return EGL_NO_DISPLAY;
++
++    EGLDeviceEXT device = EGL_NO_DEVICE_EXT;
++    for (int i = 0; i < count; i++) {
++        const char *device_exts = query_device_string(devices[i], EGL_EXTENSIONS);
++        if (!gl_check_extension(device_exts, "EGL_NV_device_cuda"))
++            continue;
++        // An explicit launch profile can disambiguate multi-NVIDIA systems.
++        if (device != EGL_NO_DEVICE_EXT)
++            return EGL_NO_DISPLAY;
++        device = devices[i];
++    }
++    if (device == EGL_NO_DEVICE_EXT)
++        return EGL_NO_DISPLAY;
++
++    const EGLAttrib attrs[] = {EGL_DEVICE_EXT, (EGLAttrib)device, EGL_NONE};
++    if (!probe_egl_device(ctx, get_display, attrs))
++        return EGL_NO_DISPLAY;
++
++    return get_display(EGL_PLATFORM_WAYLAND_EXT, wl->display, attrs);
++}
++
+ static bool egl_create_context(struct ra_ctx *ctx)
+ {
+     struct priv *p = ctx->priv;
+     struct vo_wayland_state *wl = ctx->vo->wl;
+ 
+-    if (!(p->egl_display = mpegl_get_display(EGL_PLATFORM_WAYLAND_EXT,
+-                                             "EGL_EXT_platform_wayland",
+-                                             wl->display)))
+-        return false;
++    if (wl->rustyfin && wl->opts->rustyfin_wayland_auto_device) {
++        p->egl_display = choose_cuda_egl_display(ctx);
++        if (p->egl_display == EGL_NO_DISPLAY) {
++            MP_VERBOSE(wl, "Automatic hosted shaders found no usable CUDA EGL device.\n");
++            return false;
++        }
++        vo_wayland_host_trace(wl, "shader_device auto_cuda=1\n");
++    } else {
++        p->egl_display = mpegl_get_display(EGL_PLATFORM_WAYLAND_EXT,
++                                           "EGL_EXT_platform_wayland", wl->display);
++        if (p->egl_display == EGL_NO_DISPLAY)
++            return false;
++    }
+ 
+     if (eglInitialize(p->egl_display, NULL, NULL) != EGL_TRUE)
+         return false;
+@@ -180,8 +322,10 @@ static bool wayland_egl_reconfig(struct ra_ctx *ctx)
+     if (!vo_wayland_reconfig(ctx->vo))
+         return false;
+ 
+-    if (!p->egl_window && !egl_create_window(ctx))
++    if (!p->egl_window && !egl_create_window(ctx)) {
++        vo_wayland_host_failure(ctx->vo->wl, RF_WL_INIT);
+         return false;
++    }
+     if (ctx->vo->wl->rustyfin && ctx->vo->wl->host_bounds_serial)
+         resize(ctx);
+ 

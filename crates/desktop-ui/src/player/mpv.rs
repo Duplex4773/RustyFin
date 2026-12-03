@@ -145,27 +145,16 @@ impl Mpv {
             let library = open_linux_library(&exe)?;
             let presenter = std::env::var("RUSTYFIN_PRESENTER");
             let shader_enabled = settings.shader != crate::preferences::Shader::Off;
-            let shader_hwdec = match std::env::var("RUSTYFIN_WAYLAND_SHADER_HWDEC").as_deref() {
-                Ok("nvdec") => "nvdec",
-                _ => "vaapi",
-            };
-            let shader_capable = requests_hosted_wayland_shader(presenter.as_deref(), shader_hwdec)
-                && unsafe {
-                    library
-                        .get::<unsafe extern "C" fn() -> std::ffi::c_int>(
-                            b"mpv_rustyfin_wayland_shader_v1\0",
-                        )
-                        .is_ok()
-                }
-                && settings.shader != crate::preferences::Shader::RtxVsr;
+            let shader_device =
+                hosted_shader_device(&library, presenter.as_deref(), &settings.shader);
             let direct = if allow_direct
-                && request.seekable
-                && !request.audio_only
-                && presenter.as_deref() != Ok("opengl")
-                && (!shader_enabled || shader_capable)
-                && settings.scaling == crate::preferences::ScalingQuality::Standard
-                && overrides.is_empty()
-                && dolby_rendering(request) != video::DolbyRendering::RequiresReshaping
+                && can_host_wayland(
+                    request,
+                    &settings,
+                    presenter.as_deref(),
+                    overrides.is_empty(),
+                )
+                && (!shader_enabled || shader_device.is_some())
             {
                 DirectWayland::new(window, &library, wake.clone()).map_err(DirectWaylandFailure)?
             } else {
@@ -173,10 +162,19 @@ impl Mpv {
             };
             let wayland_shaders = direct.is_some() && shader_enabled;
             if direct.is_some() {
-                if wayland_shaders {
+                if let Some(device) = shader_device {
+                    let hwdec = match device {
+                        HostedShaderDevice::Automatic => {
+                            renderer_options
+                                .push(("rustyfin-wayland-auto-device".into(), "yes".into()));
+                            "nvdec"
+                        }
+                        HostedShaderDevice::Nvdec => "nvdec",
+                        HostedShaderDevice::Vaapi => "vaapi",
+                    };
                     renderer_options.extend([
                         ("vo".into(), "gpu-next".into()),
-                        ("hwdec".into(), shader_hwdec.into()),
+                        ("hwdec".into(), hwdec.into()),
                         ("profile".into(), "fast".into()),
                         ("cscale".into(), "bilinear".into()),
                         ("gamut-mapping-mode".into(), "clip".into()),
@@ -336,6 +334,33 @@ impl Mpv {
     }
 
     #[cfg(target_os = "linux")]
+    pub(super) fn can_reopen_on_wayland(
+        &self,
+        window: &gpui::Window,
+        request: &PlayRequest,
+        settings: &MpvSettings,
+        custom: &MpvConfig,
+        shader: &crate::preferences::Shader,
+    ) -> bool {
+        use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+
+        let presenter = std::env::var("RUSTYFIN_PRESENTER");
+        let (_, library) = self.render_context_inputs();
+        matches!(
+            window.display_handle().map(|handle| handle.as_raw()),
+            Ok(RawDisplayHandle::Wayland(_))
+        ) && has_mpv_interface(library, b"mpv_rustyfin_wayland_host_v2\0")
+            && can_host_wayland(
+                request,
+                settings,
+                presenter.as_deref(),
+                custom.options().is_ok_and(|options| options.is_empty()),
+            )
+            && (shader == &crate::preferences::Shader::Off
+                || hosted_shader_device(library, presenter.as_deref(), shader).is_some())
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn direct_picture(&self) -> bool {
         self.direct.as_ref().is_some_and(DirectWayland::visible)
     }
@@ -375,42 +400,96 @@ impl Mpv {
 }
 
 #[cfg(target_os = "linux")]
-fn requests_hosted_wayland_shader(
+fn can_host_wayland(
+    request: &PlayRequest,
+    settings: &MpvSettings,
     presenter: Result<&str, &std::env::VarError>,
-    hwdec: &str,
+    no_overrides: bool,
 ) -> bool {
-    match presenter {
-        Ok("wayland-shaders") => true,
-        // Native NVDEC requires interop with the actual EGL context. The hosted
-        // VO checks compositor support when it attaches the surface.
-        Err(std::env::VarError::NotPresent) => hwdec == "nvdec",
-        _ => false,
+    request.seekable
+        && !request.audio_only
+        && presenter != Ok("opengl")
+        && settings.scaling == crate::preferences::ScalingQuality::Standard
+        && no_overrides
+        && dolby_rendering(request) != video::DolbyRendering::RequiresReshaping
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostedShaderDevice {
+    Automatic,
+    Nvdec,
+    Vaapi,
+}
+
+#[cfg(target_os = "linux")]
+fn select_hosted_shader_device(
+    presenter: Result<&str, &std::env::VarError>,
+    hwdec: Result<&str, &std::env::VarError>,
+    supports_auto: bool,
+) -> Option<HostedShaderDevice> {
+    use std::env::VarError::NotPresent;
+    match (presenter, hwdec) {
+        (Ok("wayland-shaders"), Ok("nvdec")) | (Err(NotPresent), Ok("nvdec")) => {
+            Some(HostedShaderDevice::Nvdec)
+        }
+        (Ok("wayland-shaders"), _) => Some(HostedShaderDevice::Vaapi),
+        (Err(NotPresent), Err(NotPresent)) if supports_auto => Some(HostedShaderDevice::Automatic),
+        _ => None,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn has_mpv_interface(library: &libloading::Library, symbol: &[u8]) -> bool {
+    // The caller supplies a known RustyFin export name. Only its presence matters here.
+    unsafe { library.get::<*const std::ffi::c_void>(symbol).is_ok() }
+}
+
+#[cfg(target_os = "linux")]
+fn hosted_shader_device(
+    library: &libloading::Library,
+    presenter: Result<&str, &std::env::VarError>,
+    shader: &crate::preferences::Shader,
+) -> Option<HostedShaderDevice> {
+    use crate::preferences::Shader;
+    if matches!(shader, Shader::Off | Shader::RtxVsr)
+        || !has_mpv_interface(library, b"mpv_rustyfin_wayland_shader_v1\0")
+    {
+        return None;
+    }
+    let hwdec = std::env::var("RUSTYFIN_WAYLAND_SHADER_HWDEC");
+    select_hosted_shader_device(
+        presenter,
+        hwdec.as_deref(),
+        has_mpv_interface(library, b"mpv_rustyfin_wayland_shader_auto_v1\0"),
+    )
 }
 
 #[cfg(all(target_os = "linux", test))]
 #[test]
 fn hosted_wayland_shader_selection_respects_explicit_configuration() {
+    use HostedShaderDevice::{Automatic, Nvdec, Vaapi};
     use std::env::VarError;
 
-    assert!(requests_hosted_wayland_shader(
-        Ok("wayland-shaders"),
-        "vaapi"
-    ));
-    assert!(requests_hosted_wayland_shader(
-        Err(&VarError::NotPresent),
-        "nvdec"
-    ));
-    assert!(!requests_hosted_wayland_shader(
-        Err(&VarError::NotPresent),
-        "vaapi"
-    ));
-    assert!(!requests_hosted_wayland_shader(Ok("opengl"), "nvdec"));
-    assert!(!requests_hosted_wayland_shader(Ok(""), "nvdec"));
-    assert!(!requests_hosted_wayland_shader(
-        Err(&VarError::NotUnicode("invalid".into())),
-        "nvdec"
-    ));
+    let unset = Err(&VarError::NotPresent);
+    let invalid = VarError::NotUnicode("invalid".into());
+    for (presenter, hwdec, supports_auto, expected) in [
+        (unset, unset, true, Some(Automatic)),
+        (unset, unset, false, None),
+        (unset, Ok("nvdec"), false, Some(Nvdec)),
+        (unset, Ok("vaapi"), true, None),
+        (Ok("wayland-shaders"), unset, true, Some(Vaapi)),
+        (Ok("wayland-shaders"), Ok("nvdec"), true, Some(Nvdec)),
+        (Ok("opengl"), unset, true, None),
+        (Ok("opengl"), Ok("nvdec"), true, None),
+        (Ok(""), unset, true, None),
+        (Err(&invalid), unset, true, None),
+    ] {
+        assert_eq!(
+            select_hosted_shader_device(presenter, hwdec, supports_auto),
+            expected
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

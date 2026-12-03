@@ -415,9 +415,16 @@ impl Library {
             return;
         };
         #[cfg(target_os = "linux")]
-        let result = if player.uses_direct_wayland()
-            && (shader == Shader::Off) != (player.shader() == Some(&Shader::Off))
-        {
+        let result = if player
+            .shader()
+            .is_some_and(|current| (*current == Shader::Off) != (shader == Shader::Off))
+            && (player.uses_direct_wayland()
+                || player.can_reopen_on_wayland(
+                    window,
+                    &self.prefs.video.mpv,
+                    &self.custom_mpv,
+                    &shader,
+                )) {
             self.reopen_with_wayland_shader(&shader, window, cx)
         } else if player.uses_direct_wayland() && shader == Shader::Off {
             Ok(())

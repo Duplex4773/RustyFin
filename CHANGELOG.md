@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## Unreleased
+
+- Select a compatible CUDA EGL device for hosted Wayland shaders on a standard launch. Preserve raw DMA-BUF when shaders are off and use embedded OpenGL when automatic selection fails.
+
 ## 0.1.74 - 2026-12-03
 
 - Use hosted Wayland EGL for a selected shader when native NVDEC is configured and the presenter override is unset. Preserve the raw DMA-BUF path with shaders off and the embedded fallback if hosted playback fails.

@@ -866,6 +866,19 @@ impl Player {
             _ => None,
         }
     }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn can_reopen_on_wayland(
+        &self,
+        window: &gpui::Window,
+        settings: &crate::preferences::MpvSettings,
+        custom: &mpv_config::MpvConfig,
+        shader: &Shader,
+    ) -> bool {
+        let Engine::Mpv(mpv) = &self.engine;
+        mpv.can_reopen_on_wayland(window, &self.opening_request, settings, custom, shader)
+    }
+
     pub fn shader_status(&self) -> Option<ShaderStatus> {
         match &self.engine {
             Engine::Mpv(p) if !self.audio_only && p.supports_shaders() => Some(p.shader_status),
