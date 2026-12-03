@@ -164,6 +164,16 @@ fn collection_lineup_orders_all_pages_and_keeps_account_progress() -> Result<()>
             Some(first_is_watched)
         );
         assert_eq!(page.items[1].position(), 420_000_000);
+        assert_eq!(page.items[1].official_rating.as_deref(), Some("PG"));
+        assert!(page.items[1].overview.is_some());
+        assert_eq!(
+            page.items[1]
+                .people
+                .as_deref()
+                .and_then(|people| people.first())
+                .map(|person| person.name.as_str()),
+            Some("Fixture actor")
+        );
     }
     Ok(())
 }

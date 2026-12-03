@@ -158,6 +158,7 @@ pub struct Native {
     engine: IMFMediaEngineEx,
     composition: IDCompositionDevice,
     target: IDCompositionTarget,
+    picture: IDCompositionVisual,
     events: Receiver<(u32, usize, u32)>,
     hwnd: HWND,
     profile: String,
@@ -170,6 +171,7 @@ pub struct Native {
     audio: i32,
     moving: bool,
     waiting_for_data: bool,
+    rebind_after_seek: bool,
     last_display_check: Instant,
     _mf: Foundation,
 }
@@ -269,6 +271,7 @@ impl Native {
             let composition: IDCompositionDevice =
                 DCompositionCreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
             let target = composition.CreateTargetForHwnd(hwnd, true)?;
+            let picture = composition.CreateVisual()?;
 
             let (tx, events) = mpsc::channel();
             let callback: IMFMediaEngineNotify = Notify(tx).into();
@@ -301,6 +304,7 @@ impl Native {
                 engine,
                 composition,
                 target,
+                picture,
                 events,
                 hwnd,
                 profile: profile.into(),
@@ -313,6 +317,7 @@ impl Native {
                 audio: 0,
                 moving: false,
                 waiting_for_data: false,
+                rebind_after_seek: false,
                 last_display_check: Instant::now(),
                 _mf: mf,
             };
@@ -363,14 +368,8 @@ impl Native {
                     self.profile
                 );
             }
-            self.resize()?;
-            let handle: HANDLE = self.engine.GetVideoSwapchainHandle()?;
-            let surface = self.composition.CreateSurfaceFromHandle(handle);
-            let _ = CloseHandle(handle);
-            let visual = self.composition.CreateVisual()?;
-            visual.SetContent(&surface?)?;
-            self.target.SetRoot(&visual)?;
-            self.composition.Commit()?;
+            self.target.SetRoot(&self.picture)?;
+            self.bind_picture()?;
             if self.resume > 0.0 {
                 self.engine.SetCurrentTime(self.resume)?;
             }
@@ -391,6 +390,18 @@ impl Native {
         Ok(())
     }
 
+    fn bind_picture(&self) -> Result<()> {
+        self.resize()?;
+        unsafe {
+            let handle: HANDLE = self.engine.GetVideoSwapchainHandle()?;
+            let surface = self.composition.CreateSurfaceFromHandle(handle);
+            let _ = CloseHandle(handle);
+            self.picture.SetContent(&surface?)?;
+            self.composition.Commit()?;
+        }
+        Ok(())
+    }
+
     fn check_source(&self) -> Result<()> {
         if let Some(reason) = self.source.as_ref().and_then(LocalSource::mel_error) {
             anyhow::bail!(reason);
@@ -402,7 +413,12 @@ impl Native {
         while let Ok((event, arg, code)) = self.events.try_recv() {
             match MF_MEDIA_ENGINE_EVENT(event as i32) {
                 MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY => self.first_frame_ready = true,
-                MF_MEDIA_ENGINE_EVENT_PLAYING | MF_MEDIA_ENGINE_EVENT_SEEKED => {
+                MF_MEDIA_ENGINE_EVENT_SEEKED => {
+                    self.moving = true;
+                    self.waiting_for_data = false;
+                    self.rebind_after_seek = self.started;
+                }
+                MF_MEDIA_ENGINE_EVENT_PLAYING => {
                     self.moving = true;
                     self.waiting_for_data = false;
                 }
@@ -444,6 +460,15 @@ impl Native {
             let position = self.engine.GetCurrentTime();
             let paused = self.engine.IsPaused().as_bool();
             let seeking = self.engine.IsSeeking().as_bool();
+            // Media Engine can keep advancing its clock while DirectComposition
+            // holds the pre-seek picture. Refresh the video visual at the current
+            // client size, even when the fullscreen window has not moved.
+            if !seeking
+                && std::mem::take(&mut self.rebind_after_seek)
+                && let Err(error) = self.bind_picture()
+            {
+                eprintln!("Refreshing native video after a seek: {error:#}");
+            }
             if self.started && !self.video_presented {
                 let rendered = self.frame_count(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED);
                 // A paused first image can be visible without advancing the rendered frame count.

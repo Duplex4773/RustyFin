@@ -2,23 +2,38 @@ use super::*;
 use crate::jellyfin::Art;
 use std::{collections::VecDeque, ops::Range, sync::Arc};
 
-const ROW_HEIGHT: f32 = 132.;
 const SECTION_HEADING_HEIGHT: f32 = 56.;
+const TIMELINE_HEIGHT: f32 = 44.;
+const CARD_GAP: f32 = 16.;
+const VERTICAL_RAIL: f32 = 24.;
+const CARD_COPY_HEIGHT: f32 = 234.;
+const CREDITS_HEIGHT: f32 = 56.;
+const UP_NEXT: u32 = 0xffb572;
 
 struct CollectionLayout {
     width: f32,
     hero_height: f32,
     columns: usize,
+    card_width: f32,
+    art_height: f32,
 }
 
 impl CollectionLayout {
     fn new(viewport: Size<Pixels>) -> Self {
         let width = (f32::from(viewport.width) - 2. * CONTENT_GUTTER).clamp(1., 1540.);
+        let columns = if width >= 900. { 3 } else { 1 };
+        let card_width = if columns == 1 {
+            (width - VERTICAL_RAIL).max(1.)
+        } else {
+            (width - (columns - 1) as f32 * CARD_GAP) / columns as f32
+        };
         Self {
             width,
             hero_height: (f32::from(viewport.height) * 0.66)
                 .clamp(if width < 780. { 410. } else { 360. }, 640.),
-            columns: if width >= 940. { 2 } else { 1 },
+            columns,
+            card_width,
+            art_height: (card_width * 0.625).min(310.),
         }
     }
 
@@ -26,11 +41,46 @@ impl CollectionLayout {
         self.hero_height + SECTION_HEADING_HEIGHT
     }
 
-    fn visible(&self, offset: f32, viewport: f32, len: usize) -> Range<usize> {
+    fn row_height(&self) -> f32 {
+        TIMELINE_HEIGHT + self.art_height + CARD_COPY_HEIGHT + CARD_GAP
+    }
+
+    fn row_offset(&self, row: usize, expanded: Option<usize>) -> f32 {
+        row as f32 * self.row_height()
+            + if expanded.is_some_and(|expanded| expanded < row) {
+                CREDITS_HEIGHT
+            } else {
+                0.
+            }
+    }
+
+    fn row_at(&self, offset: f32, expanded: Option<usize>) -> usize {
+        let row_height = self.row_height();
+        if let Some(expanded) = expanded {
+            let end = (expanded + 1) as f32 * row_height;
+            if offset >= end && offset < end + CREDITS_HEIGHT {
+                return expanded;
+            }
+            if offset >= end + CREDITS_HEIGHT {
+                return ((offset - CREDITS_HEIGHT) / row_height) as usize;
+            }
+        }
+        (offset / row_height) as usize
+    }
+
+    fn visible(
+        &self,
+        offset: f32,
+        viewport: f32,
+        len: usize,
+        expanded: Option<usize>,
+    ) -> Range<usize> {
         let relative_top = offset - self.rows_top();
-        let first = ((relative_top / ROW_HEIGHT).floor() as usize).saturating_sub(2);
-        let bottom = ((relative_top + viewport) / ROW_HEIGHT).ceil() as usize + 2;
-        (first * self.columns).min(len)..(bottom * self.columns).min(len)
+        let first = self.row_at(relative_top, expanded).saturating_sub(2);
+        let bottom = self
+            .row_at(relative_top + viewport, expanded)
+            .saturating_add(3);
+        first.saturating_mul(self.columns).min(len)..bottom.saturating_mul(self.columns).min(len)
     }
 }
 
@@ -42,6 +92,13 @@ fn remaining_films(items: &[Item]) -> impl Iterator<Item = &Item> {
     items
         .iter()
         .filter(|item| item.kind == "Movie" && !watched(item))
+}
+
+fn collection_still(item: &Item) -> Option<Art> {
+    item.landscape().map(|mut art| {
+        art.max_width = 960;
+        art
+    })
 }
 
 impl Library {
@@ -86,10 +143,19 @@ impl Library {
             -f32::from(self.state.scroll.offset().y),
             f32::from(w.viewport_size().height),
             self.collection_members().len(),
+            self.collection_expanded_row(&layout),
         )
     }
 
-    pub(in crate::ui) fn visible_collection_members(&self, w: &Window) -> &[Item] {
+    fn collection_expanded_row(&self, layout: &CollectionLayout) -> Option<usize> {
+        let id = self.state.collection_credits.as_deref()?;
+        self.collection_members()
+            .iter()
+            .position(|item| item.id == id)
+            .map(|index| index / layout.columns)
+    }
+
+    fn visible_collection_members(&self, w: &Window) -> &[Item] {
         &self.collection_members()[self.collection_range(w)]
     }
 
@@ -100,8 +166,10 @@ impl Library {
         }
         let layout = CollectionLayout::new(w.viewport_size());
         let viewport = f32::from(w.viewport_size().height);
-        let page =
-            (((viewport - NAV_CLEARANCE) / ROW_HEIGHT).floor().max(1.) as usize) * layout.columns;
+        let page = (((viewport - NAV_CLEARANCE) / layout.row_height())
+            .floor()
+            .max(1.) as usize)
+            * layout.columns;
         let current = self.state.selection;
         let selected = match key {
             "left" => current.saturating_sub(1),
@@ -114,11 +182,13 @@ impl Library {
         }
         .min(count - 1);
         self.state.selection = selected;
-        let row_top = layout.rows_top() + (selected / layout.columns) as f32 * ROW_HEIGHT;
+        let row = selected / layout.columns;
+        let expanded = self.collection_expanded_row(&layout);
+        let row_top = layout.rows_top() + layout.row_offset(row, expanded);
+        let row_bottom = layout.rows_top() + layout.row_offset(row + 1, expanded);
         let offset = -f32::from(self.state.scroll.offset().y);
-        let target = offset
-            .min(row_top - NAV_CLEARANCE)
-            .max(row_top + ROW_HEIGHT - viewport);
+        let headroom = (row_top - NAV_CLEARANCE).max(0.);
+        let target = offset.max(row_bottom - viewport).min(headroom);
         let limit = -f32::from(self.state.scroll.max_offset().y);
         self.state
             .scroll
@@ -159,7 +229,7 @@ impl Library {
         art.extend(
             self.visible_collection_members(w)
                 .iter()
-                .filter_map(Item::landscape),
+                .filter_map(collection_still),
         );
         art
     }
@@ -193,7 +263,7 @@ impl Library {
         let remaining = remaining_films(titles);
         let next = remaining_films(titles).next();
         let watched_count = film_count - remaining.count();
-        let inset = (f32::from(w.viewport_size().width) * 0.045).clamp(CONTENT_GUTTER, 120.);
+        let inset = ((f32::from(w.viewport_size().width) - layout.width) / 2.).max(CONTENT_GUTTER);
         let mut actions = div().flex().flex_wrap().items_center().gap_2();
         if let Some(next) = next {
             let resume = next.position() > 0 || watched_count > 0;
@@ -331,6 +401,7 @@ impl Library {
         item: &Item,
         index: usize,
         next: bool,
+        layout: &CollectionLayout,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let target = item.clone();
@@ -342,88 +413,201 @@ impl Library {
             } else {
                 "Up next"
             })
-        } else if item.position() > 0 {
-            Some("In progress")
         } else {
-            None
+            (item.position() > 0).then_some("In progress")
         };
-        let name: SharedString = format!(
-            "{}. {}{}",
-            index + 1,
-            item.name,
-            status.map_or(String::new(), |status| format!(", {status}"))
-        )
-        .into();
-        let card_id = ("collection-title", index);
-        let button = named_button(div().id(card_id), name);
-        let button = accessibility::keyboard_focus(button, cx);
-        button
+        let name = status.map_or_else(
+            || item.name.clone(),
+            |status| format!("{}, {status}", item.name),
+        );
+        let mut meta = div().flex().items_center().gap_2().h(px(23.));
+        if let Some(minutes) = item
+            .run_time_ticks
+            .map(|ticks| ticks / 600_000_000)
+            .filter(|n| *n > 0)
+        {
+            let duration = if minutes >= 60 {
+                format!("{}h {:02}m", minutes / 60, minutes % 60)
+            } else {
+                format!("{minutes} min")
+            };
+            meta = meta.child(label(duration, 13., BODY));
+        }
+        if let Some(rating) = item
+            .official_rating
+            .as_ref()
+            .filter(|rating| !rating.trim().is_empty())
+        {
+            meta = meta.child(
+                label(rating.clone(), 12., BODY)
+                    .px_1()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgba(0xffffff4a)),
+            );
+        }
+        let art = div()
             .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .cursor_pointer()
-            .rounded_lg()
+            .w_full()
+            .h(px(layout.art_height))
+            .flex_none()
             .overflow_hidden()
-            .border_1()
-            .border_color(rgba(if next { 0xffffff66 } else { 0xffffff18 }))
-            .bg(rgba(if next { 0xffffff15 } else { 0xffffff08 }))
-            .hover(|d| d.bg(rgba(0xffffff22)).border_color(rgba(0xffffff66)))
-            .when(self.keyboard && index == self.state.selection, |d| {
-                d.border_color(rgb(FOCUS))
+            .bg(rgb(SURFACE))
+            .when_some(self.artwork.get(collection_still(item)), |d, image| {
+                d.child(img(image).size_full().object_fit(ObjectFit::Cover))
             })
-            .child(
-                label(
-                    format!("{:02}", index + 1),
-                    17.,
-                    if next { TEXT } else { MUTED },
+            .when_some(status, |d, status| {
+                d.child(
+                    label(status, 12., if next { 0x271609 } else { TEXT })
+                        .absolute()
+                        .left(px(12.))
+                        .bottom(px(12.))
+                        .px_2()
+                        .py_1()
+                        .rounded_full()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .bg(if next { rgb(UP_NEXT) } else { rgba(0x121621eb) }),
                 )
-                .flex_none()
-                .w(px(28.)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .w(relative(0.30))
-                    .max_w(px(168.))
-                    .h(px(92.))
-                    .rounded_md()
-                    .overflow_hidden()
-                    .bg(rgb(SURFACE))
-                    .when_some(self.artwork.get(item.landscape()), |d, image| {
-                        d.child(img(image).size_full().object_fit(ObjectFit::Cover))
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_1()
-                    .child(title(item.name.clone(), 17.).line_clamp(2))
-                    .children(
-                        item.production_year
-                            .map(|year| label(year.to_string(), 13., MUTED)),
+            });
+        accessibility::keyboard_focus(
+            named_button(div().id(("collection-title", index)), name),
+            cx,
+        )
+        .w_full()
+        .cursor_pointer()
+        .child(art)
+        .child(
+            div()
+                .px_4()
+                .pt_3()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    title(item.name.clone(), 21.)
+                        .line_height(px(25.))
+                        .line_clamp(2)
+                        .h(px(50.)),
+                )
+                .child(meta)
+                .child(
+                    label(
+                        item.overview
+                            .as_deref()
+                            .filter(|text| !text.trim().is_empty())
+                            .unwrap_or("No synopsis available.")
+                            .to_owned(),
+                        14.,
+                        BODY,
                     )
-                    .children(status.map(|text| {
-                        label(text, 12., if next { TEXT } else { BODY })
-                            .px_2()
-                            .py_1()
-                            .rounded_full()
-                            .bg(rgba(if next { 0xffffff28 } else { 0xffffff12 }))
+                    .mt_1()
+                    .line_height(px(20.))
+                    .line_clamp(5)
+                    .h(px(100.)),
+                ),
+        )
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.state.selection = index;
+            s.open_item(target.clone(), w, cx);
+        }))
+    }
+
+    fn collection_credits(&self, item: &Item, index: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let people = item.people.as_deref()?;
+        let cast = people
+            .iter()
+            .filter(|person| person.kind.as_deref() == Some("Actor"))
+            .take(3)
+            .map(|person| person.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let director = people
+            .iter()
+            .find(|person| person.kind.as_deref() == Some("Director"));
+        if cast.is_empty() && director.is_none() {
+            return None;
+        }
+        let expanded = self.state.collection_credits.as_deref() == Some(item.id.as_str());
+        let id = item.id.clone();
+        Some(
+            div()
+                .mx_4()
+                .border_t_1()
+                .border_color(rgba(0xffffff20))
+                .child(
+                    pill(
+                        ("collection-credits", index),
+                        if expanded {
+                            "Hide cast & crew"
+                        } else {
+                            "Cast & crew"
+                        },
+                        Some(if expanded { "\u{e70e}" } else { "\u{e70d}" }),
+                        false,
+                    )
+                    .h(px(28.))
+                    .px_2()
+                    .mt_1()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.state.collection_credits = (!expanded).then(|| id.clone());
+                        cx.notify();
                     })),
+                )
+                .when(expanded, |d| {
+                    d.child(
+                        div()
+                            .h(px(CREDITS_HEIGHT))
+                            .py_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when(!cast.is_empty(), |d| {
+                                d.child(label(cast, 13., BODY).line_clamp(1))
+                            })
+                            .children(director.map(|person| {
+                                label(format!("Directed by {}", person.name), 13., BODY)
+                                    .line_clamp(1)
+                            })),
+                    )
+                }),
+        )
+    }
+
+    fn collection_date(&self, item: &Item, horizontal: bool, next: bool) -> Div {
+        let year = item
+            .production_year
+            .map(|year| year.to_string())
+            .or_else(|| {
+                item.premiere_date
+                    .as_deref()
+                    .and_then(|date| date.get(..4))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "Undated".into());
+        div()
+            .relative()
+            .w_full()
+            .h(px(TIMELINE_HEIGHT))
+            .flex()
+            .flex_col()
+            .when(horizontal, |d| d.items_center())
+            .child(
+                label(year, 14., if next { UP_NEXT } else { BODY })
+                    .font(tabular_font())
+                    .line_height(px(21.)),
             )
-            .on_click(cx.listener(move |s, _, w, cx| {
-                s.state.selection = index;
-                s.open_item(target.clone(), w, cx);
-            }))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(if horizontal { 22. } else { 5. }))
+                    .when(horizontal, |d| d.left(relative(0.5)).ml(px(-5.)))
+                    .when(!horizontal, |d| d.left(px(-VERTICAL_RAIL)))
+                    .size(px(10.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(rgb(if next { UP_NEXT } else { MUTED }))
+                    .bg(rgb(if next { UP_NEXT } else { SURFACE })),
+            )
     }
 
     pub(super) fn collection_page(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -432,15 +616,23 @@ impl Library {
         let visible = self.collection_range(w);
         let next = remaining_films(titles).next().map(|item| item.id.as_str());
         let row_count = titles.len().div_ceil(layout.columns);
-        let before = visible.start / layout.columns;
-        let after = row_count - visible.end.div_ceil(layout.columns);
+        let expanded = self.collection_expanded_row(&layout);
+        let before = layout.row_offset(visible.start / layout.columns, expanded);
+        let after = layout.row_offset(row_count, expanded)
+            - layout.row_offset(visible.end.div_ceil(layout.columns), expanded);
+        let horizontal = layout.columns > 1;
         let hero = self.collection_hero(item, &layout, w, cx);
         let mut rows = div().w(px(layout.width)).mx_auto().child(
             div()
                 .h(px(SECTION_HEADING_HEIGHT))
                 .flex()
                 .items_center()
-                .child(section_heading("In this collection", 24.)),
+                .justify_between()
+                .gap_2()
+                .child(section_heading("In this collection", 24.))
+                .when(!titles.is_empty(), |d| {
+                    d.child(label("Release order", 13., MUTED))
+                }),
         );
         if titles.is_empty() {
             rows = rows.child(self.empty(if self.busy {
@@ -449,24 +641,75 @@ impl Library {
                 "This collection has no titles."
             }));
         } else {
-            rows = rows.child(div().h(px(before as f32 * ROW_HEIGHT)));
+            rows = rows.child(div().h(px(before)));
             for (row, items) in titles[visible.clone()].chunks(layout.columns).enumerate() {
-                let mut line = div().h(px(ROW_HEIGHT)).pb_3().flex().gap_3();
+                let row_index = visible.start / layout.columns + row;
+                let extra = if expanded == Some(row_index) {
+                    CREDITS_HEIGHT
+                } else {
+                    0.
+                };
+                let height = layout.row_height() + extra;
+                let mut line = div()
+                    .relative()
+                    .h(px(height))
+                    .pb(px(CARD_GAP))
+                    .flex()
+                    .gap(px(CARD_GAP));
+                if horizontal && items.len() > 1 {
+                    line = line.child(
+                        div()
+                            .absolute()
+                            .left(px(layout.card_width * 0.5))
+                            .top(px(27.))
+                            .w(px((items.len() - 1) as f32 * (layout.card_width + CARD_GAP)))
+                            .h(px(1.))
+                            .bg(rgba(0xffffff42)),
+                    );
+                } else if !horizontal {
+                    line = line.pl(px(VERTICAL_RAIL));
+                    if row_index + 1 < row_count {
+                        line = line.child(
+                            div()
+                                .absolute()
+                                .left(px(5.))
+                                .top(px(10.))
+                                .w(px(1.))
+                                .h(px(height))
+                                .bg(rgba(0xffffff42)),
+                        );
+                    }
+                }
                 for (column, child) in items.iter().enumerate() {
                     let index = visible.start + row * layout.columns + column;
-                    line = line.child(self.collection_title(
-                        child,
-                        index,
-                        next == Some(child.id.as_str()),
-                        cx,
-                    ));
-                }
-                if items.len() < layout.columns {
-                    line = line.child(div().flex_1());
+                    let next = next == Some(child.id.as_str());
+                    line = line.child(
+                        div()
+                            .w(px(layout.card_width))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .child(self.collection_date(child, horizontal, next))
+                            .child(
+                                div()
+                                    .h(px(layout.art_height + CARD_COPY_HEIGHT + extra))
+                                    .rounded(px(14.))
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .bg(rgb(SURFACE))
+                                    .border_color(rgba(if next { 0xffb572b8 } else { 0xffffff2d }))
+                                    .when(self.keyboard && index == self.state.selection, |d| {
+                                        d.border_color(rgb(FOCUS))
+                                    })
+                                    .hover(|d| d.border_color(rgba(0xffffffaa)))
+                                    .child(self.collection_title(child, index, next, &layout, cx))
+                                    .children(self.collection_credits(child, index, cx)),
+                            ),
+                    );
                 }
                 rows = rows.child(line);
             }
-            rows = rows.child(div().h(px(after as f32 * ROW_HEIGHT)));
+            rows = rows.child(div().h(px(after)));
         }
         div().size_full().min_h_0().child(
             div()
@@ -482,20 +725,30 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{CollectionLayout, Item, ROW_HEIGHT, remaining_films};
+    use super::{CREDITS_HEIGHT, CollectionLayout, Item, remaining_films};
     use gpui::{px, size};
 
     #[test]
     fn collection_renders_a_bounded_run_of_cards_at_windowed_and_full_size() {
-        for (width, height, columns) in [(700., 550., 1), (3072., 1680., 2)] {
+        for (width, height, columns) in [(700., 550., 1), (1024., 720., 3), (3072., 1680., 3)] {
             let layout = CollectionLayout::new(size(px(width), px(height)));
             assert_eq!(layout.columns, columns);
-            let offset = layout.rows_top() + 40. * ROW_HEIGHT;
-            let range = layout.visible(offset, height, 500);
+            let offset = layout.rows_top() + layout.row_offset(40, None);
+            let range = layout.visible(offset, height, 500, None);
             assert!(range.contains(&(40 * columns)));
-            assert!(range.len() <= (height / ROW_HEIGHT).ceil() as usize * columns + 4 * columns);
-            assert_eq!(layout.visible(1e6, height, 500), 500..500);
+            assert!(range.len() <= ((height / layout.row_height()).ceil() as usize + 5) * columns);
+            assert_eq!(layout.visible(1e6, height, 500, None), 500..500);
         }
+    }
+
+    #[test]
+    fn expanding_credits_adds_height_only_to_the_containing_row() {
+        let layout = CollectionLayout::new(size(px(1024.), px(720.)));
+        let plain_third = layout.row_offset(2, None);
+        assert_eq!(layout.row_offset(1, Some(1)), layout.row_offset(1, None));
+        assert_eq!(layout.row_offset(2, Some(1)), plain_third + CREDITS_HEIGHT);
+        assert_eq!(layout.row_at(plain_third + 1., Some(1)), 1);
+        assert_eq!(layout.row_at(plain_third + CREDITS_HEIGHT + 1., Some(1)), 2);
     }
 
     #[test]

@@ -273,6 +273,16 @@ fn serve(
             sequel["Name"] = json!("A fixture sequel");
             sequel["ProductionYear"] = json!(2024);
             sequel["PremiereDate"] = json!("2024-10-09T00:00:00Z");
+            sequel["Overview"] = json!("The fixture cast returns for a second adventure.");
+            sequel["OfficialRating"] = json!("PG");
+            if query("fields")
+                .is_some_and(|fields| fields.split(',').any(|field| field == "People"))
+            {
+                sequel["People"] = json!([
+                    {"Id":"actor-1","Name":"Fixture actor","Type":"Actor"},
+                    {"Id":"director-1","Name":"Fixture director","Type":"Director"}
+                ]);
+            }
             let mut first = item(prefix, "film");
             first["Name"] = json!("The first fixture film");
             first["ProductionYear"] = json!(2024);

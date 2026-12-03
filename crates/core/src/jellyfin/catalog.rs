@@ -6,6 +6,7 @@ use std::{collections::HashSet, io::Read};
 pub const PAGE_SIZE: usize = 36;
 pub const LIBRARY_PAGE_SIZE: usize = 90;
 const FIELDS: &str = "Overview,Genres,MediaSources,MediaStreams,ProviderIds";
+const COLLECTION_FIELDS: &str = "Overview,Genres,MediaSources,MediaStreams,ProviderIds,People";
 const MOVING_PICTURES: &str = "Movie,Series,Episode,Video,Audio,MusicAlbum,MusicArtist,MusicVideo";
 
 fn release_key(item: &Item) -> (u32, &str, &str, &str) {
@@ -1023,6 +1024,11 @@ impl Server {
     }
 
     pub fn children(&self, item: &Item, season: Option<&str>, offset: usize) -> Result<Page> {
+        let fields = if item.kind == "BoxSet" {
+            COLLECTION_FIELDS
+        } else {
+            FIELDS
+        };
         let mut request = match item.kind.as_str() {
             "Series" => self.episode_request(&item.id, season),
             "Person" => self.get(&["Items"]).query(&[
@@ -1048,7 +1054,7 @@ impl Server {
         };
         request = request.query(&[
             ("userId", self.user_id()?),
-            ("fields", FIELDS),
+            ("fields", fields),
             ("startIndex", &offset.to_string()),
             ("limit", &PAGE_SIZE.to_string()),
         ]);

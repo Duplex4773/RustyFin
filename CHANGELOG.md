@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.70 - 2026-12-03
+
+- Give collection timelines larger, aligned artwork cards with a visible synopsis, runtime, rating and expandable cast and crew.
+- Refresh the Windows native Dolby Vision picture after a seek while preserving the current playback state and window mode.
+
 ## 0.1.69 - 2026-12-02
 
 - Add Gallery Mode in desktop Appearance. Show movie and series artwork full-screen, start it on demand or after library inactivity, and optionally fade to black. Input returns to the same view.
