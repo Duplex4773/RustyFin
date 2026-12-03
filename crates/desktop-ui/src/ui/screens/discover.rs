@@ -429,7 +429,9 @@ impl Library {
         let height = f32::from(banner.height);
         let compact = height < 385.;
         let inset = CONTENT_GUTTER;
-        let text_width = (width - 2. * inset).min((width * 0.55).max(400.));
+        let text_width = (width - 2. * inset)
+            .max(1.)
+            .min((width * 0.52).clamp(380., 680.));
         let text = item.series_name.as_ref().unwrap_or(&item.name);
         let font_size = (width * 0.058)
             .clamp(
@@ -442,21 +444,24 @@ impl Library {
                     56.
                 },
             )
-            .min(text_width / (text.chars().count().max(1) as f32 * 0.52))
-            .max(28.);
+            .min(text_width * 0.17);
+        let wordmark_height = if compact {
+            42.
+        } else {
+            (height * 0.20).clamp(78., 126.)
+        };
+        let summary_line = 20.;
         let wordmark = self
-            .title_logo(
-                item,
-                (text_width * 0.82).min(400.),
-                if compact {
-                    42.
-                } else {
-                    (height * 0.18).clamp(52., 138.)
-                },
-            )
+            .title_logo(item, (text_width * 0.82).min(400.), wordmark_height)
             .unwrap_or_else(|| {
-                title(text.clone(), font_size)
-                    .line_height(px(font_size * 1.06))
+                let font =
+                    if compact || text.chars().count() as f32 * font_size * 0.54 <= text_width {
+                        font_size
+                    } else {
+                        font_size.min(wordmark_height / 2.16)
+                    };
+                title(text.clone(), font)
+                    .line_height(px(font * 1.06))
                     .line_clamp(if compact { 1 } else { 2 })
             });
         let toolbar = div()
@@ -488,6 +493,9 @@ impl Library {
                         .id("hero-detail")
                         .max_w_full()
                         .cursor_pointer()
+                        .h(px(wordmark_height))
+                        .flex()
+                        .items_end()
                         .child(wordmark),
                     format!("View {text}"),
                 )
@@ -512,23 +520,31 @@ impl Library {
                             .and_then(|formats| format_strip::strip(&formats, false)),
                     ),
             )
-            .when_some(item.featured_reason.as_ref(), |d, reason| {
+            .when(!compact, |d| {
                 d.child(
-                    label(reason.caption(), 13., TEXT)
-                        .mt_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate(),
+                    div()
+                        .max_w(px(text_width.min(600.)))
+                        .mt(px(5.))
+                        .h(px(17. + 2. * summary_line))
+                        .flex()
+                        .flex_col()
+                        .children(item.featured_reason.as_ref().map(|reason| {
+                            label(reason.caption(), 13., TEXT)
+                                .line_height(px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                        }))
+                        .child(
+                            label(summary, 15., BODY)
+                                .line_height(px(summary_line))
+                                .line_clamp(2),
+                        ),
                 )
             })
-            .when(!summary.is_empty() && !compact, |d| {
-                d.child(
-                    label(summary, 15., BODY)
-                        .max_w(px(text_width.min(570.)))
-                        .mt_1()
-                        .line_clamp(if height < 350. { 1 } else { 2 })
-                        .text_ellipsis(),
-                )
-            })
+            .when_some(
+                item.featured_reason.as_ref().filter(|_| compact),
+                |d, reason| d.child(label(reason.caption(), 13., BODY).mt_1().truncate()),
+            )
             .child(
                 div()
                     .mt(px(if compact { 8. } else { 12. }))
@@ -592,11 +608,6 @@ impl Library {
         if self.carousel_running(w, cx) {
             w.request_animation_frame();
         }
-        let drift = if scrolling::animations_enabled(cx) {
-            0.016 * self.dwell.fraction()
-        } else {
-            0.
-        };
         div().w_full().h(banner.height).flex_none().child(
             div()
                 .id("discover-marquee")
@@ -608,24 +619,12 @@ impl Library {
                 .bg(rgb(ARTWORK_HERO_BG))
                 .child(div().absolute().inset_0().overflow_hidden().children(
                     self.artwork.marquee_layers().map(|(image, alpha)| {
-                        let layer = Self::marquee_layer(image, banner).opacity(alpha);
-                        let enter = (1. - alpha) * 9.;
-                        let offset = if self.hero_enters_from_right {
-                            enter
-                        } else {
-                            -enter
-                        };
-                        div().absolute().inset_0().child(layer.when(
-                            drift > 0. || enter > 0.,
-                            |d| {
-                                // Expand just enough to keep both edges covered during the slide.
-                                d.layer_scale(1. + drift + 2. * enter / width.max(1.))
-                                    .layer_translate(point(
-                                        px(offset) - banner.width * (0.15 * drift),
-                                        px(0.),
-                                    ))
-                            },
-                        ))
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(rgb(ARTWORK_HERO_BG))
+                            .child(Self::marquee_layer(image, banner))
+                            .opacity(alpha)
                     }),
                 ))
                 .child(

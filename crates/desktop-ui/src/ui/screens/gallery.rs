@@ -29,6 +29,17 @@ impl Library {
         let width = f32::from(viewport.width);
         let height = f32::from(viewport.height);
         let gutter = (width * 0.05).clamp(24., 240.);
+        let picture = slide.picture(&self.artwork);
+        let portrait = picture.as_ref().is_some_and(|(image, poster)| {
+            let source = image.size(0);
+            *poster || source.width.0 as f32 / (source.height.0.max(1) as f32) < 1.25
+        });
+        let beside_art = portrait && width >= 1000. && width / height.max(1.) >= 1.40;
+        let copy_width = if beside_art {
+            width * 0.40
+        } else {
+            width - 2. * gutter
+        };
         let mut metadata = slide.kind.to_owned();
         if let Some(year) = slide.year {
             metadata.push_str(&format!("  ·  {year}"));
@@ -40,7 +51,7 @@ impl Library {
             let fitted = ObjectFit::Contain.get_bounds(
                 Bounds::new(
                     Point::default(),
-                    size(px((width * 0.40).min(620.)), px((height * 0.16).min(170.))),
+                    size(px(copy_width.min(620.)), px((height * 0.14).min(158.))),
                 ),
                 logo.size(0),
             );
@@ -48,7 +59,7 @@ impl Library {
         } else {
             let font = (width * 0.042).clamp(28., 76.);
             title(slide.name.clone(), font)
-                .max_w(px((width * 0.72).min(1100.)))
+                .max_w(px(copy_width.min(900.)))
                 .line_height(px(font * 1.12))
                 .line_clamp(2)
         };
@@ -56,38 +67,52 @@ impl Library {
             .absolute()
             .inset_0()
             .bg(gpui::black())
-            .when_some(slide.picture(&self.artwork), |layer, (image, poster)| {
-                if poster {
+            .when_some(picture, |layer, (image, _)| {
+                if portrait {
                     layer.child(
                         div()
                             .absolute()
-                            .inset_0()
+                            .top(px(height * 0.055))
+                            .h(px(height * if beside_art { 0.89 } else { 0.66 }))
+                            .left(px(if beside_art { width * 0.47 } else { gutter }))
+                            .right(px(gutter))
                             .flex()
                             .justify_center()
                             .items_center()
-                            .child(
-                                img(image)
-                                    .w(px(width * 0.62))
-                                    .h(px(height * 0.84))
-                                    .object_fit(ObjectFit::Contain),
-                            ),
+                            .child(img(image).size_full().object_fit(ObjectFit::Contain)),
                     )
                 } else {
+                    let source = image.size(0);
+                    let aspect = source.width.0 as f32 / source.height.0.max(1) as f32;
+                    let art_width = width.min(height * aspect * 1.25);
+                    let margin = (width - art_width) / 2.;
                     layer.child(
-                        img(image)
+                        div()
                             .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
+                            .left(px(margin))
+                            .top_0()
+                            .h_full()
+                            .w(px(art_width))
+                            .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                            .when(margin > 1., |d| {
+                                d.child(coat(90., 0x000000ff, 0x00000000, 0., 0.13))
+                                    .child(coat(90., 0x00000000, 0x000000ff, 0.87, 1.))
+                            }),
                     )
                 }
             })
-            .child(artwork_hero_scrim())
+            .when(!portrait, |layer| layer.child(artwork_hero_scrim()))
             .child(
                 div()
                     .absolute()
                     .left(px(gutter))
-                    .bottom(px((height * 0.085).clamp(32., 120.)))
+                    .bottom(px((height
+                        * if portrait && !beside_art {
+                            0.055
+                        } else {
+                            0.085
+                        })
+                    .clamp(24., 120.)))
                     .flex()
                     .flex_col()
                     .gap_3()

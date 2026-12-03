@@ -491,7 +491,7 @@ fn poster_scores(ratings: PosterRatings, bottom: f32) -> Option<Div> {
         div()
             .absolute()
             .bottom(px(bottom))
-            .right(px(5.))
+            .right(px(CARD_INSET))
             .flex()
             .flex_col()
             .items_end()
@@ -501,7 +501,7 @@ fn poster_scores(ratings: PosterRatings, bottom: f32) -> Option<Div> {
 }
 
 mod face_motion;
-use face_motion::{MotionFace, art_slot, raised_art, raised_bounds};
+use face_motion::{MotionFace, art_slot};
 
 fn quick_play_button(
     name: &str,
@@ -672,8 +672,8 @@ impl Library {
                     cx,
                 )
                 .absolute()
-                .right(px(8.))
-                .top(px(8.)),
+                .right(px(CARD_INSET))
+                .top(px(CARD_INSET)),
             );
         }
         let primary = if continued {
@@ -741,8 +741,10 @@ impl Library {
                 years
             }
         };
-        let name = title(primary.clone(), CARD_TITLE_SIZE).truncate();
-        let detail = label(secondary, 13., META).line_height(px(18.));
+        let name = title(primary.clone(), CARD_TITLE_SIZE)
+            .font_weight(FontWeight::SEMIBOLD)
+            .truncate();
+        let detail = label(secondary, CARD_META_SIZE, META).line_height(px(CARD_META_LINE));
         let quick = (item.playable() && !live).then(|| {
             let target = item.clone();
             quick_play_button(
@@ -760,7 +762,10 @@ impl Library {
             .child(face_motion::art_card(
                 picture, width, height, selected, quick, progress,
             ))
-            .child(name.line_height(px(20.)).mt(px(7.)))
+            .child(
+                name.line_height(px(CARD_TITLE_LINE))
+                    .mt(px(CARD_CAPTION_GAP)),
+            )
             .child(detail.truncate())
     }
 
@@ -1889,9 +1894,14 @@ impl Render for Library {
             featured_artwork.as_deref(),
             discover && motion && self.prefs.appearance.artwork_accent_colours,
         );
+        let transition_start = if discover {
+            self.artwork.marquee_transition_start()
+        } else {
+            None
+        };
         self.artwork
             .glass
-            .sample(artwork.as_deref(), surface, motion, w, cx);
+            .sample(artwork.as_deref(), surface, motion, transition_start, w, cx);
         let connecting = self.server.is_none() || self.adding_connection.is_some();
         self.state.cover_anchors.clear();
         if self

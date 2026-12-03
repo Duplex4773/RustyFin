@@ -2,6 +2,13 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.75 - 2026-12-03
+
+- Steady the Discover feature composition and synchronize its artwork and colour fades. Align Browse and Discover card captions, badges, focus outlines and progress bars.
+- Keep Play, Resume and More in place on title Details. Give synopses more space, move series technical specs below the episode list, and give collection timelines aligned widescreen art with a clearer next-title highlight.
+- Unify the player dock, Settings and Episodes drawer with a consistent Clear Smoke tint. Improve the timeline and play/pause contrast.
+- Reframe portrait and widescreen artwork in Gallery Mode and lengthen the dissolve between loaded images.
+
 ## 0.1.74 - 2026-12-03
 
 - Use hosted Wayland EGL for a selected shader when native NVDEC is configured and the presenter override is unset. Preserve the raw DMA-BUF path with shaders off and the embedded fallback if hosted playback fails.

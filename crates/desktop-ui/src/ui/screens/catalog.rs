@@ -114,7 +114,7 @@ impl Library {
                 Screen::Library(Tab::Browse | Tab::Recommended, _)
             );
         let image_height = (layout.card_width * if square { 1. } else { 1.5 }).round();
-        let row_height = image_height + 33. + POSTER_HEADROOM;
+        let row_height = image_height + CARD_CAPTION_HEIGHT + 2. + POSTER_HEADROOM;
         if self.catalog_preview_visible() && !self.state.screen.spotlight() {
             // A short gallery's tray sits immediately below its last row.
             // Longer libraries keep the tray visible as the wall scrolls.

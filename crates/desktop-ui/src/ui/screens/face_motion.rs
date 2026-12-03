@@ -113,48 +113,6 @@ impl RenderOnce for MotionFace {
     }
 }
 
-pub(super) fn raised_bounds(slot: Bounds<Pixels>, value: f32, animate: bool) -> Bounds<Pixels> {
-    if value == 0. || !animate {
-        return slot;
-    }
-    lift_bounds(slot, value)
-}
-
-fn lift_bounds(slot: Bounds<Pixels>, value: f32) -> Bounds<Pixels> {
-    let grow_x = slot.size.width * 0.015;
-    let grow_y = slot.size.height * 0.015;
-    let rise = px(2.);
-    // The zoom and translation share the space above the artwork. Leave room for rounding.
-    let lift = value * (px(POSTER_HEADROOM - 0.5) / (grow_y + rise)).min(1.);
-    let dx = grow_x * lift;
-    let dy = grow_y * lift;
-    Bounds::new(
-        slot.origin - point(dx, dy + rise * lift),
-        size(slot.size.width + dx * 2., slot.size.height + dy * 2.),
-    )
-}
-
-pub(super) fn raised_art(face: Div, bounds: Bounds<Pixels>, value: f32) -> Div {
-    face.absolute()
-        .left(bounds.left())
-        .top(bounds.top())
-        .w(bounds.size.width)
-        .h(bounds.size.height)
-        .when(value > 0., |d| {
-            d.shadow(vec![BoxShadow {
-                inset: false,
-                color: Rgba {
-                    a: 0.28 * value,
-                    ..rgb(0)
-                }
-                .into(),
-                offset: point(px(0.), px(4. * value)),
-                blur_radius: px(12. * value),
-                spread_radius: px(0.),
-            }])
-        })
-}
-
 pub(super) fn art_slot(art: Div, width: f32, height: f32, selected: bool) -> Div {
     art_actions(art, width, height, selected, None)
 }
@@ -177,59 +135,48 @@ pub(super) fn art_card(
     action: Option<AnyElement>,
     progress: Option<f32>,
 ) -> Div {
-    let slot = Bounds::new(Point::default(), size(px(width), px(height)));
-    div()
+    let face = art
         .relative()
-        .flex_none()
-        .w(slot.size.width)
-        .h(slot.size.height)
-        .child(MotionFace {
-            active: selected,
-            pointer: true,
-            focus: None,
-            duration: (0.205, 0.175),
-            draw: Box::new(move |t, animate| {
-                div().relative().size_full().child(
-                    raised_art(art, raised_bounds(slot, t, animate), t)
-                        .when_some(progress, |d, progress| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .left(px(4.))
-                                    .right(px(4.))
-                                    .bottom(px(3.))
-                                    .h(px(2. + t * 2.))
-                                    .overflow_hidden()
-                                    .rounded_full()
-                                    .bg(rgba(0x000000b0))
-                                    .child(div().h_full().w(relative(progress)).bg(rgb(TEXT))),
-                            )
-                        })
-                        .when_some(action.filter(|_| t > 0.), |d, button| {
-                            d.child(
-                                action_reveal(t)
-                                    .absolute()
-                                    .bottom(px(7.))
-                                    .right(px(7.))
-                                    .child(button),
-                            )
-                        })
-                        .when(!selected && t > 0., |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(Rgba {
-                                        a: 0.10 + 0.58 * t,
-                                        ..rgb(0xffffff)
-                                    }),
-                            )
-                        }),
+        .size_full()
+        .when_some(progress, |d, progress| {
+            d.child(
+                div()
+                    .absolute()
+                    .left(px(CARD_INSET))
+                    .right(px(CARD_INSET))
+                    .bottom(px(CARD_PROGRESS_BOTTOM))
+                    .h(px(CARD_PROGRESS_HEIGHT))
+                    .overflow_hidden()
+                    .rounded_full()
+                    .bg(rgba(0x000000aa))
+                    .child(div().h_full().w(relative(progress)).bg(rgb(TEXT))),
+            )
+        });
+    let frame = div().relative().flex_none().w(px(width)).h(px(height));
+    let Some(action) = action else {
+        return frame.child(face);
+    };
+    frame.child(MotionFace {
+        active: selected,
+        pointer: true,
+        focus: None,
+        duration: (0.16, 0.12),
+        draw: Box::new(move |t, _| {
+            face.when(t > 0., |d| {
+                d.child(
+                    action_reveal(t)
+                        .absolute()
+                        .bottom(px(if progress.is_some() {
+                            CARD_PROGRESS_BOTTOM + CARD_PROGRESS_HEIGHT + CARD_INSET
+                        } else {
+                            CARD_INSET
+                        }))
+                        .left(px(CARD_INSET))
+                        .child(action),
                 )
-            }),
-        })
+            })
+        }),
+    })
 }
 
 pub(super) fn action_reveal(progress: f32) -> Div {
@@ -240,21 +187,7 @@ pub(super) fn action_reveal(progress: f32) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, Duration, Instant, POSTER_HEADROOM, Spring, lift_bounds, point, px, size};
-
-    #[test]
-    fn card_artwork_keeps_its_top_inside_the_reserved_space_at_full_lift() {
-        for (width, height) in [(232., 130.), (155., 233.), (254., 381.), (360., 540.)] {
-            let slot = Bounds::new(
-                point(px(24.), px(POSTER_HEADROOM)),
-                size(px(width), px(height)),
-            );
-            let raised = lift_bounds(slot, 1.);
-            assert_eq!(lift_bounds(slot, 0.), slot);
-            assert!(raised.top() >= px(0.49) && raised.top() < slot.top());
-            assert!(raised.size.width > slot.size.width && raised.size.height > slot.size.height);
-        }
-    }
+    use super::{Duration, Instant, Spring};
 
     #[test]
     fn focus_spring_retargets_in_place_and_snaps_for_reduced_motion() {

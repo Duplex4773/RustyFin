@@ -272,7 +272,10 @@ fn featured_background_frame(
                 a: r / opacity.max(f32::EPSILON),
                 ..right
             });
-            let alpha = (vertical * opacity * strength).min(1.);
+            // Keep the richest part of the wash in the open artwork and shade
+            // its lower-left portion where the title, synopsis and controls sit.
+            let copy = (1. - ease((x / 0.52).min(1.))) * ease(((y - 0.48) / 0.32).clamp(0., 1.));
+            let alpha = (vertical * opacity * strength * (1. - 0.72 * copy)).min(1.);
             image::Rgba([ink.b, ink.g, ink.r, alpha].map(|c| (255. * c).round() as u8))
         },
     ))
@@ -448,6 +451,7 @@ impl ArtworkGlass {
         image: Option<&RenderImage>,
         surface: ArtworkSurface,
         animate: bool,
+        transition_start: Option<Instant>,
         w: &mut Window,
         cx: &mut App,
     ) {
@@ -489,7 +493,7 @@ impl ArtworkGlass {
             } else {
                 0.20
             };
-            self.start = Instant::now();
+            self.start = transition_start.unwrap_or_else(Instant::now);
         }
         if !animate {
             self.duration = 0.;

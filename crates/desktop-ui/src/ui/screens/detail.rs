@@ -122,10 +122,32 @@ impl Library {
         )
     }
 
-    fn detail_actions_row(&self, item: &Item, primary: Div, cx: &mut Context<Self>) -> Div {
+    fn detail_actions_row(
+        &self,
+        item: &Item,
+        primary: Option<Stateful<Div>>,
+        tools: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let open = self.state.detail_panel == Some(DetailPanel::More);
         let scroll = &self.state.detail_actions_scroll;
         let overflow = scroll.max_offset().x > px(0.5);
+        let more = named_pill(
+            "detail-more",
+            if open { "Less" } else { "More" },
+            Some(if open { "\u{e711}" } else { MORE }),
+            PillStyle::Glass,
+            if open {
+                "Hide more actions"
+            } else {
+                "Show more actions"
+            },
+        )
+        .w(px(86.))
+        .flex_none()
+        .track_focus(&self.more_focus)
+        .aria_expanded(open)
+        .on_click(cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)));
         let rail = div()
             .id("detail-action-rail")
             .track_scroll(scroll)
@@ -137,26 +159,6 @@ impl Library {
             .items_center()
             .h(px(42.))
             .gap_2()
-            .child(primary)
-            .child(
-                named_pill(
-                    "detail-more",
-                    if open { "Less" } else { "More" },
-                    Some(if open { "\u{e711}" } else { MORE }),
-                    PillStyle::Glass,
-                    if open {
-                        "Hide more actions"
-                    } else {
-                        "Show more actions"
-                    },
-                )
-                .w(px(86.))
-                .track_focus(&self.more_focus)
-                .aria_expanded(open)
-                .on_click(
-                    cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::More, w, cx)),
-                ),
-            )
             .when(open, |row| {
                 row.children(
                     self.secondary_actions(item, cx)
@@ -175,7 +177,8 @@ impl Library {
                             )
                         }),
                 )
-            });
+            })
+            .child(tools);
         let measured = scroll.clone();
         div()
             .relative()
@@ -183,10 +186,13 @@ impl Library {
             .items_center()
             .w_full()
             .min_w_0()
+            .gap_2()
+            .children(primary.map(|button| button.flex_none()))
+            .child(more)
             .child(rail)
             .when(overflow, |row| {
                 row.child(
-                    div().flex().flex_none().ml_2().gap_1().children(
+                    div().flex().flex_none().gap_1().children(
                         [
                             ("Scroll title actions left", PREV, 1.),
                             ("Scroll title actions right", NEXT, -1.),
@@ -234,18 +240,26 @@ impl Library {
         let has_backdrop =
             self.theme_backdrop().is_some() || self.artwork.detail_has_backdrop(item, w);
         let compact = !has_backdrop || height < 340.;
-        let poster_width = if has_backdrop {
+        let poster_width = if has_backdrop
+            && self
+                .state
+                .catalog_cover
+                .as_ref()
+                .is_some_and(|cover| cover.keep_poster)
+        {
             (height * 0.32).clamp(78., 174.)
+        } else if has_backdrop {
+            0.
         } else {
             104.
         };
         Some(Synopsis {
             text,
-            width: px((width * 0.54)
-                .clamp(430., 850.)
+            width: px((width * 0.60)
+                .clamp(480., 870.)
                 .min((width - 2. * CONTENT_GUTTER - poster_width - 16.).max(80.))),
             font_size: if compact { 14. } else { 16. },
-            line_height: px(if compact { 19. } else { 22. }),
+            line_height: px(if compact { 20. } else { 24. }),
             preview_lines: if compact { 4 } else { 5 },
             expanded_height: px((height * 0.35).clamp(114., 220.)),
         })
@@ -346,6 +360,7 @@ impl Library {
                 .children(scores)
         });
 
+        let mut primary = None;
         let mut actions = div().flex_none().flex().items_center().gap_2();
         let mut episode_context = None;
         if let Some(ep) = target.filter(|_| is_series) {
@@ -388,7 +403,7 @@ impl Library {
                     ),
             );
             let ep = ep.clone();
-            actions = actions.child(
+            primary = Some(
                 button
                     .h(px(42.))
                     .px_5()
@@ -412,7 +427,7 @@ impl Library {
                         .on_click(cx.listener(|s, _, w, cx| s.load_series_target(false, w, cx))),
                 );
         } else if !is_series {
-            actions = actions.child(
+            primary = Some(
                 self.play_button(item, cx)
                     .when(self.keyboard && self.focus.is_focused(w), |b| {
                         b.border_2().border_color(rgb(MUTED))
@@ -446,10 +461,10 @@ impl Library {
                     cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::Editions, w, cx)),
                 ));
             }
-            let formats = item.file_formats(self.state.choice.source.as_deref());
-            if let Some(strip) = format_strip::strip(&formats, false) {
-                actions = actions.child(strip);
-            }
+            episode_context = format_strip::strip(
+                &item.file_formats(self.state.choice.source.as_deref()),
+                false,
+            );
         }
         actions = actions.child(self.detail_feedback(item, cx));
         let copy = div()
@@ -458,7 +473,7 @@ impl Library {
             .flex()
             .flex_col()
             .items_start()
-            .gap(px(if compact { 7. } else { 10. }))
+            .gap(px(if compact { 8. } else { 12. }))
             .child(self.wordmark(
                 item,
                 (width * 0.4).clamp(210., 470.),
@@ -470,7 +485,7 @@ impl Library {
             ))
             .children(metadata)
             .children(self.detail_synopsis(item, w, cx))
-            .child(self.detail_actions_row(item, actions, cx))
+            .child(self.detail_actions_row(item, primary, actions, cx))
             .children(episode_context);
         let copy = self.settle_cover_copy(copy, w);
         let back = glyph_button("Back", BACK)
@@ -595,6 +610,9 @@ impl Library {
         self.state.detail_panel = (self.state.detail_panel != Some(panel)).then_some(panel);
         self.state.info_open = false;
         self.state.detail_extra_focus.clear();
+        self.state
+            .detail_actions_scroll
+            .set_offset(Point::default());
         if self.state.detail_panel == Some(DetailPanel::More) {
             if let Screen::Detail(item, _) = &self.state.screen {
                 let count = self.secondary_actions(item, cx).len();
@@ -602,7 +620,7 @@ impl Library {
                     .map(|index| {
                         let focus = cx.focus_handle();
                         let reveal = cx.on_focus(&focus, w, move |s, _, cx| {
-                            s.state.detail_actions_scroll.scroll_to_item(index + 2);
+                            s.state.detail_actions_scroll.scroll_to_item(index);
                             cx.notify();
                         });
                         (focus, reveal)
@@ -621,9 +639,6 @@ impl Library {
                 });
             });
         } else {
-            if panel == DetailPanel::More {
-                self.state.detail_actions_scroll.scroll_to_item(1);
-            }
             self.detail_launcher(panel).focus(w, cx);
         }
         cx.notify();
@@ -684,9 +699,9 @@ impl Library {
         let editions =
             item.kind == "Movie" && item.media_sources.as_ref().is_some_and(|v| v.len() > 1);
         let order: Vec<_> = std::iter::once(&self.focus)
+            .chain(std::iter::once(&self.more_focus))
             .chain(editions.then_some(&self.edition_focus))
             .chain(&self.feedback_focus)
-            .chain(std::iter::once(&self.more_focus))
             .chain(
                 self.synopsis_layout(item, w)
                     .is_some_and(|synopsis| synopsis.needs_disclosure(w))

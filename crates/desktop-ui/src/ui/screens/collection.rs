@@ -20,8 +20,19 @@ struct CollectionLayout {
 
 impl CollectionLayout {
     fn new(viewport: Size<Pixels>) -> Self {
-        let width = (f32::from(viewport.width) - 2. * CONTENT_GUTTER).clamp(1., 1540.);
-        let columns = if width >= 900. { 3 } else { 1 };
+        let available = (f32::from(viewport.width) - 2. * CONTENT_GUTTER).clamp(1., 1540.);
+        let columns = if available >= 1210. {
+            3
+        } else if available >= 830. {
+            2
+        } else {
+            1
+        };
+        let width = if columns == 1 {
+            available.min(784.)
+        } else {
+            available
+        };
         let card_width = if columns == 1 {
             (width - VERTICAL_RAIL).max(1.)
         } else {
@@ -33,7 +44,7 @@ impl CollectionLayout {
                 .clamp(if width < 780. { 410. } else { 360. }, 640.),
             columns,
             card_width,
-            art_height: (card_width * 0.625).min(310.),
+            art_height: card_width * 9. / 16.,
         }
     }
 
@@ -454,7 +465,16 @@ impl Library {
             .overflow_hidden()
             .bg(rgb(SURFACE))
             .when_some(self.artwork.get(collection_still(item)), |d, image| {
-                d.child(img(image).size_full().object_fit(ObjectFit::Cover))
+                d.child(
+                    img(image)
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            })
+            .when(!next, |d| {
+                d.child(div().absolute().inset_0().bg(rgba(0x00000030)))
             })
             .when_some(status, |d, status| {
                 d.child(
@@ -696,8 +716,12 @@ impl Library {
                                     .rounded(px(14.))
                                     .overflow_hidden()
                                     .border_1()
-                                    .bg(rgb(SURFACE))
-                                    .border_color(rgba(if next { 0xffb572b8 } else { 0xffffff2d }))
+                                    .bg(rgb(if next { 0x1c1819 } else { SURFACE }))
+                                    .border_color(rgba(if next {
+                                        (UP_NEXT << 8) | 0xec
+                                    } else {
+                                        0xffffff24
+                                    }))
                                     .when(self.keyboard && index == self.state.selection, |d| {
                                         d.border_color(rgb(FOCUS))
                                     })
@@ -730,9 +754,10 @@ mod tests {
 
     #[test]
     fn collection_renders_a_bounded_run_of_cards_at_windowed_and_full_size() {
-        for (width, height, columns) in [(700., 550., 1), (1024., 720., 3), (3072., 1680., 3)] {
+        for (width, height, columns) in [(700., 550., 1), (1024., 720., 2), (3072., 1680., 3)] {
             let layout = CollectionLayout::new(size(px(width), px(height)));
             assert_eq!(layout.columns, columns);
+            assert_eq!(layout.art_height, layout.card_width * 9. / 16.);
             let offset = layout.rows_top() + layout.row_offset(40, None);
             let range = layout.visible(offset, height, 500, None);
             assert!(range.contains(&(40 * columns)));

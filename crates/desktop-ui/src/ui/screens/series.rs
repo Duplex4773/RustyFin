@@ -680,14 +680,7 @@ impl Library {
             .season_swap
             .as_ref()
             .filter(|swap| !swap.finished() && (self.busy || swap.arrived.is_some()));
-        let has_sidebar = cast.is_some()
-            || info.is_some()
-            || specs.is_some()
-            || swap.is_some_and(|swap| {
-                swap.previous.items.iter().any(|episode| {
-                    crate::jellyfin::title_summary::SeriesSpecs::for_episode(episode).is_some()
-                })
-            });
+        let has_sidebar = cast.is_some() || info.is_some();
         let gap = if wide && has_sidebar {
             width * SERIES_GAP_FRACTION
         } else {
@@ -778,7 +771,6 @@ impl Library {
                         .flex_col()
                         .gap_3()
                         .children(cast)
-                        .children(specs)
                         .children(info),
                 )
             });
@@ -794,7 +786,8 @@ impl Library {
                 div()
                     .w(px(width))
                     .child(self.extra_cards(item, w, cx))
-                    .child(supplements),
+                    .child(supplements)
+                    .children(specs.map(|panel| panel.mt_4())),
             );
         div().size_full().min_h_0().child(
             div()

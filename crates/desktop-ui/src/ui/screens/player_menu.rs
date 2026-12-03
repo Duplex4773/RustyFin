@@ -1196,21 +1196,15 @@ impl Library {
         }
         let fill = playback_menu_fill(page);
         (
-            div()
-                .bg(rgba(fill))
-                .border_1()
-                .border_color(player_glass_edge(
-                    fill,
-                    PLAYER_GLASS_EDGE,
-                    p.stabilize_video_overlays(),
-                ))
+            super::player_chrome::video_overlay_surface(div(), p, fill)
+                .bg(player_glass_gradient(fill, 0.91))
                 .track_focus(&self.menu_focus.scope)
                 .tab_stop(false)
                 .size_full()
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .rounded(px(16.))
+                .rounded(px(OSD_RADIUS))
                 .child(header)
                 .child(
                     content

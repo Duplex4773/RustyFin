@@ -99,8 +99,8 @@ fn floating(bounds: Bounds<Pixels>) -> Div {
 fn transport_button(id: &'static str, code: &'static str) -> Stateful<Div> {
     player_tip(icon_button_surface(id, icon(code, OSD_ICON)), id)
         .size(px(OSD_TARGET))
-        .text_color(rgb(0xffffff))
-        .hover(|d| d.bg(rgba(0xffffff2a)))
+        .text_color(rgb(BODY))
+        .hover(|d| d.bg(rgba(0xffffff2a)).text_color(rgb(TEXT)))
 }
 
 fn player_tip(button: Stateful<Div>, text: &'static str) -> Stateful<Div> {
@@ -486,7 +486,7 @@ impl Library {
                             thickness + 2.,
                             rgba(PLAYER_CLOCK_FILL),
                         );
-                        mark(left, width, thickness, rgba(0xffffff28));
+                        mark(left, width, thickness, rgba(0xffffff32));
                         if ranges.is_empty() {
                             mark(
                                 left + width * progress,
@@ -513,7 +513,7 @@ impl Library {
                         for chapter in chapters {
                             let x = left + width * chapter;
                             mark(x - px(2.), px(4.), 10., rgba(0x090a0fda));
-                            mark(x - px(1.), px(2.), 8., rgb(TEXT));
+                            mark(x - px(1.), px(2.), 8., rgb(BODY));
                         }
                         let x = left + width * progress;
                         if preview.is_some() {
@@ -628,7 +628,7 @@ impl Library {
                             .h_full()
                             .w(relative(value as f32))
                             .rounded_full()
-                            .bg(rgb(TEXT))
+                            .bg(rgb(BODY))
                             .child(
                                 div()
                                     .absolute()
@@ -718,7 +718,7 @@ impl Library {
         )
         .when(
             self.player.as_ref().is_some_and(|p| p.panel_open) && self.controls.menu == page,
-            |d| d.text_color(rgb(TEXT)),
+            |d| d.bg(rgba(0xffffff26)).text_color(rgb(TEXT)),
         )
         .on_click(cx.listener(move |s, _, w, cx| s.toggle_player_menu(page, w, cx)))
     }
@@ -871,9 +871,13 @@ impl Library {
                 transport_button(
                     if p.status.paused { "Play" } else { "Pause" },
                     if p.status.paused { "\u{f5b0}" } else { PAUSE },
-                ),
+                )
+                .bg(rgb(TEXT))
+                .text_color(rgb(BG))
+                .hover(|d| d.bg(rgb(0xe9edf3)).text_color(rgb(BG))),
                 &self.menu_focus.play_pause,
             )
+            .focus(|d| d.border_2().border_color(rgb(BG)))
             .on_click(cx.listener(|s, _, _, cx| s.control(None, cx))),
         );
         if p.seekable {
@@ -919,7 +923,7 @@ impl Library {
                         d.w_auto()
                             .px_2()
                             .gap_1()
-                            .child(label("Episodes", 13., TEXT))
+                            .child(label("Episodes", 13., BODY))
                     }),
             );
         }
@@ -955,16 +959,9 @@ impl Library {
             .child(playback)
             .child(utility);
         let stable = p.stabilize_video_overlays();
-        let dock = div()
-            .occlude()
+        let dock = video_overlay_surface(div().occlude(), p, PLAYER_DOCK_FILL)
             .rounded(px(OSD_RADIUS))
-            .border_1()
             .bg(player_dock_background())
-            .border_color(player_glass_edge(
-                PLAYER_TITLE_FILL,
-                PLAYER_GLASS_EDGE,
-                stable,
-            ))
             .when(
                 !stable && self.prefs.appearance.blur_player_dock && dock_backdrop_blur(),
                 |d| d.backdrop_blur(px(8.)),

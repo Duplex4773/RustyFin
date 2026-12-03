@@ -8,7 +8,7 @@ use std::collections::HashSet;
 const IDLE_DELAY: Duration = Duration::from_secs(120);
 const SLIDE_TIME: Duration = Duration::from_secs(12);
 const BLACK_DELAY: Duration = Duration::from_secs(300);
-pub(super) const DISSOLVE: Duration = Duration::from_millis(900);
+pub(super) const DISSOLVE: Duration = Duration::from_millis(1450);
 
 #[derive(Default)]
 pub(super) struct Gallery {

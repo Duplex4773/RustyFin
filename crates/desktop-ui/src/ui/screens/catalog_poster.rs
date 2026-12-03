@@ -64,8 +64,24 @@ struct PosterText {
 impl PosterText {
     fn new(key: PosterTextKey, w: &Window, cx: &App) -> Self {
         let width = Some(key.width);
-        let title = line(&key.title, 13., FontWeight::SEMIBOLD, TEXT, width, w, cx);
-        let subtitle = line(&key.subtitle, 11., FontWeight::NORMAL, META, width, w, cx);
+        let title = line(
+            &key.title,
+            CARD_TITLE_SIZE,
+            FontWeight::SEMIBOLD,
+            TEXT,
+            width,
+            w,
+            cx,
+        );
+        let subtitle = line(
+            &key.subtitle,
+            CARD_META_SIZE,
+            FontWeight::NORMAL,
+            META,
+            width,
+            w,
+            cx,
+        );
         let compact = key.width < px(155.);
         let labels = key
             .formats
@@ -167,17 +183,22 @@ impl PosterText {
             });
         }
         let caption = Bounds::new(
-            point(slot.left(), slot.bottom() + px(4.)),
-            size(slot.size.width, px(27.)),
+            point(slot.left(), slot.bottom() + px(CARD_CAPTION_GAP)),
+            size(slot.size.width, px(CARD_TITLE_LINE + CARD_META_LINE)),
         );
         if caption.intersects(&w.content_mask().bounds) {
             w.with_content_mask(Some(ContentMask { bounds: caption }), |w| {
-                let _ = self
-                    .title
-                    .paint(caption.origin, px(15.), TextAlign::Left, None, w, cx);
+                let _ = self.title.paint(
+                    caption.origin,
+                    px(CARD_TITLE_LINE),
+                    TextAlign::Left,
+                    None,
+                    w,
+                    cx,
+                );
                 let _ = self.subtitle.paint(
-                    caption.origin + point(px(0.), px(15.)),
-                    px(12.),
+                    caption.origin + point(px(0.), px(CARD_TITLE_LINE)),
+                    px(CARD_META_LINE),
                     TextAlign::Left,
                     None,
                     w,
@@ -195,7 +216,7 @@ fn paint_format_strip(
     cx: &mut App,
 ) {
     let compact = picture.size.width < px(155.);
-    let inset = px(if compact { 4. } else { 7. });
+    let inset = px(CARD_INSET);
     let pad = px(if compact { 3. } else { 4. });
     let origin = picture.origin + point(inset, inset);
     let width = labels
@@ -226,11 +247,14 @@ fn paint_format_strip(
     }
 }
 
-fn paint_progress(picture: Bounds<Pixels>, progress: f32, focus: f32, w: &mut Window) {
-    let height = px(2. + 2. * focus);
+fn paint_progress(picture: Bounds<Pixels>, progress: f32, w: &mut Window) {
+    let height = px(CARD_PROGRESS_HEIGHT);
     let track = Bounds::new(
-        point(picture.left() + px(6.), picture.bottom() - px(4.) - height),
-        size(picture.size.width - px(12.), height),
+        point(
+            picture.left() + px(CARD_INSET),
+            picture.bottom() - px(CARD_PROGRESS_BOTTOM) - height,
+        ),
+        size(picture.size.width - px(2. * CARD_INSET), height),
     );
     w.paint_quad(fill(track, rgba(0x000000aa)).corner_radii(px(1.5)));
     w.paint_quad(
@@ -284,7 +308,11 @@ impl Library {
                 community: None,
             }
         };
-        let score_bottom = if progress > 0. { 11. } else { 5. };
+        let score_bottom = if progress > 0. {
+            CARD_PROGRESS_BOTTOM + CARD_PROGRESS_HEIGHT + CARD_INSET
+        } else {
+            CARD_INSET
+        };
         let playable = item.playable();
         let resume = item.position() > 0;
         let mut overlay = div().absolute().top_0().left_0();
@@ -299,8 +327,8 @@ impl Library {
             overlay = overlay.child(
                 div()
                     .absolute()
-                    .top(px(3.))
-                    .right(px(3.))
+                    .top(px(CARD_INSET))
+                    .right(px(CARD_INSET))
                     .rounded_full()
                     .size(px(20.))
                     .flex()
@@ -314,13 +342,13 @@ impl Library {
         div()
             .relative()
             .w_full()
-            .h(height + px(31.))
+            .h(height + px(CARD_CAPTION_HEIGHT))
             .child(MotionFace {
                 active: selected,
                 pointer: true,
                 focus: None,
-                duration: (0.205, 0.175),
-                draw: Box::new(move |t, animate| {
+                duration: (0.16, 0.12),
+                draw: Box::new(move |t, _| {
                     let mut overlay = if t > 0. {
                         overlay.children(poster_scores(ratings, score_bottom))
                     } else {
@@ -330,8 +358,8 @@ impl Library {
                         overlay = overlay.child(
                             face_motion::action_reveal(t)
                                 .absolute()
-                                .left(px(6.))
-                                .bottom(px(score_bottom + 2.))
+                                .left(px(CARD_INSET))
+                                .bottom(px(score_bottom))
                                 .child(quick_play_button(&name, resume, on_play)),
                         );
                     }
@@ -339,7 +367,7 @@ impl Library {
                         |_, _, _| (),
                         move |bounds, _, w, cx| {
                             let slot = Bounds::new(bounds.origin, size(bounds.size.width, height));
-                            let picture = raised_bounds(slot, t, animate);
+                            let picture = slot;
                             if picture.intersects(&w.content_mask().bounds) {
                                 w.with_content_mask(Some(ContentMask { bounds: picture }), |w| {
                                     if let Some(image) = art {
@@ -362,7 +390,7 @@ impl Library {
                                         fill(picture, poster_scrim()).corner_radii(px(8.)),
                                     );
                                     if progress > 0. {
-                                        paint_progress(picture, progress, t, w);
+                                        paint_progress(picture, progress, w);
                                     }
                                 });
                             }
@@ -399,16 +427,6 @@ impl Library {
                                             edge,
                                             BorderStyle::Solid,
                                         ));
-                                        if selected {
-                                            w.paint_quad(quad(
-                                                picture.inset(px(2.)),
-                                                px(6.),
-                                                rgba(0),
-                                                px(1.),
-                                                rgba(0x090a0fda),
-                                                BorderStyle::Solid,
-                                            ));
-                                        }
                                         if t == 0. {
                                             text.paint_scores(picture, score_bottom, w, cx);
                                         }
@@ -422,23 +440,12 @@ impl Library {
                     .absolute()
                     .inset_0()
                     .size_full();
-                    let slot = Bounds::new(Point::default(), size(px(width), height));
-                    let art = raised_bounds(slot, t, animate);
                     div()
                         .relative()
                         .size_full()
-                        .when(t > 0., |d| {
-                            d.child(raised_art(div().rounded(px(8.)), art, t))
-                        })
                         .child(paint)
                         .when(missing || watched || t > 0., |d| {
-                            d.child(
-                                overlay
-                                    .left(art.left())
-                                    .top(art.top())
-                                    .w(art.size.width)
-                                    .h(art.size.height),
-                            )
+                            d.child(overlay.w_full().h(height))
                         })
                 }),
             })

@@ -48,7 +48,7 @@ impl Library {
         }
         let formats = self.formats.for_item(item)?;
         let compact = width < 155.;
-        let inset = px(if compact { 4. } else { 7. });
+        let inset = px(CARD_INSET);
         if !formats.mixed() {
             return Some(
                 strip(&formats, compact)?

@@ -145,6 +145,10 @@ impl Artwork {
         .filter_map(|(art, alpha)| self.get(art.clone()).map(|image| (image, alpha)))
     }
 
+    pub fn marquee_transition_start(&self) -> Option<Instant> {
+        self.marquee.started
+    }
+
     pub fn reset_marquee(&mut self) {
         self.marquee = MarqueeArtwork::default();
     }

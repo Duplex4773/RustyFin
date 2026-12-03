@@ -62,16 +62,28 @@ pub(super) fn tabular_font() -> Font {
 pub(super) const OSD_GLASS: u32 = (BG << 8) | 0xc7;
 const PLAYER_GLASS_INK: u32 = 0x0c0e13;
 pub(super) const PLAYER_GLASS_EDGE: u32 = 0xffffff30;
+pub(super) const PLAYER_DOCK_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0x87;
 pub(super) const PLAYER_TITLE_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xab;
 pub(super) const PLAYER_MENU_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xad;
 pub(super) const PLAYER_NOTICE_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xb8;
 pub(super) const PLAYER_DRAWER_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xd4;
 
 pub(super) fn player_dock_background() -> Background {
+    player_glass_gradient(PLAYER_DOCK_FILL, 0.74)
+}
+
+pub(super) fn player_glass_gradient(fill: u32, top: f32) -> Background {
+    let bottom = rgba(fill);
     linear_gradient(
         180.,
-        linear_color_stop(rgb(PLAYER_GLASS_INK).alpha(0.37), 0.),
-        linear_color_stop(rgb(0x0a0c10).alpha(0.49), 1.),
+        linear_color_stop(
+            Rgba {
+                a: bottom.a * top,
+                ..bottom
+            },
+            0.,
+        ),
+        linear_color_stop(bottom, 1.),
     )
 }
 
@@ -99,9 +111,9 @@ pub(super) const OSD_MARGIN_X: f32 = 24.;
 pub(super) const OSD_MARGIN_BOTTOM: f32 = 20.;
 pub(super) const OSD_TARGET: f32 = 36.;
 pub(super) const OSD_ICON: f32 = 20.;
-pub(super) const OSD_BUFFER: u32 = 0xffffff40;
-pub(super) const SEEK_TRACK: f32 = 4.;
-pub(super) const SEEK_TRACK_ACTIVE: f32 = 6.;
+pub(super) const OSD_BUFFER: u32 = 0xffffff48;
+pub(super) const SEEK_TRACK: f32 = 5.;
+pub(super) const SEEK_TRACK_ACTIVE: f32 = 7.;
 pub(super) const SEEK_THUMB: f32 = 12.;
 pub(super) const SERIES_MAX_WIDTH: f32 = 1600.;
 pub(super) const SERIES_SPLIT_MIN: f32 = 920.;
@@ -109,6 +121,14 @@ pub(super) const SIDEBAR_FRACTION: f32 = 0.32;
 pub(super) const SERIES_GAP_FRACTION: f32 = 0.03;
 pub(super) const EPISODE_IMAGE_WIDTH: f32 = 220.;
 pub(super) const CARD_TITLE_SIZE: f32 = 14.;
+pub(super) const CARD_META_SIZE: f32 = 12.;
+pub(super) const CARD_CAPTION_GAP: f32 = 5.;
+pub(super) const CARD_TITLE_LINE: f32 = 18.;
+pub(super) const CARD_META_LINE: f32 = 15.;
+pub(super) const CARD_CAPTION_HEIGHT: f32 = CARD_CAPTION_GAP + CARD_TITLE_LINE + CARD_META_LINE;
+pub(super) const CARD_INSET: f32 = 6.;
+pub(super) const CARD_PROGRESS_HEIGHT: f32 = 3.;
+pub(super) const CARD_PROGRESS_BOTTOM: f32 = 4.;
 pub(super) const EPISODE_TITLE_SIZE: f32 = 15.;
 
 pub(super) fn artwork_hero_scrim() -> Div {
@@ -168,14 +188,7 @@ pub(super) fn poster_scrim() -> Background {
 pub(super) fn poster_edge(frame: Div, selected: bool, radius: Pixels) -> Div {
     let frame = frame.rounded(radius);
     if selected {
-        frame.border_2().border_color(rgb(FOCUS)).child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded((radius - px(2.)).max(px(0.)))
-                .border_1()
-                .border_color(rgba(0x090a0fda)),
-        )
+        frame.border_2().border_color(rgb(FOCUS))
     } else {
         frame
             .border_1()
@@ -254,8 +267,8 @@ pub(crate) fn apply(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_GLASS_EDGE, PLAYER_TITLE_FILL,
-        hero_scrim_pixels, player_dock_background, player_glass_edge,
+        ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_DOCK_FILL, PLAYER_GLASS_EDGE,
+        PLAYER_TITLE_FILL, hero_scrim_pixels, player_dock_background, player_glass_edge,
     };
     use gpui::{linear_color_stop, linear_gradient, rgb, rgba};
 
@@ -283,12 +296,14 @@ mod tests {
     }
     #[test]
     fn player_dock_keeps_both_gradient_stops_translucent() {
+        let bottom = rgba(PLAYER_DOCK_FILL);
+        assert!(bottom.a < 0.60);
         assert_eq!(
             player_dock_background(),
             linear_gradient(
                 180.,
-                linear_color_stop(rgb(0x0c0e13).alpha(0.37), 0.),
-                linear_color_stop(rgb(0x0a0c10).alpha(0.49), 1.),
+                linear_color_stop(rgb(0x0c0e13).alpha(bottom.a * 0.74), 0.),
+                linear_color_stop(bottom, 1.),
             ),
         );
     }
