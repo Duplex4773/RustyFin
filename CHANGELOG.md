@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.72 - 2026-12-03
+
+- Fix Windows native Dolby Vision picture stalls after seeking in buffered video with embedded subtitles. Restart decoding at a video keyframe.
+
 ## 0.1.71 - 2026-12-03
 
 - Improve frame pacing and audio sync during high-frame-rate Linux Wayland playback with direct decoder buffers. Use compositor presentation feedback to synchronize PCM audio and retain the embedded renderer as a fallback.

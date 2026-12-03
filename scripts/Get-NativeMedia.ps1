@@ -1,4 +1,7 @@
-param([string]$OutputDirectory = (Join-Path $PSScriptRoot '..\target\debug'))
+param(
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\target\debug'),
+    [switch]$TestPacketCache
+)
 
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path (Join-Path $PSScriptRoot '..\native')).Path
@@ -25,6 +28,19 @@ try {
     $sources = @('source.cpp','video_type.cpp','bitstream.cpp','input.cpp') | ForEach-Object { Resolve-Path -LiteralPath (Join-Path $source $_) -Relative }
     & cl.exe /nologo /std:c++20 /permissive- /EHsc /bigobj /MD /O2 /LD /DNOMINMAX /Iinclude @sources /Fe:rustyfin-media.dll /link /DEBUG:NONE "/LIBPATH:$libs" avcodec.lib avformat.lib avutil.lib swresample.lib shlwapi.lib mfplat.lib mfuuid.lib mf.lib ole32.lib ksuser.lib uuid.lib windowsapp.lib
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the RustyFin Media Foundation source.' }
+    if ($TestPacketCache) {
+        $test = Join-Path $source 'tests\packet_cache.cpp'
+        & cl.exe /nologo /std:c++20 /permissive- /EHsc /MD /DNOMINMAX /Iinclude $test /Fe:packet-cache-test.exe /link "/LIBPATH:$libs" avcodec.lib avutil.lib windowsapp.lib
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the packet cache test.' }
+        $previousPath = $env:PATH
+        try {
+            $env:PATH = "$libs;$previousPath"
+            & .\packet-cache-test.exe
+            if ($LASTEXITCODE -ne 0) { throw 'The packet cache test failed.' }
+        } finally {
+            $env:PATH = $previousPath
+        }
+    }
     [IO.Directory]::CreateDirectory($destination) | Out-Null
     foreach ($name in @('avcodec-62.dll','avformat-62.dll','avutil-60.dll','swresample-6.dll')) {
         Copy-Item -LiteralPath (Join-Path $libs $name) -Destination $destination -Force

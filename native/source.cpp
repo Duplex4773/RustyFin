@@ -303,7 +303,7 @@ class Source : public std::enable_shared_from_this<Source>
         if (at - trimmed_at < ticks.den)
             return;
         trimmed_at = at;
-        if (const auto key = video_q.keyframe_at(at - rewind_ticks, video_q.cursor); key && *key > 0)
+        if (const auto key = video_q.keyframe_at(video, at - rewind_ticks, video_q.cursor); key && *key > 0)
         {
             const auto begin = video_q.packets[*key].time;
             audio_q.trim(audio_q.audio_at(begin, audio_q.cursor), queued);
@@ -317,7 +317,7 @@ class Source : public std::enable_shared_from_this<Source>
         std::lock_guard lock(queue_mutex);
         if (state->buffered.end_at(position / 1e7) < 0.)
             return false;
-        const auto key = video_q.keyframe_at(position, video_q.packets.size());
+        const auto key = video_q.keyframe_at(video, position, video_q.packets.size());
         if (!key)
             return false;
         const auto begin = video_q.packets[*key].time;

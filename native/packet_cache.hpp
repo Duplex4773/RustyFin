@@ -131,15 +131,16 @@ struct PacketQueue
         return result;
     }
 
-    // Keep the preceding keyframe and its decode dependencies. Video PTS
-    // need not be in presentation order, so inspect keyframes only.
-    std::optional<size_t> keyframe_at(int64_t time, size_t limit) const
+    // The video queue also holds subtitle packets, which can be marked as
+    // keyframes. Use only keyframes from the requested stream.
+    std::optional<size_t> keyframe_at(int stream, int64_t time, size_t limit) const
     {
         std::optional<size_t> result;
         for (size_t i = 0; i < limit; ++i)
         {
             const auto &entry = packets[i];
-            if ((entry.packet->flags & AV_PKT_FLAG_KEY) && entry.time != AV_NOPTS_VALUE &&
+            if (entry.packet->stream_index == stream && (entry.packet->flags & AV_PKT_FLAG_KEY) &&
+                entry.time != AV_NOPTS_VALUE &&
                 entry.time <= time && (!result || entry.time >= packets[*result].time))
                 result = i;
         }
