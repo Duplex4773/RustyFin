@@ -114,7 +114,10 @@ impl Library {
                     .filter(|(id, _)| *id == d.storage_key());
                 let ready = d.ready(profile);
                 let paused = d.paused(profile);
-                let status = if ready {
+                let available = d.destination_available(profile);
+                let status = if !available {
+                    "Download folder unavailable".into()
+                } else if ready {
                     format!("Available offline · {}", d.format)
                 } else if let Some((_, transfer)) = active {
                     let done = transfer.received.load(Ordering::Relaxed);
@@ -192,7 +195,7 @@ impl Library {
                             cx.listener(move |s, _, w, cx| s.play_download(target.clone(), w, cx)),
                         ),
                     );
-                } else {
+                } else if available {
                     row = row.child(
                         pill(
                             ("download-pause", i),

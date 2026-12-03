@@ -30,6 +30,54 @@ impl Drop for Downloads {
     }
 }
 impl Library {
+    pub(super) fn choose_download_destination(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let Some(profile) = self.downloads.profile.clone() else {
+            return;
+        };
+        let current = self.prefs.download_destination.clone();
+        let selected = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose download folder".into()),
+        });
+        cx.spawn_in(w, async move |view, cx| {
+            let destination = async {
+                let Some(path) = selected.await??.and_then(|paths| paths.into_iter().next()) else {
+                    return Ok(None);
+                };
+                let profile = profile.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        crate::jellyfin::offline::prepare_download_destination(&profile, &path)?;
+                        Ok::<_, anyhow::Error>(Some(path))
+                    })
+                    .await
+            }
+            .await;
+            let _ = view.update(cx, |s, cx| {
+                if s.downloads.profile.as_ref() != Some(&profile)
+                    || s.prefs.download_destination != current
+                {
+                    return;
+                }
+                match destination {
+                    Ok(Some(path)) => {
+                        s.update_settings(cx, |settings| {
+                            settings.download_destination = Some(path)
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        s.message = format!("Could not use this download folder. {error:#}");
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn open_downloads(&mut self) {
         self.downloads = Downloads::default();
         if let Some(server) = &self.server

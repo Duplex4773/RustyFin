@@ -8,7 +8,11 @@ use rustyfin_core::{
     session::ResumeRewind,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, num::NonZeroU32, path::Path};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+};
 
 /// Desktop runtime settings, stored in the shared profile format.
 #[derive(Clone, Serialize, Deserialize)]
@@ -26,6 +30,7 @@ pub struct DesktopSettings {
     pub rotate: bool,
     pub anime_sync: bool,
     pub download_transcode_codec: TranscodeCodec,
+    pub download_destination: Option<PathBuf>,
     pub shortcuts: BTreeMap<String, String>,
     pub home: HomePreferences,
 }
@@ -103,6 +108,7 @@ impl From<ProfilePreferences> for DesktopSettings {
             rotate,
             anime_sync,
             download_transcode_codec,
+            download_destination,
             shortcuts,
             home,
         } = profile;
@@ -143,6 +149,7 @@ impl From<ProfilePreferences> for DesktopSettings {
             rotate,
             anime_sync,
             download_transcode_codec,
+            download_destination,
             shortcuts,
             home,
         }
@@ -180,6 +187,7 @@ impl From<DesktopSettings> for ProfilePreferences {
             rotate: settings.rotate,
             anime_sync: settings.anime_sync,
             download_transcode_codec: settings.download_transcode_codec,
+            download_destination: settings.download_destination,
             shortcuts: settings.shortcuts,
             home: settings.home,
         }
@@ -217,6 +225,8 @@ impl DesktopSettings {
     pub fn restore_device_settings(&mut self, current: &Self) {
         self.discord_app.clone_from(&current.discord_app);
         self.anime_sync = current.anime_sync;
+        self.download_destination
+            .clone_from(&current.download_destination);
     }
 }
 
@@ -279,6 +289,7 @@ mod tests {
         desktop.home.featured.colour_intensity = ArtworkColourIntensity::Bold;
         desktop.discord_app = Some("device-setting".into());
         desktop.anime_sync = true;
+        desktop.download_destination = Some(dir.path().join("Media"));
         preferences::save(&path, &desktop).unwrap();
         assert!(
             preferences::load::<DesktopSettings>(&path)
@@ -297,10 +308,12 @@ mod tests {
         );
         assert!(wire.discord_app.is_none());
         assert!(!wire.anime_sync);
+        assert!(wire.download_destination.is_none());
 
         let mut restored = DesktopSettings::import(&backup).unwrap();
         restored.restore_device_settings(&desktop);
         assert_eq!(restored.discord_app, desktop.discord_app);
+        assert_eq!(restored.download_destination, desktop.download_destination);
         assert!(restored.anime_sync);
         assert!(!restored.playback.autoplay);
         assert!(restored.video.transcoding.force_hevc);

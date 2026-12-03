@@ -37,13 +37,26 @@ impl CredentialStore for Vault {
 
 #[test]
 fn automatic_downloads_are_marked_and_manually_saving_the_same_copy_protects_it() -> Result<()> {
-    use rustyfin_core::{downloads, jellyfin::offline::Transfer};
+    use rustyfin_core::{
+        downloads,
+        jellyfin::offline::{Transfer, prepare_download_destination},
+    };
     use std::sync::atomic::AtomicBool;
 
     let fixture = Fixture::start()?;
     let temp = tempfile::tempdir()?;
     let west = fixture_login(&fixture, temp.path(), "west")?;
     let profile = west.profile_path()?;
+    let folder = temp.path().join("media");
+    std::fs::create_dir(&folder)?;
+    prepare_download_destination(&profile, &folder)?;
+    preferences::save(
+        &profile.join("preferences.json"),
+        &Preferences {
+            download_destination: Some(folder.clone()),
+            ..Default::default()
+        },
+    )?;
     let series = west.item("series")?;
     let rules = downloads::save_rule_with_cleanup(&profile, &[], &series, 1, false, true)?;
     let records = downloads::refresh_rules(&west, &rules, &AtomicBool::new(false))?;
@@ -53,10 +66,94 @@ fn automatic_downloads_are_marked_and_manually_saving_the_same_copy_protects_it(
     assert!(queued.automatic());
     west.transfer(queued, &Transfer::default())?;
     assert!(queued.ready(&profile));
+    let (_, local, _) = queued.local(&profile)?;
+    assert!(local.url.to_file_path().unwrap().starts_with(&folder));
+    drop(local);
     let saved = west.add_download(&queued.item, &MediaChoice::default())?;
     assert_eq!(saved.storage_key(), queued.storage_key());
     assert!(!saved.automatic() && saved.ready(&profile));
     assert!(!rustyfin_core::jellyfin::offline::Download::list(&profile)?[0].automatic());
+    Ok(())
+}
+
+#[test]
+fn new_download_destinations_keep_existing_media_and_account_ownership() -> Result<()> {
+    use rustyfin_core::{
+        downloads,
+        jellyfin::offline::{Download, Transfer, prepare_download_destination},
+    };
+    use std::fs;
+
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let west = fixture_login(&fixture, temp.path(), "west")?;
+    let east = fixture_login(&fixture, temp.path(), "east")?;
+    let west_profile = west.profile_path()?;
+    let east_profile = east.profile_path()?;
+    let choice = MediaChoice::default();
+    let legacy = west.add_download(&west.item("episode-1")?, &choice)?;
+    west.transfer(&legacy, &Transfer::default())?;
+    let legacy_media = legacy.dir(&west_profile).join("original");
+    assert!(legacy_media.is_file());
+
+    let folder = temp.path().join("More media");
+    fs::create_dir(&folder)?;
+    for profile in [&west_profile, &east_profile] {
+        prepare_download_destination(profile, &folder)?;
+        preferences::save(
+            &profile.join("preferences.json"),
+            &Preferences {
+                download_destination: Some(folder.clone()),
+                ..Default::default()
+            },
+        )?;
+    }
+    let item = west.item("episode-2")?;
+    let saved = west.add_download(&item, &choice)?;
+    saved.set_paused(&west_profile, true)?;
+    let east_saved = east.add_download(&east.item("episode-2")?, &choice)?;
+    preferences::save(
+        &west_profile.join("preferences.json"),
+        &Preferences::default(),
+    )?;
+    saved.set_paused(&west_profile, false)?;
+    let records = Download::list(&west_profile)?;
+    let saved = downloads::next_transfer(&records, &west_profile).unwrap();
+    west.transfer(saved, &Transfer::default())?;
+    east.transfer(&east_saved, &Transfer::default())?;
+    assert!(legacy_media.is_file());
+    assert!(!saved.dir(&west_profile).join("original").exists());
+    saved.progress(&west_profile, 40_000_000, false)?;
+    let (offline, local, _) = saved.local(&west_profile)?;
+    let west_media = local.url.to_file_path().unwrap();
+    drop(local);
+    let (_, local, _) = east_saved.local(&east_profile)?;
+    let east_media = local.url.to_file_path().unwrap();
+    drop(local);
+    assert!(west_media.starts_with(&folder) && east_media.starts_with(&folder));
+    assert_ne!(west_media, east_media);
+    assert_eq!(offline.position(), 40_000_000);
+
+    let disconnected = temp.path().join("Disconnected drive");
+    fs::rename(&folder, &disconnected)?;
+    fs::create_dir(&folder)?;
+    assert!(!saved.destination_available(&west_profile));
+    assert!(downloads::next_transfer(&records, &west_profile).is_none());
+    assert!(saved.remove_local(&west_profile).is_err());
+    assert!(!saved.removed(&west_profile));
+    assert!(legacy.ready(&west_profile));
+    fs::remove_dir(&folder)?;
+    fs::rename(&disconnected, &folder)?;
+
+    saved.remove_local(&west_profile)?;
+    assert!(!west_media.exists() && east_media.is_file());
+    let requeued = west.add_download(&item, &choice)?;
+    west.transfer(&requeued, &Transfer::default())?;
+    assert!(requeued.dir(&west_profile).join("original").is_file());
+    assert_eq!(
+        requeued.item_with_progress(&west_profile)?.position(),
+        40_000_000
+    );
     Ok(())
 }
 

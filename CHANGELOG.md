@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.85 - 2026-12-03
+
+- Choose the folder or drive for new desktop downloads in Settings. Existing downloads and their offline progress remain available.
+
 ## 0.1.84 - 2026-12-03
 
 - Advance the shared version for the Windows x64 GitHub Releases updater rehearsal.

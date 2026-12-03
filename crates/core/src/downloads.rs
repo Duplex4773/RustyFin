@@ -109,9 +109,12 @@ pub fn pending(records: &[Download], profile: &Path) -> Vec<Download> {
         .collect()
 }
 pub fn next_transfer<'a>(records: &'a [Download], profile: &Path) -> Option<&'a Download> {
-    records
-        .iter()
-        .find(|d| !d.ready(profile) && !d.removed(profile) && !d.paused(profile))
+    records.iter().find(|d| {
+        !d.removed(profile)
+            && !d.paused(profile)
+            && d.destination_available(profile)
+            && !d.ready(profile)
+    })
 }
 pub fn save_rule(
     profile: &Path,

@@ -90,6 +90,7 @@ impl DownloadQuality {
 }
 
 const AUDIO_BITRATE: u32 = 160_000;
+const DOWNLOAD_FOLDER: &str = "RustyFin Downloads";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Download {
@@ -109,6 +110,8 @@ pub struct Download {
     pinned: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replaces: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<PathBuf>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct PartialFile {
@@ -138,6 +141,56 @@ fn expected_bytes(received: u64, response_total: Option<u64>, source_size: Optio
     received > 0
         && response_total.is_none_or(|total| total == received)
         && source_size.is_none_or(|size| size == received)
+}
+
+/// Prepare the profile's writable media folder inside a user-selected directory.
+pub fn prepare_download_destination(profile: &Path, destination: &Path) -> Result<()> {
+    ensure!(
+        destination.is_absolute() && destination.is_dir(),
+        "Choose an existing download folder."
+    );
+    let root = destination.join(DOWNLOAD_FOLDER);
+    let folder = destination_folder(profile, destination)?;
+    create_directory(&root).context("Could not create the RustyFin Downloads folder.")?;
+    create_directory(&folder).context("Could not create the download folder for this profile.")?;
+    tempfile::NamedTempFile::new_in(&folder)
+        .and_then(|test| test.close())
+        .context("RustyFin cannot write to this download destination.")?;
+    Ok(())
+}
+
+fn destination_folder(profile: &Path, destination: &Path) -> Result<PathBuf> {
+    ensure!(
+        destination.is_absolute(),
+        "The download destination must be an absolute path."
+    );
+    let account = profile.file_name().context("Invalid download profile.")?;
+    Ok(destination.join(DOWNLOAD_FOLDER).join(account))
+}
+
+fn available_destination(profile: &Path, destination: &Path) -> Result<PathBuf> {
+    let folder = destination_folder(profile, destination)?;
+    ensure!(
+        folder.is_dir(),
+        "Download destination “{}” is unavailable. Reconnect the drive or choose a folder in Settings.",
+        destination.display()
+    );
+    Ok(folder)
+}
+
+fn create_directory(path: &Path) -> std::io::Result<()> {
+    match fs::create_dir(path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        result => result,
+    }
+}
+
+fn current_download_destination(profile: &Path) -> Result<Option<PathBuf>> {
+    let settings: preferences::Preferences = preferences::load(&profile.join("preferences.json"))?;
+    if let Some(destination) = settings.download_destination.as_deref() {
+        available_destination(profile, destination)?;
+    }
+    Ok(settings.download_destination)
 }
 
 impl Download {
@@ -174,6 +227,20 @@ impl Download {
     pub fn dir(&self, profile: &Path) -> PathBuf {
         profile.join("downloads").join(self.storage_key())
     }
+
+    fn media_dir(&self, profile: &Path) -> Result<PathBuf> {
+        match self.destination.as_deref() {
+            Some(destination) => {
+                Ok(available_destination(profile, destination)?.join(self.storage_key()))
+            }
+            None => Ok(self.dir(profile)),
+        }
+    }
+
+    pub fn destination_available(&self, profile: &Path) -> bool {
+        self.media_dir(profile).is_ok()
+    }
+
     // All renditions of an edition share the original progress journal.
     fn progress_dir(&self, profile: &Path) -> PathBuf {
         profile
@@ -186,11 +253,12 @@ impl Download {
     }
 
     pub fn ready(&self, profile: &Path) -> bool {
-        self.dir(profile).join("original").is_file()
+        self.media_dir(profile)
+            .is_ok_and(|dir| dir.join("original").is_file())
     }
     /// Inspect an existing file without deleting or rewriting downloaded media.
     pub fn integrity(&self, profile: &Path) -> Result<LocalIntegrity> {
-        let file = self.dir(profile).join("original");
+        let file = self.media_dir(profile)?.join("original");
         let meta = match fs::metadata(file) {
             Ok(meta) if meta.is_file() => meta,
             Ok(_) => return Ok(LocalIntegrity::Missing),
@@ -294,7 +362,8 @@ impl Download {
         let lock = transfer_lock(&dir)?;
         lock.try_lock()
             .context("Stop playback or pause the transfer before removing this download.")?;
-        self.remove_files(profile)
+        let record: Self = serde_json::from_reader(File::open(dir.join("metadata.json"))?)?;
+        record.remove_files(profile)
     }
 
     pub(crate) fn remove_replaced(&self, profile: &Path, replacement: &Self) -> Result<()> {
@@ -326,17 +395,18 @@ impl Download {
     }
 
     fn remove_files(&self, profile: &Path) -> Result<()> {
+        let media = self.media_dir(profile)?;
         let dir = self.dir(profile);
         self.set_paused(profile, true)?;
-        for name in [
-            "original",
-            "partial",
-            "subtitles.vtt",
-            "partial.json",
-            "cover.jpg",
-            "lyrics.json",
-        ] {
-            if let Err(e) = fs::remove_file(dir.join(name))
+        for path in ["original", "partial"]
+            .map(|name| media.join(name))
+            .into_iter()
+            .chain(
+                ["subtitles.vtt", "partial.json", "cover.jpg", "lyrics.json"]
+                    .map(|name| dir.join(name)),
+            )
+        {
+            if let Err(e) = fs::remove_file(path)
                 && e.kind() != ErrorKind::NotFound
             {
                 return Err(e.into());
@@ -397,11 +467,11 @@ impl Download {
 
     pub fn local(&self, profile: &Path) -> Result<(Item, OriginalPlayback, String)> {
         let dir = self.dir(profile);
-        let file = dir.join("original");
         let lease = transfer_lock(&dir)?;
         lease
             .try_lock_shared()
             .context("This download is being updated.")?;
+        let file = self.media_dir(profile)?.join("original");
         ensure!(file.is_file(), "This download is incomplete.");
         let item = self.item_with_progress(profile)?;
         let sub = dir.join("subtitles.vtt");
@@ -635,11 +705,21 @@ impl Server {
         if path.is_file() {
             let mut record: Download = serde_json::from_reader(File::open(&path)?)?;
             record.item.origin.clone_from(&item.origin);
-            if !automatic && record.automatic {
+            let removed = !automatic && record.removed(&profile);
+            // Keep the transfer and playback lock held while assigning a new location.
+            let _transfer = if removed {
+                let lock = transfer_lock(&folder)?;
+                lock.try_lock().context("This download is still in use.")?;
+                record.destination = current_download_destination(&profile)?;
+                Some(lock)
+            } else {
+                None
+            };
+            if !automatic && (record.automatic || removed) {
                 record.automatic = false;
                 preferences::save(&path, &record)?;
             }
-            if !automatic && record.removed(&profile) {
+            if removed {
                 fs::remove_file(folder.join("removed"))?;
                 record.set_paused(&profile, false)?;
             }
@@ -678,6 +758,7 @@ impl Server {
             automatic,
             pinned: false,
             replaces,
+            destination: current_download_destination(&profile)?,
             item,
             source,
             subtitle,
@@ -751,10 +832,18 @@ impl Server {
         let lock = transfer_lock(&dir)?;
         lock.try_lock()
             .context("Another RustyFin window is downloading this version.")?;
+        let mut record: Download = serde_json::from_reader(File::open(dir.join("metadata.json"))?)?;
+        record.restore_owner(&profile);
+        let d = &record;
+        if d.removed(&profile) || d.paused(&profile) {
+            return Ok(());
+        }
         if d.ready(&profile) {
             return Ok(());
         }
-        let part = dir.join("partial");
+        let media = d.media_dir(&profile)?;
+        create_directory(&media).context("Could not create the media folder for this download.")?;
+        let part = media.join("partial");
         let meta = dir.join("partial.json");
         let prior: PartialFile = preferences::load(&meta)?;
         let existing = fs::metadata(&part).map_or(0, |m| m.len());
@@ -888,7 +977,7 @@ impl Server {
         {
             preferences::save(&dir.join("lyrics.json"), &lines)?;
         }
-        fs::rename(part, dir.join("original"))?;
+        fs::rename(part, media.join("original"))?;
         Ok(())
     }
     pub fn sync_downloads(&self, downloads: &[Download]) -> Result<()> {

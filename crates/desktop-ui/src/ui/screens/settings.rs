@@ -457,6 +457,10 @@ impl Library {
                 }
             })),
         ]);
+        let download_destination = self.prefs.download_destination.as_ref().map_or_else(
+            || "Default app storage".into(),
+            |path| path.display().to_string(),
+        );
         let downloads = rows([self
             .settings_row(
                 cx,
@@ -467,6 +471,43 @@ impl Library {
                 SettingAdornment::Navigate,
             )
             .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)))])
+        .when(self.downloads.profile.is_some(), |group| {
+            group
+                .child(
+                    self.settings_row(
+                        cx,
+                        "choose-download-destination",
+                        "\u{e8b7}",
+                        "Download destination",
+                        download_destination,
+                        SettingAdornment::Action,
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.choose_download_destination(w, cx))),
+                )
+                .child(
+                    div()
+                        .px(px(13.))
+                        .pb_2()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(label(
+                            "New downloads use the selected folder. Existing downloads stay where they are.",
+                            14.,
+                            BODY,
+                        ))
+                        .when(self.prefs.download_destination.is_some(), |row| {
+                            row.child(
+                                div().child(
+                                    self.settings_choice(cx, "reset-download-destination", "Use default folder", false)
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.update_settings(cx, |settings| settings.download_destination = None);
+                                        })),
+                                ),
+                            )
+                        }),
+                )
+        })
         .child(
             div()
                 .px(px(13.))

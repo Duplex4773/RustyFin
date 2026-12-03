@@ -265,6 +265,8 @@ pub struct Preferences {
     pub remote_streaming_bitrate: Option<std::num::NonZeroU32>,
     pub transcode_codec: crate::jellyfin::TranscodeCodec,
     pub download_transcode_codec: crate::jellyfin::TranscodeCodec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_destination: Option<PathBuf>,
     /// None reads ahead to the end of a finite title.
     #[serde(alias = "windows_buffer_seconds")]
     pub playback_buffer_seconds: Option<u32>,
@@ -301,6 +303,7 @@ impl Default for Preferences {
             remote_streaming_bitrate: None,
             transcode_codec: Default::default(),
             download_transcode_codec: crate::jellyfin::offline::DownloadQuality::DEFAULT_CODEC,
+            download_destination: None,
             playback_buffer_seconds: Some(DEFAULT_BUFFER_SECONDS),
             mel_to_81: true,
             shortcuts: Default::default(),
@@ -655,14 +658,17 @@ impl Preferences {
         Self {
             discord_app: None,
             anime_sync: false,
+            download_destination: None,
             ..self.clone()
         }
     }
 
-    /// Retain local service settings when applying a portable backup.
+    /// Retain device settings when applying a portable backup.
     pub fn restore_device_settings(&mut self, current: &Self) {
         self.discord_app.clone_from(&current.discord_app);
         self.anime_sync = current.anime_sync;
+        self.download_destination
+            .clone_from(&current.download_destination);
     }
 
     pub fn export(&self, path: &Path) -> Result<()> {
