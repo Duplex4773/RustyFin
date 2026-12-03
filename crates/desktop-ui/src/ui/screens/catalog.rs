@@ -193,6 +193,12 @@ impl Library {
     ) -> Div {
         let focused = self.keyboard && self.focus.is_focused(w);
         let animate = scrolling::animations_enabled(cx);
+        let preview = self.catalog_preview_visible();
+        let click_selects_preview = preview
+            && !matches!(
+                &self.state.screen,
+                Screen::Library(Tab::Browse, query) if matches!(query.kind, "Movie" | "Series")
+            );
         let mut line = div()
             .size_full()
             .flex()
@@ -201,7 +207,6 @@ impl Library {
         for i in indices {
             line = if let Some(item) = self.state.wall.item(i) {
                 let id = ("poster", i).into();
-                let preview = self.catalog_preview_visible();
                 let selected = (focused || preview) && self.state.selection == i;
                 let mut face = self.catalog_face(
                     item,
@@ -251,7 +256,7 @@ impl Library {
                         }),
                     )
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                        if preview && e.click_count() == 1 && !e.is_keyboard() {
+                        if click_selects_preview && e.click_count() == 1 && !e.is_keyboard() {
                             s.state.selection = i;
                             s.state.wall.rail_focus = None;
                             s.state.wall.needs_prefetch = true;

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.77 - 2026-12-03
+
+- Open Details on a single click in Movies and Shows. The poster's Play and Resume buttons still start playback directly.
+
 ## 0.1.76 - 2026-12-03
 
 - Wrap Discover Featured synopses to the available width, use more lines on taller layouts, and show an ellipsis when the preview runs out of room.
