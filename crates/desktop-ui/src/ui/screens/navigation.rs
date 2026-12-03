@@ -11,22 +11,24 @@ const COPPER: u32 = 0xeda36f;
 
 #[derive(Clone, Copy)]
 struct NavStyle {
+    size: NavSize,
     accent: Rgba,
     glass_tint: Option<Rgba>,
 }
 
 impl NavStyle {
     fn group(self) -> Div {
+        let size = self.size;
         div()
             .flex_none()
-            .h(px(BUTTON_HEIGHT + 2. * GROUP_INSET))
+            .h(px(size.scale(BUTTON_HEIGHT + 2. * GROUP_INSET)))
             .flex()
             .items_center()
-            .gap(px(TAB_GAP))
-            .px(px(GROUP_INSET - 1.))
+            .gap(px(size.scale(TAB_GAP)))
+            .px(px(size.scale(GROUP_INSET) - 1.))
             .border_1()
             .border_color(rgba(0))
-            .rounded(px(12.))
+            .rounded(px(size.scale(12.)))
             .when_some(self.glass_tint, |d, tint| {
                 let top = rgb(0x191b20).blend(Rgba { a: 0.13, ..tint });
                 let bottom = rgb(0x111217).blend(Rgba { a: 0.07, ..tint });
@@ -70,18 +72,19 @@ struct Link {
 }
 
 fn nav_button(id: ElementId, width: f32, active: bool, style: NavStyle) -> Stateful<Div> {
+    let size = style.size;
     div()
         .id(id)
         .focusable()
         .tab_stop(true)
         .flex_none()
         .w(px(width))
-        .h(px(BUTTON_HEIGHT))
+        .h(px(size.scale(BUTTON_HEIGHT)))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(7.))
-        .px(px(6.))
+        .gap(px(size.scale(7.)))
+        .px(px(size.scale(6.)))
         .rounded_md()
         .border_1()
         .border_color(rgba(0))
@@ -107,10 +110,10 @@ fn nav_button(id: ElementId, width: f32, active: bool, style: NavStyle) -> State
                     .child(
                         div()
                             .absolute()
-                            .bottom(px(2.))
+                            .bottom(px(size.scale(2.)))
                             .left(edge)
                             .right(edge)
-                            .h(px(2.))
+                            .h(px(size.scale(2.)))
                             .rounded_full()
                             .bg(Rgba {
                                 a: t,
@@ -152,7 +155,7 @@ impl Link {
             .child(
                 svg()
                     .path(self.glyph)
-                    .size(px(17.))
+                    .size(px(style.size.scale(17.)))
                     .flex_none()
                     .text_color(rgb(if self.active { TEXT } else { BODY })),
             )
@@ -161,7 +164,7 @@ impl Link {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(px(style.size.scale(13.)))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(self.name.clone()),
                 )
@@ -178,7 +181,10 @@ impl Link {
 
 impl Library {
     pub(super) fn top_navigation(&self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let width = f32::from(w.viewport_size().width);
+        let viewport_width = w.viewport_size().width;
+        let width = f32::from(viewport_width);
+        let nav_size = NavSize::for_width(viewport_width);
+        let button_height = nav_size.scale(BUTTON_HEIGHT);
         let screen = &self.state.screen;
         let scroll = self.state.page_scroll();
         let distance = (f32::from(w.viewport_size().height) * 0.32).clamp(120., 320.);
@@ -205,6 +211,7 @@ impl Library {
         let palette = self.artwork.glass.featured_accent();
         let glass = self.prefs.appearance.artwork_glass_navigation;
         let style = NavStyle {
+            size: nav_size,
             accent: if self.prefs.appearance.artwork_accent_colours {
                 palette.unwrap_or_else(|| rgb(COPPER))
             } else {
@@ -212,8 +219,10 @@ impl Library {
             },
             glass_tint: glass.then(|| palette.unwrap_or_else(|| rgb(COPPER))),
         };
-        let home = nav_button("nav-home".into(), BRAND_WIDTH, false, style)
-            .child(crate::navigation_icons::waterline(96., 24.));
+        let brand_width = nav_size.scale(BRAND_WIDTH);
+        let home = nav_button("nav-home".into(), brand_width, false, style).child(
+            crate::navigation_icons::waterline(nav_size.scale(96.), nav_size.scale(24.)),
+        );
         let mut tabs = vec![
             Link::new(
                 "Discover",
@@ -273,8 +282,8 @@ impl Library {
             titlebar::BUTTONS_WIDTH
         };
         let gutter = inset + margin * floating;
-        let vertical_padding = (NAV_HEIGHT - BUTTON_HEIGHT) / 2.;
-        let button_top = NAV_TOP_INSET * floating + vertical_padding;
+        let vertical_padding = (nav_size.height() - button_height) / 2.;
+        let button_top = nav_size.top_inset() * floating + vertical_padding;
         let drag_width = if titlebar::visible(w) {
             titlebar::MIN_DRAG_WIDTH
         } else {
@@ -282,8 +291,8 @@ impl Library {
         };
         let space_for = |gutter| NavSpace {
             width,
-            left: gutter + BRAND_WIDTH,
-            right: gutter + controls_width + TOOLS_WIDTH,
+            left: gutter + brand_width,
+            right: gutter + controls_width + nav_size.scale(TOOLS_WIDTH),
             after_min: drag_width,
         };
         // Explicit spacers give Windows caption hitboxes between the clickable controls.
@@ -292,16 +301,20 @@ impl Library {
         let mut overflow = Vec::new();
         // Fit the same tabs while scrolling between the floating and docked positions.
         let budget = space_for(inset + margin).tab_budget();
-        let mut tabs_width = MORE_WIDTH + 2. * GROUP_INSET;
+        let more_width = nav_size.scale(MORE_WIDTH);
+        let tab_gap = nav_size.scale(TAB_GAP);
+        let mut tabs_width = more_width + 2. * nav_size.scale(GROUP_INSET);
         for (i, link) in tabs.into_iter().enumerate() {
             // The fixed shortcuts have distinct icons. Keep user-defined library names legible.
-            let show_name = budget >= 530. || i >= 3 || (i == 0 && budget >= 260.);
+            let show_name = budget >= nav_size.scale(530.)
+                || i >= 3
+                || (i == 0 && budget >= nav_size.scale(260.));
             let tab_width = if show_name {
-                (40. + link.name.chars().count() as f32 * 7.).clamp(70., 158.)
+                nav_size.scale((40. + link.name.chars().count() as f32 * 7.).clamp(70., 158.))
             } else {
-                BUTTON_HEIGHT
+                button_height
             };
-            if tabs_width + tab_width + TAB_GAP <= budget && overflow.is_empty() {
+            if tabs_width + tab_width + tab_gap <= budget && overflow.is_empty() {
                 tab_group = tab_group.child(link.button(
                     ("nav-tab", i).into(),
                     tab_width,
@@ -309,7 +322,7 @@ impl Library {
                     style,
                     cx,
                 ));
-                tabs_width += tab_width + TAB_GAP;
+                tabs_width += tab_width + tab_gap;
             } else {
                 overflow.push(link);
             }
@@ -364,11 +377,11 @@ impl Library {
         let active = overflow.iter().any(|link| link.active);
         let more = ElementId::from("more-navigation");
         let open = self.popup_menu.as_ref().is_some_and(|(id, _)| *id == more);
-        let more_button = nav_button(more.clone(), MORE_WIDTH, active, style)
+        let more_button = nav_button(more.clone(), more_width, active, style)
             .when(open, |d| d.bg(rgb(SELECTED)))
-            .text_size(px(14.))
+            .text_size(px(nav_size.scale(14.)))
             .child("More")
-            .child(icon("\u{e70d}", 10.));
+            .child(icon("\u{e70d}", nav_size.scale(10.)));
         let more_button = accessibility::keyboard_focus(
             accessibility::button(more_button, "More navigation", None, false),
             cx,
@@ -440,7 +453,7 @@ impl Library {
                 })
             });
             utilities = utilities.child(
-                link.button(link.glyph.into(), BUTTON_HEIGHT, false, style, cx)
+                link.button(link.glyph.into(), button_height, false, style, cx)
                     .when(matches!(link.screen, Screen::Search(_)), |b| {
                         accessibility::focus(b, &self.search_link_focus)
                     })
@@ -448,9 +461,9 @@ impl Library {
                         b.child(
                             div()
                                 .absolute()
-                                .right(px(6.))
-                                .bottom(px(7.))
-                                .size(px(7.))
+                                .right(px(nav_size.scale(6.)))
+                                .bottom(px(nav_size.scale(7.)))
+                                .size(px(nav_size.scale(7.)))
                                 .rounded_full()
                                 .border_1()
                                 .border_color(rgb(0x17181c))
@@ -468,7 +481,7 @@ impl Library {
             .relative()
             .w_full()
             .block_mouse_except_scroll()
-            .h(px(BUTTON_HEIGHT))
+            .h(px(button_height))
             .flex()
             .items_center()
             .child(space(gutter))
@@ -494,7 +507,7 @@ impl Library {
                 .absolute()
                 .size(px(1.)),
             );
-        let height = NAV_HEIGHT + 48.;
+        let height = nav_size.height() + 48.;
         let background = if self.prefs.appearance.oled_surfaces
             || (self.state.organizer.is_none()
                 && (screen.cinematic_detail()
@@ -505,7 +518,7 @@ impl Library {
         } else {
             BG
         };
-        let bar_bottom = NAV_HEIGHT + NAV_TOP_INSET * floating;
+        let bar_bottom = nav_size.height() + nav_size.top_inset() * floating;
         let opacity = if glass { 70. + 155. * docked } else { 255. };
         div()
             .absolute()
@@ -550,7 +563,38 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUTTON_HEIGHT, GROUP_GAP, GROUP_INSET, MORE_WIDTH, NavSpace, TAB_GAP, titlebar};
+    use super::{
+        BRAND_WIDTH, BUTTON_HEIGHT, GROUP_GAP, GROUP_INSET, MORE_WIDTH, NavSize, NavSpace, TAB_GAP,
+        TOOLS_WIDTH, px, titlebar,
+    };
+
+    #[test]
+    fn wide_navigation_scales_the_controls_and_the_space_below_them() {
+        for width in [650., 1920.] {
+            let nav = NavSize::for_width(px(width));
+            assert_eq!(nav.scale(BUTTON_HEIGHT), BUTTON_HEIGHT);
+            assert_eq!(nav.clearance(), 66.);
+        }
+        let mid = NavSize::for_width(px(2240.));
+        assert!((mid.scale(BUTTON_HEIGHT) - 39.6).abs() < 0.01);
+
+        for width in [2560., 3072., 3840.] {
+            let nav = NavSize::for_width(px(width));
+            assert!((nav.scale(BUTTON_HEIGHT) - 43.2).abs() < 0.01);
+            assert!((nav.clearance() - 79.2).abs() < 0.01);
+            let side = NavSpace {
+                width,
+                left: 38. + nav.scale(BRAND_WIDTH),
+                right: 38. + titlebar::BUTTONS_WIDTH + nav.scale(TOOLS_WIDTH),
+                after_min: titlebar::MIN_DRAG_WIDTH,
+            };
+            let tabs = nav.scale(720.);
+            assert!(tabs < side.tab_budget());
+            let (before, after) = side.gaps(tabs);
+            assert!(after >= side.after_min);
+            assert!((side.left + before + tabs / 2. - width / 2.).abs() < 0.01);
+        }
+    }
 
     #[test]
     fn navigation_centers_when_clear_and_reserves_room_for_window_drag() {

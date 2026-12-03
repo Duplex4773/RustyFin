@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.80 - 2026-12-03
+
+- Enlarge desktop navigation labels, icons and click targets on wide windows, with matching spacing below the bar.
+
 ## 0.1.79 - 2026-12-03
 
 - Centre the desktop navigation tabs, give Discover its own tab and add optional Artwork glass navigation under Appearance.

@@ -313,7 +313,9 @@ impl Library {
     }
 
     pub(super) fn cinematic_header(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
-        let width = f32::from(w.viewport_size().width);
+        let viewport_width = w.viewport_size().width;
+        let nav = NavSize::for_width(viewport_width);
+        let width = f32::from(viewport_width);
         let height = (f32::from(w.viewport_size().height) * 0.54).clamp(280., 760.);
         let has_backdrop =
             self.theme_backdrop().is_some() || self.artwork.detail_has_backdrop(item, w);
@@ -502,7 +504,7 @@ impl Library {
             .hero_finish(self.prefs.home.featured.background);
         let hero = div().relative().w_full().bg(rgb(ARTWORK_HERO_BG));
         let hero = if has_backdrop {
-            hero.min_h(px(height + NAV_HEIGHT))
+            hero.min_h(px(height + nav.height()))
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -514,7 +516,7 @@ impl Library {
                             .child(self.marquee_backdrop(
                                 item,
                                 w,
-                                size(px(width), px(height + NAV_HEIGHT)),
+                                size(px(width), px(height + nav.height())),
                                 cx,
                             ))
                             .children(self.theme_backdrop().map(|image| {
@@ -531,7 +533,7 @@ impl Library {
                 .child(
                     div()
                         .relative()
-                        .pt(px(NAV_HEIGHT + NAV_TOP_INSET + 24.))
+                        .pt(px(nav.height() + nav.top_inset() + 24.))
                         .px(px(inset))
                         .child(back),
                 )
@@ -560,7 +562,7 @@ impl Library {
                 )
         } else {
             hero.child(finish)
-                .pt(px(NAV_HEIGHT + NAV_TOP_INSET + 24.))
+                .pt(px(nav.height() + nav.top_inset() + 24.))
                 .px(px(inset))
                 .pb_4()
                 .flex()
@@ -768,7 +770,7 @@ impl Library {
             }
             (SeriesFocus::Hero, "down") if !self.state.seasons.is_empty() => {
                 self.state.series_focus = SeriesFocus::Seasons;
-                self.state.reveal_row(0);
+                self.state.reveal_row(0, w);
             }
             (SeriesFocus::Seasons, "up") | (SeriesFocus::Episodes, "up")
                 if self.state.series_focus == SeriesFocus::Seasons || self.state.selection == 0 =>
@@ -783,7 +785,7 @@ impl Library {
                 if self.state.series_focus == SeriesFocus::Hero {
                     self.state.scroll.set_offset(point(px(0.), px(0.)));
                 } else {
-                    self.state.reveal_row(0);
+                    self.state.reveal_row(0, w);
                 }
             }
             (SeriesFocus::Seasons, "left" | "right") => {
@@ -811,7 +813,7 @@ impl Library {
                     .is_some_and(|p| !p.items.is_empty())
                 {
                     self.state.series_focus = SeriesFocus::Episodes;
-                    self.state.reveal_row(self.state.selection + 1);
+                    self.state.reveal_row(self.state.selection + 1, w);
                 }
             }
             (SeriesFocus::Hero, "up" | "left" | "right") => {}

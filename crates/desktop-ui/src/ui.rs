@@ -2604,10 +2604,10 @@ impl Library {
         cx.notify();
     }
 
-    fn change_shelf(&mut self, next: usize, cx: &mut Context<Self>) {
+    fn change_shelf(&mut self, next: usize, w: &Window, cx: &mut Context<Self>) {
         self.state.shelf = Some(next);
         self.state.selection = 0;
-        self.state.reveal_row(next + 1);
+        self.state.reveal_row(next + 1, w);
         self.shelf_scroll[next].set_offset(Point::default());
         cx.notify();
     }
@@ -2919,16 +2919,16 @@ impl Library {
                             window.focus_next(cx);
                         }
                         ("down" | "pagedown", None) if !self.shelves.is_empty() => {
-                            self.change_shelf(0, cx)
+                            self.change_shelf(0, window, cx)
                         }
                         ("down" | "pagedown", Some(r)) if r + 1 < self.shelves.len() => {
-                            self.change_shelf(r + 1, cx)
+                            self.change_shelf(r + 1, window, cx)
                         }
                         ("up" | "pageup", Some(0)) => {
                             self.state.shelf = None;
                             self.state.scroll.scroll_to_item(0);
                         }
-                        ("up" | "pageup", Some(r)) => self.change_shelf(r - 1, cx),
+                        ("up" | "pageup", Some(r)) => self.change_shelf(r - 1, window, cx),
                         ("right" | "left", Some(r)) => {
                             let max = self.shelves[r].items.len() - 1;
                             self.state.selection = if key == "left" {
@@ -3014,7 +3014,7 @@ impl Library {
                     };
                     let shift = usize::from(matches!(self.state.screen, Screen::Detail(..)));
                     self.state
-                        .reveal_row(self.state.selection / columns + shift);
+                        .reveal_row(self.state.selection / columns + shift, window);
                 }
                 _ => return,
             }

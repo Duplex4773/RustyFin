@@ -177,7 +177,8 @@ impl Library {
         }
         let layout = CollectionLayout::new(w.viewport_size());
         let viewport = f32::from(w.viewport_size().height);
-        let page = (((viewport - NAV_CLEARANCE) / layout.row_height())
+        let nav_clearance = NavSize::for_width(w.viewport_size().width).clearance();
+        let page = (((viewport - nav_clearance) / layout.row_height())
             .floor()
             .max(1.) as usize)
             * layout.columns;
@@ -198,7 +199,7 @@ impl Library {
         let row_top = layout.rows_top() + layout.row_offset(row, expanded);
         let row_bottom = layout.rows_top() + layout.row_offset(row + 1, expanded);
         let offset = -f32::from(self.state.scroll.offset().y);
-        let headroom = (row_top - NAV_CLEARANCE).max(0.);
+        let headroom = (row_top - nav_clearance).max(0.);
         let target = offset.max(row_bottom - viewport).min(headroom);
         let limit = -f32::from(self.state.scroll.max_offset().y);
         self.state
@@ -274,6 +275,7 @@ impl Library {
         let remaining = remaining_films(titles);
         let next = remaining_films(titles).next();
         let watched_count = film_count - remaining.count();
+        let nav_clearance = NavSize::for_width(w.viewport_size().width).clearance();
         let inset = ((f32::from(w.viewport_size().width) - layout.width) / 2.).max(CONTENT_GUTTER);
         let mut actions = div().flex().flex_wrap().items_center().gap_2();
         if let Some(next) = next {
@@ -367,8 +369,8 @@ impl Library {
                         img(image)
                             .absolute()
                             .right(relative(0.11))
-                            .top(px(NAV_CLEARANCE))
-                            .h(px(layout.hero_height - NAV_CLEARANCE))
+                            .top(px(nav_clearance))
+                            .h(px(layout.hero_height - nav_clearance))
                             .w(relative(0.48))
                             .object_fit(ObjectFit::Contain),
                     )
@@ -390,7 +392,7 @@ impl Library {
             .child(
                 div()
                     .absolute()
-                    .top(px(NAV_CLEARANCE + 8.))
+                    .top(px(nav_clearance + 8.))
                     .left(px(inset))
                     .child(
                         artwork_control(glyph_button("Back", BACK))

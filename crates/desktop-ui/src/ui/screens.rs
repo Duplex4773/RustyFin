@@ -51,9 +51,34 @@ use gpui_component::{WindowExt as _, tooltip::Tooltip};
 
 const NAV_HEIGHT: f32 = 48.;
 const NAV_TOP_INSET: f32 = 9.;
-// Space for the floating bar and its top and bottom gutters.
-const NAV_CLEARANCE: f32 = NAV_HEIGHT + 2. * NAV_TOP_INSET;
 const POSTER_HEADROOM: f32 = 3.;
+
+#[derive(Clone, Copy)]
+struct NavSize(f32);
+
+impl NavSize {
+    fn for_width(width: Pixels) -> Self {
+        // Logical width lets OS scaling already in use count towards readability.
+        let wide = ((f32::from(width) - 1920.) / (2560. - 1920.)).clamp(0., 1.);
+        Self(1. + wide * 0.20)
+    }
+
+    fn scale(self, length: f32) -> f32 {
+        length * self.0
+    }
+
+    fn height(self) -> f32 {
+        self.scale(NAV_HEIGHT)
+    }
+
+    fn top_inset(self) -> f32 {
+        self.scale(NAV_TOP_INSET)
+    }
+
+    fn clearance(self) -> f32 {
+        self.height() + 2. * self.top_inset()
+    }
+}
 
 const SEARCH: &str = "\u{e721}";
 const PLAY: &str = "\u{e768}";
@@ -69,12 +94,13 @@ const VIDEO: &str = "\u{e714}";
 const MORE: &str = "\u{e712}";
 
 impl ViewState {
-    pub(super) fn reveal_row(&self, index: usize) {
+    pub(super) fn reveal_row(&self, index: usize, w: &Window) {
+        let nav = NavSize::for_width(w.viewport_size().width);
         if matches!(&self.screen, Screen::Detail(item, _) if item.kind == "Series") {
             // These bounds already include the outer page's scroll offset.
             if let Some(row) = self.series_rows.bounds_for_item(index) {
                 let viewport = self.scroll.bounds();
-                let top = viewport.top() + px(NAV_CLEARANCE);
+                let top = viewport.top() + px(nav.clearance());
                 let delta = if row.top() < top {
                     top - row.top()
                 } else {
@@ -88,7 +114,7 @@ impl ViewState {
         if matches!(self.screen, Screen::Detail(..) | Screen::Discover)
             && let Some(row) = self.scroll.bounds_for_item(index)
         {
-            let top = self.scroll.bounds().top() + px(NAV_HEIGHT);
+            let top = self.scroll.bounds().top() + px(nav.height());
             let offset = self.scroll.offset();
             if row.top() + offset.y < top {
                 self.scroll
@@ -902,7 +928,8 @@ impl Library {
         let has_cover_only = self.state.catalog_cover.is_some()
             && item.art(ArtKind::Backdrop).is_none()
             && item.kind != "Episode";
-        let height = NAV_CLEARANCE
+        let nav_clearance = NavSize::for_width(w.viewport_size().width).clearance();
+        let height = nav_clearance
             + if has_cover_only {
                 (f32::from(w.viewport_size().height) * 0.32).clamp(230., 355.)
             } else {
@@ -991,7 +1018,7 @@ impl Library {
                 })
                 .child(details)
                 .child(
-                    div().absolute().left(px(16.)).top(px(NAV_CLEARANCE)).child(
+                    div().absolute().left(px(16.)).top(px(nav_clearance)).child(
                         artwork_control(glyph_button("Back", BACK))
                             .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
                     ),
@@ -1953,7 +1980,9 @@ impl Render for Library {
                 .min_h_0()
                 .flex()
                 .when(!connecting, |d| d.tab_index(1).tab_group().tab_stop(false))
-                .when(!connecting && !hero, |d| d.pt(px(NAV_CLEARANCE)))
+                .when(!connecting && !hero, |d| {
+                    d.pt(px(NavSize::for_width(w.viewport_size().width).clearance()))
+                })
                 .opacity(
                     return_opacity * cover.map_or(1., catalog_preview::CoverFrame::page_opacity),
                 )

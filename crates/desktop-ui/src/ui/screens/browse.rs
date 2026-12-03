@@ -128,7 +128,7 @@ impl Library {
             .child(button)
             .when_some(open, |d, (_, menu)| {
                 d.child(
-                    div().absolute().left_0().top(px(34.)).child(
+                    div().absolute().left_0().top(relative(1.)).child(
                         deferred(anchored().snap_to_window_with_margin(px(8.)).child(
                             reveal_panel(
                                 div().child(menu.clone()),

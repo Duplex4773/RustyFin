@@ -109,7 +109,7 @@ fn marquee_size(w: &Window) -> Size<Pixels> {
     let viewport = w.viewport_size().height;
     let height = (viewport * HOME_HERO_FRACTION)
         .min(viewport - px(shelf_space))
-        .max(px(NAV_CLEARANCE + 216.));
+        .max(px(NavSize::for_width(width).clearance() + 216.));
     size(width, height)
 }
 
@@ -651,7 +651,7 @@ impl Library {
                     div()
                         .absolute()
                         .inset_0()
-                        .pt(px(NAV_CLEARANCE))
+                        .pt(px(NavSize::for_width(banner.width).clearance()))
                         .pl(px(inset))
                         .pr(px(20.))
                         .pb(px(if compact {
