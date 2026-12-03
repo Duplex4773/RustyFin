@@ -317,7 +317,7 @@ impl Library {
                         .filter_map(|item| item.art(layout.poster)),
                 );
             }
-            Screen::Library(..) => {
+            Screen::Library(..) | Screen::Downloads => {
                 let poster = super::screens::CatalogGrid::for_wall(
                     w,
                     &self.state.screen,

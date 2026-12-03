@@ -137,6 +137,25 @@ impl Screen {
 
 impl Library {
     pub(super) fn load_wall(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.state.screen, Screen::Downloads) {
+            if self.state.wall.pages.total.is_none() {
+                let items = self.download_gallery();
+                let total = items.len();
+                let wall = &mut self.state.wall;
+                wall.pages.whole_result = true;
+                self.state.selection = self.state.selection.min(total.saturating_sub(1));
+                wall.receive(
+                    0,
+                    Page {
+                        items,
+                        total_record_count: total,
+                    },
+                    false,
+                    self.state.selection,
+                );
+            }
+            return;
+        }
         let Screen::Library(tab, mut q) = self.state.screen.clone() else {
             return;
         };

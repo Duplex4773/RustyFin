@@ -280,6 +280,10 @@ impl Library {
     ) -> Div {
         let height = image_height(item, width);
         let art = self.artwork.get(item.art(poster));
+        let saved_art = (art.is_none() && matches!(self.state.screen, Screen::Downloads))
+            .then(|| self.downloads.cover(item).map(std::path::Path::to_path_buf))
+            .flatten();
+        let has_saved_art = saved_art.is_some();
         let name = item.name.clone();
         let subtitle = if item.kind == "Episode" {
             item.caption()
@@ -299,7 +303,7 @@ impl Library {
             .run_time_ticks
             .filter(|&n| n > 0)
             .map_or(0., |n| (item.position() as f32 / n as f32).clamp(0., 1.));
-        let missing = art.is_none();
+        let missing = art.is_none() && !has_saved_art;
         let ratings = if self.prefs.appearance.show_rating_badges {
             PosterRatings::from(item)
         } else {
@@ -340,7 +344,9 @@ impl Library {
                     .child(icon("\u{e73e}", 11.)),
             );
         }
-        overlay = overlay.children(self.downloaded_badge(item).map(|badge| {
+        let badge = self.downloaded_badge(item);
+        let downloaded = badge.is_some();
+        overlay = overlay.children(badge.map(|badge| {
             badge
                 .absolute()
                 .top(px(CARD_INSET + 25.))
@@ -389,7 +395,7 @@ impl Library {
                                             0,
                                             false,
                                         );
-                                    } else {
+                                    } else if !has_saved_art {
                                         w.paint_quad(
                                             fill(picture, rgb(SURFACE)).corner_radii(px(8.)),
                                         );
@@ -451,8 +457,20 @@ impl Library {
                     div()
                         .relative()
                         .size_full()
+                        .when_some(saved_art, |d, cover| {
+                            d.child(
+                                img(cover)
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .w_full()
+                                    .h(height)
+                                    .rounded(px(8.))
+                                    .object_fit(ObjectFit::Cover),
+                            )
+                        })
                         .child(paint)
-                        .when(missing || watched || t > 0., |d| {
+                        .when(missing || watched || downloaded || t > 0., |d| {
                             d.child(overlay.w_full().h(height))
                         })
                 }),

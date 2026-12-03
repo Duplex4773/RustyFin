@@ -195,7 +195,7 @@ impl Library {
         let animate = scrolling::animations_enabled(cx);
         let preview = self.catalog_preview_visible();
         let opens_details = match &self.state.screen {
-            Screen::Library(Tab::Collections, _) => true,
+            Screen::Library(Tab::Collections, _) | Screen::Downloads => true,
             Screen::Library(Tab::Browse, query) => {
                 query.favorites || matches!(query.kind, "Movie" | "Series" | "BoxSet")
             }
@@ -249,15 +249,17 @@ impl Library {
                             .show_technical_badges
                             .then_some(&self.formats),
                     )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |s, _, w, cx| {
-                            if let Some(item) = s.state.wall.item(i).cloned() {
-                                s.open_organizer(item, w, cx);
-                                cx.stop_propagation();
-                            }
-                        }),
-                    )
+                    .when(!matches!(self.state.screen, Screen::Downloads), |card| {
+                        card.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |s, _, w, cx| {
+                                if let Some(item) = s.state.wall.item(i).cloned() {
+                                    s.open_organizer(item, w, cx);
+                                    cx.stop_propagation();
+                                }
+                            }),
+                        )
+                    })
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                         if click_selects_preview && e.click_count() == 1 && !e.is_keyboard() {
                             s.state.selection = i;

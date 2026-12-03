@@ -650,7 +650,10 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         let has_download = self.downloads_for(&item) > 0;
-        if self.is_offline(Some(&item)) || (!self.offline.checked && has_download) {
+        if matches!(self.state.screen, Screen::Downloads)
+            || self.is_offline(Some(&item))
+            || (!self.offline.checked && has_download)
+        {
             self.begin_offline(&item, position, w, cx);
             return;
         }

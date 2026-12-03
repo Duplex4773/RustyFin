@@ -23,6 +23,9 @@ impl Screen {
             }
             (Self::Guide(a), Self::Guide(b)) => a.id == b.id && a.origin == b.origin,
             (Self::Detail(a, _), Self::Detail(b, _)) => a.id == b.id && a.origin == b.origin,
+            (Self::DownloadedTitle(a), Self::DownloadedTitle(b)) => {
+                a.id == b.id && a.origin == b.origin
+            }
             (
                 Self::Copies {
                     item: a,

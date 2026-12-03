@@ -156,6 +156,16 @@ fn nav_button(id: ElementId, width: f32, active: bool, style: NavStyle) -> State
 }
 
 impl Link {
+    fn menu_item(&self, owner: WeakEntity<Library>) -> gpui_component::menu::PopupMenuItem {
+        let target = self.screen.clone();
+        accessibility::menu_item(self.name.clone())
+            .icon(gpui_component::Icon::empty().path(self.glyph))
+            .checked(self.active)
+            .on_click(move |_, w, cx| {
+                let _ = owner.update(cx, |s, cx| s.navigate(target.clone(), w, cx));
+            })
+    }
+
     fn new(
         name: impl Into<SharedString>,
         glyph: &'static str,
@@ -364,7 +374,7 @@ impl Library {
                 overflow.push(link);
             }
         }
-        overflow.extend([
+        let destinations = [
             Link::new(
                 "Watch Later",
                 "nav/libraries",
@@ -410,8 +420,9 @@ impl Library {
                     Screen::Live(_) | Screen::Guide(_) | Screen::Timers(_)
                 ),
             ),
-        ]);
-        let active = overflow.iter().any(|link| link.active);
+        ];
+        let downloaded = matches!(section, Screen::Downloads | Screen::DownloadedTitle(_));
+        let active = downloaded || overflow.iter().chain(&destinations).any(|link| link.active);
         let more = ElementId::from("more-navigation");
         let open = self.popup_menu.as_ref().is_some_and(|(id, _)| *id == more);
         let more_button = nav_button(more.clone(), more_width, active, style)
@@ -428,19 +439,32 @@ impl Library {
             more_button,
             None,
             move |mut menu, owner| {
-                menu = menu.min_w(px(195.));
-                for link in &overflow {
-                    let target = link.screen.clone();
-                    let owner = owner.clone();
-                    menu = menu.item(
-                        accessibility::menu_item(link.name.clone())
-                            .checked(link.active)
-                            .on_click(move |_, w, cx| {
-                                let _ = owner.update(cx, |s, cx| s.navigate(target.clone(), w, cx));
-                            }),
-                    );
+                menu = menu
+                    .min_w(px(244.))
+                    .max_w(px(300.))
+                    .check_side(gpui_component::Side::Right);
+                if !overflow.is_empty() {
+                    menu = menu.label("Libraries and tabs");
                 }
-                menu
+                for link in &overflow {
+                    menu = menu.item(link.menu_item(owner.clone()));
+                }
+                if !overflow.is_empty() {
+                    menu = menu.separator();
+                }
+                menu = menu.label("Browse");
+                for link in &destinations {
+                    menu = menu.item(link.menu_item(owner.clone()));
+                }
+                menu.separator().label("On this device").item(
+                    Link::new(
+                        "Downloaded library",
+                        "nav/downloads",
+                        Screen::Downloads,
+                        downloaded,
+                    )
+                    .menu_item(owner),
+                )
             },
             cx,
         ));
@@ -468,10 +492,10 @@ impl Library {
                 matches!(section, Screen::Search(_)),
             ),
             Link::new(
-                "Downloads",
+                "Download activity",
                 "nav/downloads",
                 Screen::Downloads,
-                matches!(section, Screen::Downloads),
+                downloaded,
             ),
             Link::new(
                 "Settings",
@@ -486,6 +510,32 @@ impl Library {
                 matches!(section, Screen::Settings(SettingsPage::Profiles)),
             ),
         ] {
+            if matches!(link.screen, Screen::Downloads) {
+                let button = nav_button("nav-downloads".into(), button_height, false, style)
+                    .child(svg().path(link.glyph).size(px(nav_size.scale(ICON_SIZE))))
+                    .when(self.downloads.active.is_some(), |b| {
+                        b.child(
+                            div()
+                                .absolute()
+                                .right(px(nav_size.scale(6.)))
+                                .bottom(px(nav_size.scale(7.)))
+                                .size(px(nav_size.scale(7.)))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(0x17181c))
+                                .bg(rgb(0xa7d5c7)),
+                        )
+                    });
+                let button = if self.downloads.activity_open {
+                    accessibility::button(button, link.name, None, false)
+                } else {
+                    tip(button, link.name)
+                };
+                utilities = utilities.child(
+                    self.download_activity_trigger(accessibility::keyboard_focus(button, cx), cx),
+                );
+                continue;
+            }
             let connection_dot = connection.as_ref().and_then(|(status, _)| {
                 (link.glyph == "nav/profiles").then_some(if *status == "Connected" {
                     0xa7d5c7
@@ -548,7 +598,7 @@ impl Library {
                 .absolute()
                 .size(px(1.)),
             );
-        let height = nav_size.height() + 48.;
+        let height = nav_size.clearance();
         let background = if self.prefs.appearance.oled_surfaces
             || (self.state.organizer.is_none()
                 && (screen.cinematic_detail()

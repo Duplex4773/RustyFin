@@ -1,12 +1,74 @@
 use super::*;
-use crate::jellyfin::offline::{Download, DownloadQuality, Transfer};
+use crate::jellyfin::offline::{Download, DownloadQuality, LocalIntegrity, Transfer};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
 };
 
 use rustyfin_core::downloads::{self, Coordinator, SyncRule};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum DownloadCategory {
+    #[default]
+    All,
+    Movies,
+    Series,
+}
+
+impl DownloadCategory {
+    pub(super) const ALL: [(Self, &'static str); 3] = [
+        (Self::All, "All"),
+        (Self::Movies, "Movies"),
+        (Self::Series, "Shows"),
+    ];
+
+    fn includes(self, item: &Item) -> bool {
+        match self {
+            Self::All => true,
+            Self::Movies => item.kind == "Movie",
+            Self::Series => item.series_id.is_some() || item.kind == "Episode",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DownloadFile {
+    Complete(u64),
+    Queued,
+    Paused,
+    FolderUnavailable,
+    Incomplete,
+}
+
+#[derive(Default, PartialEq)]
+struct DownloadScan {
+    titles: HashMap<String, usize>,
+    files: HashMap<String, DownloadFile>,
+    posters: HashMap<String, PathBuf>,
+}
+
+#[derive(Default)]
+struct TransferRate {
+    last: Option<(Instant, u64)>,
+    bytes_per_second: f64,
+}
+
+impl TransferRate {
+    fn sample(&mut self, now: Instant, bytes: u64) {
+        if let Some((before, count)) = self.last {
+            let elapsed = now.saturating_duration_since(before).as_secs_f64();
+            if elapsed > 0. {
+                self.bytes_per_second = bytes.saturating_sub(count) as f64 / elapsed;
+            }
+        }
+        // The first count can include bytes already on disk from a resumed transfer.
+        self.last = (bytes > 0).then_some((now, bytes));
+    }
+}
+
+const ACTIVITY_FILE: &str = "download-activity-cleared.json";
+
 #[derive(Default)]
 pub(super) struct Downloads {
     pub records: Vec<Download>,
@@ -21,9 +83,50 @@ pub(super) struct Downloads {
     pub notice: String,
     pub playing: Option<Download>,
     pub queue: std::collections::VecDeque<Download>,
-    available: HashMap<String, usize>,
+    scan: DownloadScan,
     availability_job: Option<Task<()>>,
+    pub activity_open: bool,
+    cleared: HashMap<String, u64>,
+    rate: TransferRate,
 }
+
+impl Downloads {
+    pub fn file(&self, key: &str) -> Option<DownloadFile> {
+        self.scan.files.get(key).copied()
+    }
+
+    pub fn cover(&self, item: &Item) -> Option<&Path> {
+        self.scan.posters.get(&item.id).map(PathBuf::as_path)
+    }
+
+    pub fn activity_cleared(&self, key: &str, download: &Download) -> bool {
+        self.cleared.get(key) == Some(&download.queued)
+    }
+
+    pub fn rate_mb(&self) -> f64 {
+        self.rate.bytes_per_second / 1_000_000.
+    }
+
+    fn clear_completed(&mut self) -> Result<()> {
+        let Some(profile) = &self.profile else {
+            return Ok(());
+        };
+        let mut cleared = HashMap::new();
+        for download in &self.records {
+            let key = download.storage_key();
+            if self.activity_cleared(&key, download)
+                || (matches!(self.file(&key), Some(DownloadFile::Complete(_)))
+                    && self.active.as_ref().is_none_or(|(id, _)| id != &key))
+            {
+                cleared.insert(key, download.queued);
+            }
+        }
+        preferences::save(&profile.join(ACTIVITY_FILE), &cleared)?;
+        self.cleared = cleared;
+        Ok(())
+    }
+}
+
 impl Drop for Downloads {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
@@ -35,7 +138,12 @@ impl Drop for Downloads {
 impl Library {
     pub(super) fn downloads_for(&self, item: &Item) -> usize {
         if self.owns_download_scope(item) {
-            self.downloads.available.get(&item.id).copied().unwrap_or(0)
+            self.downloads
+                .scan
+                .titles
+                .get(&item.id)
+                .copied()
+                .unwrap_or(0)
         } else {
             0
         }
@@ -43,6 +151,21 @@ impl Library {
 
     pub(super) fn can_play_title(&self, item: &Item) -> bool {
         !self.is_offline(Some(item)) || self.downloads_for(item) > 0
+    }
+
+    pub(super) fn download_gallery(&self) -> Vec<Item> {
+        gallery_items(
+            &self.downloads.records,
+            &self.downloads.scan,
+            self.state.download_category,
+        )
+    }
+
+    pub(super) fn clear_completed_activity(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = self.downloads.clear_completed() {
+            self.downloads.notice = format!("Could not clear completed activity. {e}");
+        }
+        cx.notify();
     }
 
     pub(super) fn choose_download_destination(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -108,11 +231,10 @@ impl Library {
                 Ok(rules) => self.downloads.rules = rules,
                 Err(e) => self.downloads.notice = e.to_string(),
             }
+            self.downloads.cleared =
+                preferences::load(&path.join(ACTIVITY_FILE)).unwrap_or_default();
+            self.downloads.scan = scan_downloads(&self.downloads.records, &path);
             self.downloads.profile = Some(path);
-            self.downloads.available = ready_titles(
-                &self.downloads.records,
-                self.downloads.profile.as_deref().unwrap(),
-            );
         }
     }
     pub(super) fn enqueue_download(
@@ -138,7 +260,7 @@ impl Library {
             move || server.add_download_with_codec(&item, &choice, quality, codec),
             |s, record, w, cx| {
                 s.update_download_record(record);
-                s.navigate(Screen::Downloads, w, cx);
+                s.show_download_activity();
                 s.download_tick(w, cx);
                 Ok(())
             },
@@ -280,10 +402,16 @@ impl Library {
             move || downloads::enqueue_group(&server, &parent, &cancel),
             |s, (records, result), w, cx| {
                 s.downloads.records = records;
-                s.navigate(Screen::Downloads, w, cx);
+                s.show_download_activity();
+                s.download_tick(w, cx);
                 result
             },
         );
+    }
+
+    fn show_download_activity(&mut self) {
+        self.popup_menu = None;
+        self.downloads.activity_open = true;
     }
     fn discover_downloads(&mut self, w: &Window, cx: &mut Context<Self>) {
         if self.downloads.rules.is_empty() || self.downloads.rule_job.is_some() {
@@ -314,6 +442,14 @@ impl Library {
     }
     pub(super) fn download_tick(&mut self, w: &Window, cx: &mut Context<Self>) {
         self.refresh_download_availability(w, cx);
+        if let Some((_, transfer)) = &self.downloads.active {
+            self.downloads
+                .rate
+                .sample(Instant::now(), transfer.received.load(Ordering::Relaxed));
+            if self.downloads.activity_open {
+                cx.notify();
+            }
+        }
         if self.is_offline(None) {
             return;
         }
@@ -348,15 +484,13 @@ impl Library {
             }));
         }
         if self.downloads.active.is_some() {
-            if matches!(self.state.screen, Screen::Downloads) {
-                cx.notify();
-            }
             return;
         }
         let Some(d) = downloads::next_transfer(&self.downloads.records, path).cloned() else {
             return;
         };
         let state = Arc::new(Transfer::default());
+        self.downloads.rate = TransferRate::default();
         self.downloads.active = Some((d.storage_key(), state.clone()));
         let target = d.clone();
         let work = cx
@@ -366,6 +500,7 @@ impl Library {
             let result = work.await;
             let _ = view.update(cx, |s, cx| {
                 s.downloads.active = None;
+                s.downloads.rate = TransferRate::default();
                 if let Err(e) = result {
                     if let Some(p) = &s.downloads.profile {
                         let _ = d.set_paused(p, true);
@@ -388,21 +523,26 @@ impl Library {
         let Some(profile) = self.downloads.profile.clone() else {
             return;
         };
-        if self.downloads.availability_job.is_some() || self.downloads.records.is_empty() {
+        if self.downloads.availability_job.is_some()
+            || (self.downloads.records.is_empty() && self.downloads.scan.files.is_empty())
+        {
             return;
         }
         let records = self.downloads.records.clone();
         let observed = profile.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { ready_titles(&records, &observed) });
+            .spawn(async move { scan_downloads(&records, &observed) });
         self.downloads.availability_job = Some(cx.spawn_in(w, async move |view, cx| {
             let available = work.await;
             let _ = view.update(cx, |s, cx| {
                 if s.downloads.profile.as_ref() == Some(&profile) {
                     s.downloads.availability_job = None;
-                    if s.downloads.available != available {
-                        s.downloads.available = available;
+                    if s.downloads.scan != available {
+                        s.downloads.scan = available;
+                        if matches!(s.state.screen, Screen::Downloads) {
+                            s.state.wall.invalidate();
+                        }
                         cx.notify();
                     }
                 }
@@ -512,18 +652,30 @@ impl Library {
     }
 }
 
-fn ready_titles(records: &[Download], profile: &std::path::Path) -> HashMap<String, usize> {
-    use crate::jellyfin::offline::LocalIntegrity;
+fn scan_downloads(records: &[Download], profile: &Path) -> DownloadScan {
+    let mut scan = DownloadScan::default();
     let mut seen = HashSet::new();
-    let mut counts = HashMap::new();
     for record in records {
-        if record.removed(profile)
-            || !matches!(record.integrity(profile), Ok(LocalIntegrity::Ready { .. }))
-            || !seen.insert(&record.item.id)
-        {
+        if record.removed(profile) {
+            continue;
+        }
+        let file = if !record.destination_available(profile) {
+            DownloadFile::FolderUnavailable
+        } else {
+            match record.integrity(profile) {
+                Ok(LocalIntegrity::Ready { bytes }) => DownloadFile::Complete(bytes),
+                Ok(LocalIntegrity::Missing) if record.paused(profile) => DownloadFile::Paused,
+                Ok(LocalIntegrity::Missing) => DownloadFile::Queued,
+                _ => DownloadFile::Incomplete,
+            }
+        };
+        scan.files.insert(record.storage_key(), file);
+        if !matches!(file, DownloadFile::Complete(_)) || !seen.insert(&record.item.id) {
             continue;
         }
         let title = &record.item;
+        let cover = record.dir(profile).join("cover.jpg");
+        let has_cover = cover.is_file();
         for id in [
             Some(&title.id),
             title.series_id.as_ref(),
@@ -533,8 +685,157 @@ fn ready_titles(records: &[Download], profile: &std::path::Path) -> HashMap<Stri
         .into_iter()
         .flatten()
         {
-            *counts.entry(id.clone()).or_insert(0) += 1;
+            *scan.titles.entry(id.clone()).or_insert(0) += 1;
+            if has_cover {
+                scan.posters
+                    .entry(id.clone())
+                    .or_insert_with(|| cover.clone());
+            }
         }
     }
-    counts
+    scan
+}
+
+fn gallery_items(
+    records: &[Download],
+    scan: &DownloadScan,
+    category: DownloadCategory,
+) -> Vec<Item> {
+    let mut titles = HashMap::new();
+    for download in records {
+        let item = &download.item;
+        if !category.includes(item)
+            || !matches!(
+                scan.files.get(&download.storage_key()),
+                Some(DownloadFile::Complete(_))
+            )
+        {
+            continue;
+        }
+        let title_id = item.series_id.as_ref().unwrap_or(&item.id);
+        titles.entry(title_id).or_insert_with(|| {
+            if item.series_id.is_some() {
+                let mut series: Item = serde_json::from_value(serde_json::json!({
+                    "Id": title_id,
+                    "Name": item.series_name.as_deref().unwrap_or(&item.name),
+                    "Type": "Series",
+                    "ImageTags": item.series_primary_image_tag.as_ref().map(|tag| {
+                        serde_json::json!({ "Primary": tag })
+                    }),
+                }))
+                .expect("a saved episode can identify its series");
+                series.origin.clone_from(&item.origin);
+                series
+            } else {
+                item.clone()
+            }
+        });
+    }
+    let mut items: Vec<_> = titles.into_values().collect();
+    items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ACTIVITY_FILE, Download, DownloadCategory, Downloads, TransferRate, gallery_items,
+        scan_downloads,
+    };
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    fn record(id: &str, kind: &str, series: Option<&str>) -> Download {
+        serde_json::from_value(serde_json::json!({
+            "item": {
+                "Id": id, "Name": id, "Type": kind,
+                "SeriesId": series, "SeriesName": series.map(|_| "A saved show"),
+                "SeriesPrimaryImageTag": series.map(|_| "cover-tag"),
+            },
+            "source": { "Id": id, "Size": 4 },
+            "format": "MKV",
+            "queued": 1,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn gallery_groups_playable_episodes_and_keeps_queued_titles_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let records = vec![
+            record("one", "Episode", Some("show")),
+            record("two", "Episode", Some("show")),
+            record("Movie", "Movie", None),
+            record("Queued movie", "Movie", None),
+            record("Truncated movie", "Movie", None),
+        ];
+        for download in &records[..3] {
+            let path = download.dir(profile);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("original"), [0; 4]).unwrap();
+        }
+        let path = records[4].dir(profile);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("original"), [0; 3]).unwrap();
+        let scan = scan_downloads(&records, profile);
+        let titles = gallery_items(&records, &scan, DownloadCategory::All);
+        assert_eq!(
+            titles.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            ["show", "Movie"]
+        );
+        assert_eq!(titles[0].kind, "Series");
+        assert_eq!(
+            titles[0].image_tags.as_ref().unwrap()["Primary"],
+            "cover-tag"
+        );
+        assert_eq!(scan.titles["show"], 2);
+        assert_eq!(
+            gallery_items(&records, &scan, DownloadCategory::Movies)[0].id,
+            "Movie"
+        );
+        assert_eq!(
+            gallery_items(&records, &scan, DownloadCategory::Series)[0].id,
+            "show"
+        );
+    }
+
+    #[test]
+    fn clearing_activity_survives_reopen_and_preserves_the_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let movie = record("Movie", "Movie", None);
+        let queued = record("Queued", "Movie", None);
+        let path = movie.dir(profile);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("original"), [0; 4]).unwrap();
+        let mut state = Downloads::default();
+        state.records = vec![movie.clone(), queued.clone()];
+        state.profile = Some(profile.to_path_buf());
+        state.scan = scan_downloads(&state.records, profile);
+        state.clear_completed().unwrap();
+        state.cleared = crate::preferences::load(&profile.join(ACTIVITY_FILE)).unwrap();
+        assert!(state.activity_cleared(&movie.storage_key(), &movie));
+        assert!(!state.activity_cleared(&queued.storage_key(), &queued));
+        assert!(state.scan == scan_downloads(&state.records, profile));
+        assert_eq!(fs::read(path.join("original")).unwrap(), [0; 4]);
+        let mut replacement = movie.clone();
+        replacement.queued += 1;
+        assert!(!state.activity_cleared(&replacement.storage_key(), &replacement));
+    }
+
+    #[test]
+    fn transfer_rate_uses_new_bytes_after_resuming() {
+        let t = Instant::now();
+        let mut rate = TransferRate::default();
+        rate.sample(t, 0);
+        rate.sample(t + Duration::from_secs(1), 50_000_000);
+        assert_eq!(rate.bytes_per_second, 0.);
+        rate.sample(t + Duration::from_secs(3), 56_000_000);
+        assert_eq!(rate.bytes_per_second, 3_000_000.);
+        rate.sample(t + Duration::from_secs(4), 56_000_000);
+        assert_eq!(rate.bytes_per_second, 0.);
+    }
 }

@@ -151,6 +151,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.weak_entity();
+        self.downloads.activity_open = false;
         let launcher = w.focused(cx).unwrap_or_else(|| self.focus.clone());
         let menu = PopupMenu::build(w, cx, |menu, w, _| {
             build(

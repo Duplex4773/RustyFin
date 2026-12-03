@@ -172,6 +172,22 @@ fn circle(
 }
 
 impl Library {
+    fn discover_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(page_heading("Discover", 22.))
+            .child(div().flex_1())
+            .child(self.customise_home_button(cx))
+            .child(
+                self.page_button(artwork_control(glyph_button("Refresh Home", REFRESH)), cx)
+                    .on_click(cx.listener(|s, _, w, cx| s.refresh(w, cx))),
+            )
+    }
+
     fn customise_home_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         self.page_button(
             artwork_control(pill(
@@ -475,19 +491,7 @@ impl Library {
                     .line_height(px(font * 1.06))
                     .line_clamp(if compact { 1 } else { 2 })
             });
-        let toolbar = div()
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(page_heading("Discover", 22.))
-            .child(div().flex_1())
-            .child(self.customise_home_button(cx))
-            .child(
-                artwork_control(glyph_button("Refresh", REFRESH))
-                    .on_click(cx.listener(|s, _, w, cx| s.refresh(w, cx))),
-            );
+        let toolbar = self.discover_toolbar(cx);
         let target = item.clone();
         let details = item.clone();
         let summary = hero_summary(item);
@@ -651,7 +655,7 @@ impl Library {
                     div()
                         .absolute()
                         .inset_0()
-                        .pt(px(NavSize::for_width(banner.width).clearance()))
+                        .pt(px(NavSize::for_width(banner.width).clearance() + 9.))
                         .pl(px(inset))
                         .pr(px(20.))
                         .pb(px(if compact {
@@ -707,15 +711,7 @@ impl Library {
                 div()
                     .px(px(CONTENT_GUTTER))
                     .py_5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(page_heading("Discover", 24.))
-                            .child(self.customise_home_button(cx)),
-                    )
+                    .child(self.discover_toolbar(cx))
                     .when(self.home.loading() && !unavailable, |d| {
                         d.child(label("Loading Home…", 15., MUTED).pt_3())
                     })

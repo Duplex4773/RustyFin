@@ -702,6 +702,11 @@ impl Server {
         fs::create_dir_all(&folder)?;
         let _metadata = metadata_lock(&folder)?;
         let path = folder.join("metadata.json");
+        let queued_at = || -> Result<u64> {
+            Ok(std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis() as u64)
+        };
         if path.is_file() {
             let mut record: Download = serde_json::from_reader(File::open(&path)?)?;
             record.item.origin.clone_from(&item.origin);
@@ -711,6 +716,7 @@ impl Server {
                 let lock = transfer_lock(&folder)?;
                 lock.try_lock().context("This download is still in use.")?;
                 record.destination = current_download_destination(&profile)?;
+                record.queued = queued_at()?.max(record.queued.saturating_add(1));
                 Some(lock)
             } else {
                 None
@@ -764,9 +770,7 @@ impl Server {
             subtitle,
             audio,
             format,
-            queued: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_millis() as u64,
+            queued: queued_at()?,
         };
         preferences::save(&path, &download)?;
         Ok(download)

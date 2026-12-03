@@ -148,6 +148,7 @@ fn new_download_destinations_keep_existing_media_and_account_ownership() -> Resu
     saved.remove_local(&west_profile)?;
     assert!(!west_media.exists() && east_media.is_file());
     let requeued = west.add_download(&item, &choice)?;
+    assert!(requeued.queued > saved.queued);
     west.transfer(&requeued, &Transfer::default())?;
     assert!(requeued.dir(&west_profile).join("original").is_file());
     assert_eq!(

@@ -13,6 +13,7 @@ pub(super) use credits::credit_ranges;
 mod detail;
 use detail::detail_tool;
 mod discover;
+mod download_activity;
 mod gallery;
 mod home_settings;
 pub(super) use discover::marquee_art;
@@ -1905,7 +1906,7 @@ impl Render for Library {
         if matches!(self.state.screen, Screen::Discover) && self.adding_connection.is_none() {
             self.advance_shelf(motion, w);
         }
-        if !matches!(self.state.screen, Screen::Library(..))
+        if !self.state.screen.poster_library()
             || self.player.is_some()
             || self
                 .state
@@ -2016,7 +2017,8 @@ impl Render for Library {
                 Screen::Explore | Screen::ExploreTitle(_) => self.explore_view(cx),
                 Screen::Anime | Screen::AnimeTitle(_) => self.anime_view(cx),
                 Screen::Copies { item, action } => self.copy_picker(item, *action, cx),
-                Screen::Downloads => self.download_view(cx),
+                Screen::Downloads => self.download_view(w, cx),
+                Screen::DownloadedTitle(item) => self.downloaded_title(item, cx),
             }
         };
         let hero = self.state.organizer.is_none()

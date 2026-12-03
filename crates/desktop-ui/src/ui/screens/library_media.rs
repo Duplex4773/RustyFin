@@ -1,6 +1,7 @@
 use super::*;
-use crate::jellyfin::offline::DownloadQuality;
-use std::sync::atomic::Ordering;
+use crate::jellyfin::offline::{Download, DownloadQuality};
+use crate::ui::downloads::DownloadFile;
+use std::path::Path;
 impl Library {
     pub(super) fn open_download_quality(
         &mut self,
@@ -71,180 +72,177 @@ impl Library {
         });
     }
 
-    pub(super) fn download_view(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn download_view(&self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let mut toolbar = div().flex().items_center().gap_2();
+        for (index, (category, name)) in DownloadCategory::ALL.into_iter().enumerate() {
+            toolbar = toolbar.child(
+                pill(
+                    ("download-category", index),
+                    name,
+                    None,
+                    self.state.download_category == category,
+                )
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if s.state.download_category != category {
+                        s.state.download_category = category;
+                        s.state.selection = 0;
+                        s.state.wall = Default::default();
+                        s.load_wall(w, cx);
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px(px(CONTENT_GUTTER))
+                    .py_4()
+                    .child(page_heading("Downloaded library", 26.))
+                    .child(toolbar),
+            )
+            .child(if self.state.wall.pages.total == Some(0) {
+                let message = match self.state.download_category {
+                    DownloadCategory::All => "Download a title to watch it here.",
+                    DownloadCategory::Movies => "No downloaded movies yet.",
+                    DownloadCategory::Series => "No downloaded shows yet.",
+                };
+                div().px(px(CONTENT_GUTTER)).child(self.empty(message))
+            } else {
+                self.catalog_wall(&CatalogQuery::default(), w, cx)
+            })
+    }
+
+    pub(super) fn downloaded_title(&self, title_item: &Item, cx: &mut Context<Self>) -> Div {
+        let mut copies: Vec<_> = self
+            .downloads
+            .records
+            .iter()
+            .filter(|d| {
+                (d.item.id == title_item.id || d.item.series_id.as_ref() == Some(&title_item.id))
+                    && matches!(
+                        self.downloads.file(&d.storage_key()),
+                        Some(DownloadFile::Complete(_))
+                    )
+            })
+            .collect();
+        copies.sort_by_key(|d| (d.item.parent_index_number, d.item.index_number, d.queued));
+        let poster = self
+            .artwork
+            .get(title_item.art(ArtKind::Poster))
+            .map(img)
+            .or_else(|| {
+                self.downloads
+                    .cover(title_item)
+                    .map(Path::to_path_buf)
+                    .map(img)
+            });
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .when_some(poster, |d, poster| {
+                d.child(
+                    poster
+                        .w(px(80.))
+                        .h(px(120.))
+                        .object_fit(ObjectFit::Cover)
+                        .rounded_lg(),
+                )
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .child(page_heading(title_item.name.clone(), 30.))
+                    .children(self.downloaded_badge(title_item))
+                    .when_some(title_item.overview.as_ref(), |d, overview| {
+                        d.child(label(overview.clone(), 15., BODY).pt_2().max_w(px(720.)))
+                    }),
+            );
         let mut body = div()
-            .id("download-list")
+            .id("downloaded-title")
             .track_scroll(&self.state.scroll)
             .size_full()
             .overflow_y_scroll()
-            .py_5()
             .px(px(CONTENT_GUTTER))
+            .py_5()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(
-                        self.history.back.last().is_some_and(|entry| {
-                            matches!(entry.screen, Screen::Settings(SettingsPage::Overview))
-                        }),
-                        |d| {
-                            d.child(
-                                glyph_button("Back to settings", BACK)
-                                    .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
-                            )
-                        },
-                    )
-                    .child(page_heading("Downloads", 26.)),
+                glyph_button("Back to downloaded library", BACK)
+                    .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
+            )
+            .child(heading.mt_4().mb_4());
+        if copies.is_empty() {
+            return div().flex_1().min_w_0().min_h_0().child(
+                body.child(self.empty("This title has no playable downloads on this device.")),
             );
-        if !self.downloads.notice.is_empty() {
-            body = body.child(label(self.downloads.notice.clone(), 14., TEXT).py_3());
         }
-        if let Some(profile) = &self.downloads.profile {
-            let mut any = false;
-            for (i, d) in self.downloads.records.iter().enumerate() {
-                if d.removed(profile) {
-                    continue;
-                }
-                any = true;
-                let active = self
-                    .downloads
-                    .active
-                    .as_ref()
-                    .filter(|(id, _)| *id == d.storage_key());
-                let ready = d.ready(profile);
-                let paused = d.paused(profile);
-                let available = d.destination_available(profile);
-                let status = if !available {
-                    "Download folder unavailable".into()
-                } else if ready {
-                    format!("Available offline · {}", d.format)
-                } else if let Some((_, transfer)) = active {
-                    let done = transfer.received.load(Ordering::Relaxed);
-                    let total = transfer.total.load(Ordering::Relaxed);
-                    if total > 0 {
-                        format!(
-                            "{:.1}% · {} MiB",
-                            100. * done as f64 / total as f64,
-                            done / 1_048_576
-                        )
-                    } else {
-                        format!("Downloaded {} MiB", done / 1_048_576)
-                    }
-                } else if paused {
-                    "Paused".into()
-                } else {
-                    "Queued".into()
-                };
-                let mut row = div()
-                    .mt_2()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(rgb(SURFACE))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when_some(
-                        Some(d.dir(profile).join("cover.jpg")).filter(|p| p.is_file()),
-                        |d, path| {
-                            d.child(
-                                img(path)
-                                    .w(px(54.))
-                                    .h(px(68.))
-                                    .rounded_md()
-                                    .object_fit(ObjectFit::Cover),
-                            )
-                        },
+        if title_item.kind == "Series" || copies[0].item.album_id.is_some() {
+            let first = copies[0].clone();
+            let play_group = if title_item.kind == "Series" {
+                "Play series"
+            } else {
+                "Play album"
+            };
+            body = body.child(
+                pill("play-downloaded-group", play_group, Some(PLAY), true)
+                    .on_click(cx.listener(move |s, _, w, cx| s.queue_offline_group(&first, w, cx))),
+            );
+        }
+        for d in copies {
+            let key = d.storage_key();
+            let name = download_name(d, false);
+            let spec = download_quality(d);
+            let target = d.clone();
+            let resume = self
+                .downloads
+                .profile
+                .as_ref()
+                .and_then(|profile| d.item_with_progress(profile).ok())
+                .is_some_and(|item| item.position() > 0);
+            let mut row = div()
+                .mt_2()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(SURFACE))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.))
+                        .child(label(name, 16., TEXT).font_weight(FontWeight::SEMIBOLD))
+                        .child(label(spec, 13., MUTED)),
+                )
+                .child(
+                    pill(
+                        (ElementId::from("offline-play"), key.clone()),
+                        if resume { "Resume" } else { "Play" },
+                        Some(PLAY),
+                        true,
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(title(d.item.name.clone(), 16.).truncate())
-                                    .when_some(d.transcode_codec(), |row, codec| {
-                                        row.child(label(
-                                            format!("{} · {}", d.quality.label(), codec.label()),
-                                            13.,
-                                            MUTED,
-                                        ))
-                                    })
-                                    .when(d.quality == DownloadQuality::Original, |row| {
-                                        row.children(super::format_strip::strip(
-                                            &crate::jellyfin::formats::Formats::from_streams(
-                                                d.source
-                                                    .media_streams
-                                                    .as_deref()
-                                                    .unwrap_or_default(),
-                                                d.item.kind == "Audio",
-                                            ),
-                                            true,
-                                        ))
-                                    }),
-                            )
-                            .child(label(status, 13., MUTED)),
-                    );
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.play_download(target.clone(), w, cx)),
+                    ),
+                );
+            if d.automatic() {
                 let target = d.clone();
-                if ready {
-                    row = row.child(
-                        pill(("offline-play", i), "Play", Some(PLAY), true).on_click(
-                            cx.listener(move |s, _, w, cx| s.play_download(target.clone(), w, cx)),
-                        ),
-                    );
-                } else if available {
-                    row = row.child(
+                row =
+                    row.child(
                         pill(
-                            ("download-pause", i),
-                            if paused { "Resume" } else { "Pause" },
-                            None,
-                            false,
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.toggle_download(&target, !paused, w, cx)
-                        })),
-                    );
-                }
-                if ready && (d.item.series_id.is_some() || d.item.album_id.is_some()) {
-                    let group = d.clone();
-                    row = row.child(
-                        pill(
-                            ("play-local-group", i),
-                            if group.item.album_id.is_some() {
-                                "Play album"
-                            } else {
-                                "Play series"
-                            },
-                            None,
-                            false,
-                        )
-                        .on_click(
-                            cx.listener(move |s, _, w, cx| s.queue_offline_group(&group, w, cx)),
-                        ),
-                    );
-                }
-                if ready
-                    && !self.is_offline(Some(&d.item))
-                    && self.prefs.video.transcoding.above_display
-                    && d.item.kind != "Audio"
-                {
-                    let target = d.clone();
-                    row = row.child(
-                        pill(("stream-download", i), "Stream from Jellyfin", None, false).on_click(
-                            cx.listener(move |s, _, w, cx| {
-                                s.stream_download(target.clone(), w, cx)
-                            }),
-                        ),
-                    );
-                }
-                if d.automatic() {
-                    let target = d.clone();
-                    row = row.child(
-                        pill(
-                            ("pin-download", i),
+                            (ElementId::from("pin-download"), key),
                             if d.pinned() { "Unpin" } else { "Keep offline" },
                             None,
                             d.pinned(),
@@ -253,34 +251,70 @@ impl Library {
                             s.set_download_pinned(target.clone(), w, cx)
                         })),
                     );
-                }
-                if active.is_none() {
-                    let target = d.clone();
-                    row = row.child(
-                        pill(("remove-local", i), "Remove download", None, false).on_click(
-                            cx.listener(move |_, _, w, cx| {
-                                let target = target.clone();
-                                confirm_destructive(
-                                    "Remove this download?".into(),
-                                    format!(
-                                        "Remove the local copy of “{}” and any partial data. The title stays in your Jellyfin library.",
-                                        target.item.name
-                                    ),
-                                    "Remove download",
-                                    w,
-                                    cx,
-                                    move |s, w, cx| s.remove_download(target.clone(), w, cx),
-                                );
-                            }),
-                        ),
-                    );
-                }
-                body = body.child(row);
             }
-            if !any {
-                body = body.child(self.empty("Choose Download on a title to watch it offline."));
+            if !self.is_offline(Some(&d.item))
+                && self.prefs.video.transcoding.above_display
+                && d.item.kind != "Audio"
+            {
+                let target = d.clone();
+                row = row.child(
+                    pill(
+                        (ElementId::from("stream-download"), d.storage_key()),
+                        "Stream from Jellyfin",
+                        None,
+                        false,
+                    )
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.stream_download(target.clone(), w, cx)),
+                    ),
+                );
             }
+            body = body.child(row.child(remove_download_button(d, cx.weak_entity())));
         }
         div().flex_1().min_w_0().min_h_0().child(body)
     }
+}
+
+pub(super) fn download_name(d: &Download, include_series: bool) -> String {
+    let item = &d.item;
+    let name = match (item.parent_index_number, item.index_number) {
+        (Some(s), Some(e)) => format!("S{s} E{e} · {}", item.name),
+        _ => item.name.clone(),
+    };
+    if include_series && let Some(series) = &item.series_name {
+        format!("{series} · {name}")
+    } else {
+        name
+    }
+}
+
+pub(super) fn download_quality(d: &Download) -> String {
+    d.transcode_codec().map_or_else(
+        || format!("{} · {}", d.quality.label(), d.format),
+        |codec| format!("{} · {}", d.quality.label(), codec.label()),
+    )
+}
+
+pub(super) fn remove_download_button(d: &Download, owner: WeakEntity<Library>) -> Stateful<Div> {
+    let target = d.clone();
+    pill((ElementId::from("remove-local"), d.storage_key()), "Remove download", None, false).on_click(
+        move |_, w, cx| {
+            let target = target.clone();
+            let _ = owner.update(cx, |s, cx| {
+                s.downloads.activity_open = false;
+                cx.notify();
+                confirm_destructive(
+                    "Remove this download?".into(),
+                    format!(
+                        "Remove the local copy of “{}” and any partial data. The title stays in your Jellyfin library.",
+                        target.item.name
+                    ),
+                    "Remove download",
+                    w,
+                    cx,
+                    move |s, w, cx| s.remove_download(target.clone(), w, cx),
+                );
+            });
+        },
+    )
 }

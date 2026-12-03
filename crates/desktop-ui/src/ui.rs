@@ -27,7 +27,7 @@ pub(crate) mod theme;
 mod theme_media;
 pub(crate) mod titlebar;
 mod trickplay;
-use downloads::Downloads;
+use downloads::{DownloadCategory, Downloads};
 use explore::Explore;
 mod playback;
 use crate::{
@@ -78,6 +78,7 @@ enum Screen {
     Detail(Box<Item>, Option<String>),
     Settings(SettingsPage),
     Downloads,
+    DownloadedTitle(Box<Item>),
     Explore,
     ExploreTitle(Box<crate::seerr::Entry>),
     Anime,
@@ -95,6 +96,10 @@ enum CopyAction {
 }
 
 impl Screen {
+    fn poster_library(&self) -> bool {
+        matches!(self, Self::Library(..) | Self::Downloads)
+    }
+
     fn cinematic_detail(&self) -> bool {
         matches!(self, Self::Detail(item, _) if matches!(item.kind.as_str(), "Movie" | "Series"))
     }
@@ -130,6 +135,7 @@ enum LibraryReturn {
 struct ViewState {
     profile: Option<String>,
     screen: Screen,
+    download_category: DownloadCategory,
     reload_on_return: bool,
     return_keyboard: bool,
     search: screens::SearchState,
@@ -195,6 +201,7 @@ impl ViewState {
     fn new(screen: Screen) -> Self {
         Self {
             screen,
+            download_category: Default::default(),
             profile: None,
             reload_on_return: false,
             return_keyboard: false,
@@ -1080,6 +1087,7 @@ impl Library {
         self.rebind = None;
         self.filters_open = false;
         self.popup_menu = None;
+        self.downloads.activity_open = false;
         self.keyboard = false;
         self.state.wall.suspend();
         self.dwell.reset();
@@ -1204,8 +1212,10 @@ impl Library {
         }
         self.leave_view(window, cx);
         self.history.go(&mut self.state, direction);
-        self.keyboard =
-            self.state.return_keyboard || matches!(self.state.screen, Screen::Library(..));
+        self.keyboard = self.state.return_keyboard || self.state.screen.poster_library();
+        if matches!(self.state.screen, Screen::Downloads) {
+            self.state.wall.invalidate();
+        }
         self.state.ratings_pending = false;
         if matches!(self.state.screen, Screen::Discover)
             && let Some(row) = self.state.shelf
@@ -1710,6 +1720,13 @@ impl Library {
         }
     }
     fn open_item(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.state.screen, Screen::Downloads) {
+            if let Some(index) = self.state.wall.index_of(&item.id) {
+                self.state.selection = index;
+            }
+            self.navigate(Screen::DownloadedTitle(Box::new(item)), w, cx);
+            return;
+        }
         self.state.return_to_similar = self
             .state
             .optional_details
@@ -2930,8 +2947,7 @@ impl Library {
                 cx.notify();
                 return;
             }
-            if matches!(self.state.screen, Screen::Library(..)) && self.catalog_key(key, window, cx)
-            {
+            if self.state.screen.poster_library() && self.catalog_key(key, window, cx) {
                 cx.stop_propagation();
                 cx.notify();
                 return;

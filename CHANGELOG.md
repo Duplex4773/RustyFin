@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.87 - 2026-12-03
+
+- Keep Discover controls clear of the navigation bar. Organize More by destination and add a Downloaded library with movie and show posters.
+- Open download activity from the navigation icon. Show live speed and progress and clear completed activity while keeping the saved files.
+
 ## 0.1.86 - 2026-12-03
 
 - Open and resume saved downloads while Jellyfin is offline. Keep recently browsed libraries on disk and show which titles are available to play.
