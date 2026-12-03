@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.84 - 2026-12-03
+
+- Advance the shared version for the Windows x64 GitHub Releases updater rehearsal.
+
 ## 0.1.83 - 2026-12-03
 
 - Build Windows x64 retail installers with verified source-built media libraries, a pinned Inno loader and a system Visual C++ runtime prerequisite. Inspect the container and every extracted file.
