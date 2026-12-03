@@ -16,6 +16,14 @@ val hotfix = providers.gradleProperty("rustyfinHotfix").orNull
 require(hotfix == null || Regex("[1-9][0-9]*").matches(hotfix)) {
     "rustyfinHotfix must be a positive build counter without leading zeros."
 }
+val (major, minor, patch) = sharedVersion.split('.').map(String::toInt)
+val hotfixNumber = if (hotfix == null) 0 else hotfix.toIntOrNull() ?: Int.MAX_VALUE
+require(minor < 100 && patch < 10_000 && hotfixNumber < 100) {
+    "Android versionCode allows two minor digits, four patch digits and two hotfix digits."
+}
+// Earlier APKs used versionCode 1. Reserve that value when encoding the first version.
+val androidVersionCode = ((major * 100L + minor) * 10_000 + patch) * 100 + hotfixNumber + 2
+require(androidVersionCode <= 2_100_000_000) { "Android versionCode exceeds the distribution limit." }
 if (nativeHdr) layout.buildDirectory.set(layout.projectDirectory.dir("build/native-hdr"))
 
 android {
@@ -28,7 +36,7 @@ android {
         manifestPlaceholders["appLabel"] = if (nativeHdr) "RustyFin HDR Prototype" else "RustyFin"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = androidVersionCode.toInt()
         versionName = if (hotfix == null) sharedVersion else "$sharedVersion.$hotfix"
         ndk.abiFilters += providers.gradleProperty("rustyfinAbis")
             .orElse("arm64-v8a,x86_64").get().split(",")
@@ -46,6 +54,7 @@ android {
         jniLibs.srcDir(layout.projectDirectory.dir(if (nativeHdr) "build/generated/hdrJniLibs" else "build/generated/jniLibs"))
         assets.srcDir(layout.projectDirectory.dir("build/generated/brand"))
     }
+    if (nativeHdr) sourceSets["debug"].manifest.srcFile("src/nativeHdr/AndroidManifest.xml")
 }
 
 kotlin {

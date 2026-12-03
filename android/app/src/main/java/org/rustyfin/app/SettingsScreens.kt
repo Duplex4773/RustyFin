@@ -1,5 +1,6 @@
 package org.rustyfin.app
 
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +36,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -63,7 +66,7 @@ private enum class SettingsPage(val title: String) {
 }
 
 @Composable
-internal fun SettingsScreen(model: PhoneModel) {
+internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
     val destination = model.destinations
     val prefs = destination.settings
     val owner = model.libraryProfile
@@ -137,6 +140,7 @@ internal fun SettingsScreen(model: PhoneModel) {
                         SettingsGroup("Offline") {
                             SettingsLink("Downloads", "Manage saved titles and sync offline progress", action = model::openDownloads)
                         }
+                        if (BuildConfig.APPLICATION_ID == UPDATE_PACKAGE_ID) AppUpdateSettings(appUpdates)
                         SettingsGroup("Advanced") {
                             SettingsLink("Export settings", "Save this profile's preferences", prefs != null && !destination.settingsBusy) {
                                 exportOwner = owner?.key
@@ -147,12 +151,10 @@ internal fun SettingsScreen(model: PhoneModel) {
                                 importFile.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                             }
                         }
-                        Text(
-                            "RustyFin ${BuildConfig.VERSION_NAME}",
-                            Modifier.padding(bottom = 24.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Secondary,
-                        )
+                        if (BuildConfig.APPLICATION_ID != UPDATE_PACKAGE_ID) {
+                            Text("RustyFin ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium,
+                                color = Secondary)
+                        }
                     }
                     SettingsPage.PLAYBACK -> {
                         SettingsGroup("Video decoder") {
@@ -225,6 +227,50 @@ internal fun SettingsScreen(model: PhoneModel) {
             confirmButton = { TextButton(onClick = { confirmSignOut = false; model.signOut() }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun AppUpdateSettings(model: AppUpdateModel) {
+    val context = LocalContext.current
+    val progress by model.progress.collectAsState()
+    SettingsGroup("App updates") {
+        SettingsLink("Check for updates", "RustyFin ${BuildConfig.VERSION_NAME}", enabled = !model.busy, action = model::check)
+        when (val update = model.state) {
+            AppUpdateState.Idle -> Unit
+            AppUpdateState.Checking -> {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Checking GitHub Releases…", color = Secondary)
+            }
+            is AppUpdateState.Available -> {
+                val size = Formatter.formatShortFileSize(context, update.update.bytes.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())
+                Text("RustyFin ${update.update.version} is available · $size")
+                if (update.permissionNeeded) {
+                    Text("Allow RustyFin to install apps in Android Settings, then return here.", color = Secondary)
+                    Button(onClick = { model.openInstallSettings(context::startActivity) }) { Text("Open Android Settings") }
+                } else {
+                    Button(onClick = model::downloadAndInstall) { Text("Download and install") }
+                }
+            }
+            is AppUpdateState.Downloading -> {
+                val fraction = if (progress.total == 0uL) 0f
+                    else (progress.bytes.toDouble() / progress.total.toDouble()).toFloat().coerceIn(0f, 1f)
+                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                Text("Downloading RustyFin ${update.update.version} · ${(fraction * 100).toInt()}%", color = Secondary)
+            }
+            is AppUpdateState.Installing -> {
+                if (update.confirmation != null) {
+                    Button(onClick = { model.openInstaller(context::startActivity) }) { Text("Open Android installer") }
+                } else {
+                    Text(if (update.opened) "Finish the update in the Android installer."
+                        else "Preparing the Android installer…", color = Secondary)
+                }
+                if (update.confirmation != null || update.opened) {
+                    TextButton(onClick = model::cancelInstallation) { Text("Cancel installation") }
+                }
+            }
+            is AppUpdateState.Notice -> Text(update.text, color = if (update.error) MaterialTheme.colorScheme.error else Secondary)
+        }
     }
 }
 

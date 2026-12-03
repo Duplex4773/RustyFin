@@ -21,6 +21,7 @@ mod destinations;
 mod offline;
 #[cfg(target_os = "android")]
 mod player;
+mod updater;
 
 uniffi::setup_scaffolding!();
 
