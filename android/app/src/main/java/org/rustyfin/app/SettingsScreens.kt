@@ -1,10 +1,13 @@
 package org.rustyfin.app
 
+import android.os.Environment
+import android.os.storage.StorageManager
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +34,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -62,7 +66,7 @@ import org.rustyfin.bridge.SettingsChange
 
 private enum class SettingsPage(val title: String) {
     MAIN("Settings"), PLAYBACK("Video playback"), HOME("Customize Home"),
-    PROFILES("Profiles"), SERVICES("External services");
+    PROFILES("Profiles"), SERVICES("External services"), DOWNLOADS("Download destination");
 }
 
 @Composable
@@ -139,6 +143,9 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
                         }
                         SettingsGroup("Offline") {
                             SettingsLink("Downloads", "Manage saved titles and sync offline progress", action = model::openDownloads)
+                            SettingsLink("Download destination", "Choose storage for new downloads") {
+                                page = SettingsPage.DOWNLOADS
+                            }
                         }
                         if (BuildConfig.APPLICATION_ID == UPDATE_PACKAGE_ID) AppUpdateSettings(appUpdates)
                         SettingsGroup("Advanced") {
@@ -177,6 +184,9 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
                         CodecCompatibility()
                     }
                     SettingsPage.HOME -> if (prefs != null) HomeSettings(prefs, destination)
+                    SettingsPage.DOWNLOADS -> if (prefs != null) {
+                        DownloadDestinationSettings(prefs, destination)
+                    }
                     SettingsPage.PROFILES -> SettingsGroup("Jellyfin accounts") {
                         model.profiles.forEach { profile ->
                             val status = listOfNotNull(
@@ -227,6 +237,47 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
             confirmButton = { TextButton(onClick = { confirmSignOut = false; model.signOut() }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
+    }
+}
+
+private data class StorageOption(val path: String?, val label: String)
+
+@Composable
+private fun DownloadDestinationSettings(settings: PhoneSettings, model: DestinationModel) {
+    val context = LocalContext.current
+    val locations by produceState<List<StorageOption>?>(null, context) {
+        value = withContext(Dispatchers.IO) {
+            val storage = context.getSystemService(StorageManager::class.java)
+            listOf(StorageOption(null, "App storage")) +
+                context.getExternalFilesDirs(Environment.DIRECTORY_MOVIES).filterNotNull().mapNotNull { directory ->
+                    if (Environment.getExternalStorageState(directory) != Environment.MEDIA_MOUNTED) return@mapNotNull null
+                    val volume = storage?.getStorageVolume(directory)
+                    val label = if (volume?.isRemovable == true) volume.getDescription(context) else "Shared device storage"
+                    StorageOption(directory.absolutePath, label)
+                }.distinctBy { it.path }
+        }
+    }
+    val choices = locations
+    if (choices == null) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    } else {
+        SettingsGroup("Storage for new downloads") {
+            if (choices.none { it.path == settings.downloadDestination }) {
+                Text("Current storage unavailable", Modifier.padding(16.dp), color = Secondary)
+            }
+            for (option in choices) {
+                val selected = option.path == settings.downloadDestination
+                ListItem(
+                    headlineContent = { Text(option.label) },
+                    leadingContent = { RadioButton(selected, onClick = null) },
+                    modifier = Modifier.selectable(
+                        selected, enabled = !model.settingsBusy, role = Role.RadioButton,
+                        onClick = { if (!selected) model.save(SettingsChange.DownloadDestination(option.path)) },
+                    ),
+                    colors = ListItemDefaults.colors(containerColor = Panel),
+                )
+            }
+        }
     }
 }
 
