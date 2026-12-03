@@ -98,8 +98,8 @@ internal fun BrowserHome(model: PhoneModel, body: @Composable (Modifier) -> Unit
                     icon = { HomeTabIcon(tab) },
                     label = { Text(tab.label, maxLines = 2, style = MaterialTheme.typography.labelSmall) },
                     colors = NavigationBarItemDefaults.colors(
-                        indicatorColor = Coral.copy(alpha = 0.17f),
-                        selectedIconColor = Coral, selectedTextColor = Coral,
+                        indicatorColor = Selected,
+                        selectedIconColor = PrimaryText, selectedTextColor = PrimaryText,
                     ),
                 )
             }
@@ -229,7 +229,7 @@ private fun FeaturedCarousel(model: PhoneModel, cards: List<HomeCard>) {
                 )))
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    card.reason?.let { Text(it, color = Coral, style = MaterialTheme.typography.labelLarge) }
+                    card.reason?.let { Text(it, color = Secondary, style = MaterialTheme.typography.labelLarge) }
                     Text(card.title.name, color = Color.White, style = MaterialTheme.typography.headlineLarge,
                         fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(listOfNotNull(if (card.title.kind == "Series") "TV Show" else card.title.kind,
@@ -272,7 +272,7 @@ private fun FeaturedCarousel(model: PhoneModel, cards: List<HomeCard>) {
                 repeat(cards.size) { index ->
                     val selected = pager.currentPage == index
                     Box(Modifier.padding(horizontal = 3.dp).size(if (selected) 15.dp else 6.dp, 6.dp)
-                        .clip(RoundedCornerShape(3.dp)).background(if (selected) Coral else Secondary.copy(alpha = 0.48f)))
+                        .clip(RoundedCornerShape(3.dp)).background(if (selected) PrimaryText else Muted))
                 }
             }
         }

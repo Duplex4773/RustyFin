@@ -64,18 +64,6 @@ import org.rustyfin.bridge.Selection
 import org.rustyfin.bridge.Title
 import java.util.Locale
 
-internal val Canvas = Color(0xFF0C1015)
-internal val Panel = Color(0xFF121820)
-internal val Raised = Color(0xFF17202B)
-internal val Coral = Color(0xFFFF6B4A)
-internal val Secondary = Color(0xFFA8B4C0)
-private val Scheme = darkColorScheme(
-    background = Canvas, surface = Panel, surfaceContainer = Raised,
-    primary = Coral, onPrimary = Color(0xFF27100B),
-    onBackground = Color(0xFFF7F7F8), onSurface = Color(0xFFF7F7F8),
-    onSurfaceVariant = Secondary,
-)
-
 class MainActivity : FragmentActivity() {
     private val model by viewModels<PhoneModel>()
     private val updateModel = viewModels<AppUpdateModel>()
@@ -88,7 +76,7 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
-            MaterialTheme(colorScheme = Scheme) {
+            MaterialTheme(colorScheme = RustyFinColorScheme) {
                 val movieGrid = rememberLazyGridState()
                 val showGrid = rememberLazyGridState()
                 val collectionGrid = rememberLazyGridState()
@@ -226,7 +214,7 @@ private fun SignInScreen(model: PhoneModel) {
             )
             if (code != null) {
                 Text("Enter this code in a Jellyfin client where you’re already signed in.", color = Secondary)
-                Text(code, style = MaterialTheme.typography.headlineLarge, color = Coral)
+                Text(code, style = MaterialTheme.typography.headlineLarge, color = PrimaryText)
                 TextButton(onClick = model::cancelPairing) { Text("Cancel Quick Connect") }
             } else {
                 OutlinedButton(

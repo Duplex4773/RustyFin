@@ -318,7 +318,7 @@ private fun CodecSupportMark(codec: String, decoder: String, supported: Boolean?
             Text("—", Modifier.clearAndSetSemantics { contentDescription = description }, color = Secondary)
         } else {
             Icon(if (supported) Icons.Filled.Check else Icons.Filled.Close, description,
-                tint = if (supported) Coral else Secondary)
+                tint = if (supported) PrimaryText else Secondary)
         }
     }
 }
@@ -430,7 +430,7 @@ private fun ServiceKind.label(): String = when (this) {
 @Composable
 private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, color = Coral, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 4.dp))
+        Text(title, color = PrimaryText, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 4.dp))
         Surface(color = Panel, shape = MaterialTheme.shapes.large) { Column(content = content) }
     }
 }
