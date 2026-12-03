@@ -78,6 +78,8 @@ private val Scheme = darkColorScheme(
 
 class MainActivity : FragmentActivity() {
     private val model by viewModels<PhoneModel>()
+    private val updateModel = viewModels<AppUpdateModel>()
+    private val appUpdates by updateModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -138,7 +140,7 @@ class MainActivity : FragmentActivity() {
                                         BrowserDestination.SEARCH -> savedScreens.SaveableStateProvider("search:$account") {
                                             SearchScreen(model)
                                         }
-                                        BrowserDestination.SETTINGS -> SettingsScreen(model)
+                                        BrowserDestination.SETTINGS -> SettingsScreen(model, appUpdates)
                                         BrowserDestination.SHELF -> savedScreens.SaveableStateProvider("shelf:$account:${model.openShelf?.id}") {
                                             ShelfScreen(model)
                                         }
@@ -182,6 +184,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         model.foreground(true)
+        if (updateModel.isInitialized()) appUpdates.permissionChanged()
     }
 
     override fun onPause() {
