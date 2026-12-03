@@ -15,7 +15,7 @@ use libloading::{Library, Symbol};
 use rustyfin_core::{
     buffering::{RemoteQuality, range_to_duration},
     downloads::Coordinator,
-    jellyfin::{Chapter, MediaChoice, OriginalPlayback, Segment, hdr::VideoFacts},
+    jellyfin::{Chapter, MediaChoice, OriginalPlayback, Segment, hdr::VideoFacts, trickplay},
     preferences::{self, MpvSettings, Shader},
     session::{
         EndAction, PendingReport, ReportQueue, ResumeState, SessionReports, SessionRules,
@@ -396,11 +396,25 @@ pub struct ChapterCue {
 #[derive(uniffi::Record)]
 pub struct PlaybackInfo {
     pub seekable: bool,
+    pub has_seek_previews: bool,
     pub native_output: bool,
     pub dolby_vision_sdr: bool,
     pub chapters: Vec<ChapterCue>,
     pub previous: Option<Title>,
     pub next: Option<Title>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SeekThumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+struct PreviewSheet {
+    source: String,
+    key: trickplay::Sheet,
+    image: image::RgbImage,
 }
 
 #[derive(uniffi::Record)]
@@ -439,6 +453,7 @@ pub struct PlayerStatus {
     pub track_warning: Option<String>,
     pub quality: StreamQuality,
     pub options: PlaybackOptions,
+    pub speed_boost: bool,
     pub queue: Vec<Title>,
     pub buffered_ranges: Vec<PlaybackBufferRange>,
     pub metrics: Option<PlaybackMetrics>,
@@ -470,6 +485,7 @@ struct Session {
     next: Option<Title>,
     queue: VecDeque<Title>,
     options: PlaybackOptions,
+    preview_sheet: Arc<Mutex<Option<PreviewSheet>>>,
     shader_directory: PathBuf,
     subtitle_size: u32,
     offline: Option<LocalMedia>,
@@ -488,6 +504,7 @@ struct Session {
     sleep_at_end: bool,
     foreground: bool,
     user_paused: bool,
+    speed_boost: bool,
     subtitle_position: f64,
     position: f64,
     duration: f64,
@@ -524,12 +541,24 @@ impl Session {
 
     fn apply_pause(&mut self) -> Result<()> {
         if self.paused() {
+            self.set_speed_boost(false)?;
             self.remote_quality.reset_samples();
         }
         if let Some(renderer) = &self.renderer {
             renderer
                 .0
                 .set_paused(self.paused() || !self.renderer_ready)?;
+        }
+        Ok(())
+    }
+
+    fn set_speed_boost(&mut self, boost: bool) -> Result<()> {
+        if self.speed_boost != boost {
+            if let Some(renderer) = &self.renderer {
+                let speed = if boost { 2.0 } else { self.options.speed };
+                renderer.0.set_numeric(NumericProperty::Speed, speed)?;
+            }
+            self.speed_boost = boost;
         }
         Ok(())
     }
@@ -561,6 +590,7 @@ impl Session {
     }
 
     fn detach_video(&mut self, keep_decoder: bool) {
+        let _ = self.set_speed_boost(false);
         if self.rendered && !self.ended {
             let position = self
                 .renderer
@@ -695,6 +725,8 @@ impl Prepared {
     ) -> Arc<Player> {
         let request = self.request.clone();
         let output = VideoOutput::for_request(&request, native, hardware);
+        let mut chapters = self.chapters.clone();
+        chapters.sort_by_key(|chapter| chapter.start_position_ticks);
         Arc::new(Player(Mutex::new(Session {
             renderer: None,
             online: self.online.clone(),
@@ -708,7 +740,7 @@ impl Prepared {
             preference: self.preference.clone(),
             track_warning: self.warning.clone(),
             title: self.title.clone(),
-            chapters: self.chapters.clone(),
+            chapters,
             segments: self.segments.clone(),
             previous: self.previous.clone(),
             next: self.next.clone(),
@@ -718,6 +750,7 @@ impl Prepared {
                 performance: self.playback_defaults.performance,
                 ..PlaybackOptions::default()
             }),
+            preview_sheet: Arc::default(),
             shader_directory: PathBuf::from(shader_directory),
             subtitle_size: self.playback_defaults.subtitle_size,
             offline: self.offline.clone(),
@@ -738,6 +771,7 @@ impl Prepared {
             sleep_at_end: false,
             foreground: false,
             user_paused: false,
+            speed_boost: false,
             subtitle_position: 80.0,
             duration: 0.0,
         })))
@@ -905,10 +939,25 @@ impl Player {
         )
     }
 
+    pub fn hold_speed(&self, hold: bool) -> Result<(), BridgeError> {
+        let mut session = self.0.lock().unwrap();
+        let boost = hold && session.renderer_ready && !session.paused() && !session.ended;
+        action(
+            session.set_speed_boost(boost),
+            "Could not change playback speed.",
+        )
+    }
+
     pub fn info(&self) -> PlaybackInfo {
         let session = self.0.lock().unwrap();
         PlaybackInfo {
             seekable: session.request.seekable,
+            has_seek_previews: session.online.as_ref().is_some_and(|online| {
+                online
+                    .item
+                    .trickplay_frame(&session.request.source.id, 0.0, 240)
+                    .is_some()
+            }),
             native_output: session.output.is_native(),
             dolby_vision_sdr: matches!(session.output, VideoOutput::DolbyVisionSdr),
             chapters: session
@@ -922,6 +971,41 @@ impl Player {
             previous: session.previous.clone(),
             next: session.next.clone(),
         }
+    }
+
+    pub fn seek_thumbnail(&self, seconds: f64) -> Option<SeekThumbnail> {
+        let (online, source, frame, cache) = {
+            let session = self.0.lock().unwrap();
+            let online = session.online.clone()?;
+            let source = session.request.source.id.clone();
+            let frame = online.item.trickplay_frame(&source, seconds, 240)?;
+            (online, source, frame, Arc::clone(&session.preview_sheet))
+        };
+        // Keep the sheet fetch and decode off the renderer's lock.
+        let mut cache = cache.lock().ok()?;
+        if cache
+            .as_ref()
+            .is_none_or(|cached| cached.source != source || cached.key != frame.sheet)
+        {
+            let image = online
+                .owner
+                .trickplay_sheet(&online.item.id, &source, frame.sheet)
+                .ok()?;
+            *cache = Some(PreviewSheet {
+                source,
+                key: frame.sheet,
+                image,
+            });
+        }
+        let tile = frame.crop(&cache.as_ref()?.image).ok()?.into_buffer();
+        if tile.width() > 1280 || tile.height() > 720 {
+            return None;
+        }
+        Some(SeekThumbnail {
+            width: tile.width(),
+            height: tile.height(),
+            bgra: tile.into_raw(),
+        })
     }
 
     pub fn options(&self) -> PlaybackOptions {
@@ -951,9 +1035,15 @@ impl Player {
             )?;
         }
         let native = session.output.is_native();
+        let mut applied = options;
+        let mut previous = old;
+        if session.speed_boost {
+            applied.speed = 2.0;
+            previous.speed = 2.0;
+        }
         if let Some(renderer) = &mut session.renderer {
             action(
-                options.apply(old, &renderer.0, native),
+                applied.apply(previous, &renderer.0, native),
                 "Could not change the playback setting.",
             )?;
             if options.shader != old.shader {
@@ -1062,6 +1152,24 @@ impl Player {
                 "Seek failed.",
             )?;
             session.remote_quality.after_seek(Instant::now());
+        }
+        Ok(())
+    }
+
+    pub fn seek_chapter(&self, position: f64, forward: bool) -> Result<(), BridgeError> {
+        let target = {
+            let session = self.0.lock().unwrap();
+            let navigation =
+                rustyfin_core::timeline::chapter_navigation(&session.chapters, position);
+            let index = if forward {
+                navigation.next
+            } else {
+                navigation.previous
+            };
+            index.map(|index| session.chapters[index].start_seconds())
+        };
+        if let Some(seconds) = target {
+            self.seek(seconds)?;
         }
         Ok(())
     }
@@ -1209,6 +1317,7 @@ impl Player {
             track_warning,
             quality: session.quality(),
             options: session.options,
+            speed_boost: session.speed_boost,
             queue: session.queue.iter().cloned().collect(),
             buffered_ranges,
             metrics: renderer.filter(|_| performance).map(|renderer| {

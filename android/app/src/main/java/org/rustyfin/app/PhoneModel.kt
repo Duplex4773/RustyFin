@@ -58,6 +58,8 @@ import org.rustyfin.bridge.Selection
 import org.rustyfin.bridge.ThemePlayback
 import org.rustyfin.bridge.Title
 import org.rustyfin.bridge.TitleKey
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -87,6 +89,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private class PendingSeek(val position: Double, val expiresAt: Long)
 
     private val io = Dispatchers.IO.limitedParallelism(1)
+    private val previews = Dispatchers.IO.limitedParallelism(1)
     private val playerIo = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private lateinit var client: Client
     private val credentials = Credentials(app)
@@ -760,6 +763,26 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun skip(seconds: Double) = seek(timelinePosition + seconds)
+    fun skipChapter(forward: Boolean) {
+        val position = timelinePosition
+        playerCommand { seekChapter(position, forward) }
+    }
+    fun holdSpeed(hold: Boolean) = playerCommand { holdSpeed(hold) }
+
+    suspend fun seekThumbnail(seconds: Double): Bitmap? {
+        if (playbackInfo?.hasSeekPreviews != true) return null
+        val expected = player ?: return null
+        return withContext(previews) {
+            if (player !== expected) return@withContext null
+            val tile = expected.seekThumbnail(seconds) ?: return@withContext null
+            val width = tile.width.toInt()
+            val height = tile.height.toInt()
+            val colors = IntArray(width * height)
+            ByteBuffer.wrap(tile.bgra).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(colors)
+            Bitmap.createBitmap(colors, width, height, Bitmap.Config.ARGB_8888)
+        }
+    }
+
     fun subtitlePosition(position: Double) = playerCommand { setSubtitlePosition(position) }
     fun watchCredits() = playerCommand { watchCredits() }
     fun playNext() = playerCommand { playNext() }
@@ -821,9 +844,10 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             frame.buffering || !frame.playing -> PlaybackState.STATE_BUFFERING
             else -> PlaybackState.STATE_PLAYING
         }
+        val rate = if (frame.speedBoost) 2f else frame.options.speed.toFloat()
         mediaSession.setPlaybackState(PlaybackState.Builder().setActions(actions)
             .setState(state, (frame.position * 1000).toLong(),
-                if (state == PlaybackState.STATE_PLAYING) frame.options.speed.toFloat() else 0f).build())
+                if (state == PlaybackState.STATE_PLAYING) rate else 0f).build())
     }
 
     fun chooseAudio(track: Track) = playerCommand { changeAudio(track.index) }

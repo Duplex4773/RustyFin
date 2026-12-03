@@ -1,10 +1,12 @@
 package org.rustyfin.app
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -23,13 +25,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -37,12 +50,18 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filterNotNull
 import org.rustyfin.bridge.ChapterCue
 import org.rustyfin.bridge.PlaybackInfo
 import org.rustyfin.bridge.PlaybackOptions
@@ -51,6 +70,7 @@ import org.rustyfin.bridge.PlayerStatus
 import org.rustyfin.bridge.StreamQuality
 import org.rustyfin.bridge.Title
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class PlayerPane(val title: String) {
@@ -69,8 +89,17 @@ private enum class PlayerPane(val title: String) {
     VOLUME("Volume"),
 }
 
+private data class PictureScrub(val start: Double, val position: Double)
+
 @Composable
-internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: Boolean) {
+internal fun PlaybackOverlay(
+    model: PhoneModel,
+    title: Title,
+    displayHdr10Plus: Boolean,
+    compactPictureHeight: Dp?,
+    onToggleFullscreen: () -> Unit,
+) {
+    val fullscreen = compactPictureHeight == null
     val status = model.status
     val info = model.playbackInfo
     val duration = status?.duration?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
@@ -85,6 +114,11 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
     var pane by rememberSaveable { mutableStateOf<PlayerPane?>(null) }
     var fromSettings by rememberSaveable { mutableStateOf(false) }
     var transportHeight by remember { mutableIntStateOf(0) }
+    var seekCue by remember(title.key) { mutableIntStateOf(0) }
+    var pictureScrub by remember(title.key) { mutableStateOf<PictureScrub?>(null) }
+    var timelinePreview by remember(title.key) { mutableStateOf<SeekPreview?>(null) }
+    var zoomCue by remember(title.key) { mutableStateOf<Double?>(null) }
+    val seekable = status?.playing == true && info?.seekable == true && duration > 0.0
 
     fun closePane() {
         pane = if (fromSettings) PlayerPane.SETTINGS else null
@@ -115,14 +149,33 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
     LaunchedEffect(title.key) {
         if (pane == PlayerPane.EPISODES) model.loadPlaybackEpisodes()
     }
+    LaunchedEffect(seekCue) {
+        if (seekCue != 0) {
+            delay(800)
+            seekCue = 0
+        }
+    }
+    LaunchedEffect(title.key) {
+        snapshotFlow { zoomCue }.filterNotNull().conflate().collect { zoom ->
+            model.playbackOptions { it.copy(zoom = zoom) }
+            delay(50)
+        }
+    }
+    LaunchedEffect(zoomCue) {
+        if (zoomCue != null) {
+            delay(650)
+            zoomCue = null
+        }
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) {
         val panelWidth = if (maxWidth < 480.dp) (maxWidth - 24.dp).coerceAtLeast(0.dp)
             else (maxWidth * 0.46f).coerceIn(260.dp, 376.dp)
+        val titleEndPadding = if (fullscreen && pane != null && maxWidth >= 480.dp) panelWidth + 24.dp else 8.dp
         val density = LocalDensity.current
         val cutoutBottom = WindowInsets.displayCutout.getBottom(density)
         val subtitlePosition = when {
-            !controls || locked -> 100.0
+            !fullscreen || !controls || locked -> 100.0
             transportHeight == 0 || maxHeight <= 0.dp -> 80.0
             else -> with(density) {
                 val height = maxHeight.toPx()
@@ -140,113 +193,198 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                 metrics.buffer?.toDoubleOrNull()?.let { "${metricNumber(it)} s buffered" },
             ).joinToString(" · ")
         }
-        val pictureAction = if (locked || !controls) {
-            Modifier.clickable(
+        val revealControls = if (controls || locked) Modifier else Modifier
+            .onKeyEvent { event ->
+                val activate = event.key == Key.Enter || event.key == Key.DirectionCenter || event.key == Key.Spacebar
+                if (activate && event.type == KeyEventType.KeyUp) controls = true
+                activate
+            }
+            .semantics {
+                role = Role.Button
+                contentDescription = "Show controls"
+                onClick {
+                    controls = true
+                    true
+                }
+            }
+            .focusable()
+        val pictureAction = when {
+            locked -> Modifier.clickable(
                 interactionSource = null, indication = null, role = Role.Button,
-                onClick = { if (locked) showUnlock = !showUnlock else controls = true },
+                onClick = { showUnlock = !showUnlock },
             ).semantics {
-                contentDescription = when {
-                    !locked -> "Show controls"
-                    showUnlock -> "Hide unlock button"
-                    else -> "Show unlock button"
-                }
+                contentDescription = if (showUnlock) "Hide unlock button" else "Show unlock button"
             }
-        } else {
-            Modifier.pointerInput(pane) {
-                detectTapGestures { if (pane != null) closePane() else controls = false }
+            pane != null -> Modifier.pointerInput(pane) {
+                detectTapGestures(onTap = { closePane() })
             }
-        }
-        Box(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (pane == null) 0f else 0.26f))
-                .then(pictureAction),
-        )
-
-        val waiting = when {
-            status?.playing != true -> "Loading media"
-            status.buffering && !status.paused -> "Buffering"
-            else -> null
-        }
-        if (!locked && waiting != null) {
-            Surface(
-                Modifier.align(Alignment.Center).semantics(mergeDescendants = true) {
-                    liveRegion = LiveRegionMode.Polite
+            else -> revealControls.playbackGestures(
+                fullscreen = fullscreen,
+                onTap = { controls = !controls },
+                onSkip = if (seekable) { seconds ->
+                    model.skip(seconds.toDouble())
+                    seekCue = if ((seekCue > 0 && seconds > 0) || (seekCue < 0 && seconds < 0)) {
+                        seekCue + seconds
+                    } else seconds
+                } else null,
+                onChapter = if (seekable && chapters.isNotEmpty()) { direction ->
+                    model.skipChapter(forward = direction > 0)
+                } else null,
+                onHoldSpeed = if (status?.playing == true && !status.paused) model::holdSpeed else null,
+                onScrub = if (seekable) { fraction ->
+                    val start = pictureScrub?.start ?: model.timelinePosition
+                    pictureScrub = PictureScrub(start, (start + minOf(duration, 60.0) * fraction).coerceIn(0.0, duration))
+                } else null,
+                onScrubEnd = { commit ->
+                    val draft = pictureScrub
+                    if (commit && draft != null && abs(draft.position - draft.start) > 0.4) model.seek(draft.position)
+                    pictureScrub = null
                 },
-                shape = CircleShape, color = PlayerColors.notice,
-            ) {
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(18.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
-                    Text(waiting, color = PrimaryText, style = MaterialTheme.typography.labelLarge)
+                onZoom = if (fullscreen && !model.nativePlayback && status?.playing == true) { factor ->
+                    val zoom = ((zoomCue ?: status.options.zoom) * factor).coerceIn(1.0, 2.0)
+                    zoomCue = zoom
+                } else null,
+                onToggleFullscreen = {
+                    controls = true
+                    onToggleFullscreen()
+                },
+            )
+        }
+        val pictureModifier = if (compactPictureHeight == null) Modifier.fillMaxSize()
+            else Modifier.fillMaxWidth().height(compactPictureHeight)
+        Box(pictureModifier) {
+            Box(
+                Modifier.matchParentSize().background(Color.Black.copy(alpha = if (pane == null) 0f else 0.26f))
+                    .then(pictureAction),
+            )
+            val waiting = when {
+                status?.playing != true -> "Loading media"
+                status.buffering && !status.paused -> "Buffering"
+                else -> null
+            }
+            if (!locked && waiting != null) {
+                Surface(
+                    Modifier.align(Alignment.Center).semantics(mergeDescendants = true) {
+                        liveRegion = LiveRegionMode.Polite
+                    },
+                    shape = CircleShape, color = PlayerColors.notice,
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp).clearAndSetSemantics {}, strokeWidth = 2.dp)
+                        Text(waiting, color = PrimaryText, style = MaterialTheme.typography.labelLarge)
+                    }
                 }
             }
-        }
-        if (locked && showUnlock) {
-            FilledTonalButton(
-                onClick = { goBack() },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
-            ) { Text("Unlock controls") }
+            if (locked && showUnlock) {
+                FilledTonalButton(
+                    onClick = { goBack() },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+                ) { Text("Unlock controls") }
+            }
+            if (controls && !locked) {
+                Row(
+                    Modifier.align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(
+                            0f to PlayerColors.title,
+                            0.75f to PlayerColors.title,
+                            1f to Color.Transparent,
+                        ))
+                        .padding(start = 8.dp, top = 4.dp, end = titleEndPadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlayerAction(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onClick = ::goBack)
+                    Column(Modifier.weight(1f)) {
+                        Text(title.name, color = PrimaryText, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        if (model.nativePlayback) {
+                            val route = status?.videoOutput ?: "starting"
+                            val decoder = status?.hardwareDecoder ?: "pending"
+                            val transfer = status?.sourceTransfer ?: "unknown"
+                            val display = if (displayHdr10Plus) "HDR10+ advertised" else "HDR10+ unavailable"
+                            PlayerReadout("$route · $decoder · Source $transfer · Display $display")
+                        } else if (info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
+                            PlayerReadout("Dolby Vision → SDR")
+                        }
+                        metrics?.takeIf { it.isNotEmpty() }?.let { PlayerReadout(it) }
+                    }
+                    if (pane == null) {
+                        PlayerAction(
+                            if (fullscreen) PlaybackIcons.ExitFullscreen else PlaybackIcons.EnterFullscreen,
+                            if (fullscreen) "Exit fullscreen" else "Enter fullscreen",
+                            onClick = onToggleFullscreen,
+                        )
+                        PlayerAction(Icons.Outlined.KeyboardArrowDown, "Hide controls") { controls = false }
+                    }
+                }
+                if (status?.offerNext == true && pane == null) {
+                    Row(
+                        Modifier.align(Alignment.CenterEnd).padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(onClick = model::watchCredits) { Text("Watch credits") }
+                        Button(onClick = model::playNext) { Text("Next episode") }
+                    }
+                }
+            }
+            if (!locked && pane == null && seekCue != 0) {
+                val side = if (seekCue < 0) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight
+                val sign = if (seekCue < 0) "−" else "+"
+                Surface(
+                    Modifier.align(side).padding(horizontal = 24.dp),
+                    color = PlayerColors.notice,
+                    shape = CircleShape,
+                ) {
+                    Text(
+                        "$sign${abs(seekCue)} s",
+                        Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        color = PrimaryText, style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+            if (!locked && pane == null) {
+                val preview = pictureScrub?.let { SeekPreview(it.position, abs(it.position - it.start) <= 0.4) }
+                    ?: timelinePreview
+                if (preview != null) {
+                    SeekPreviewCard(model, preview, chapters, Modifier.align(Alignment.Center).padding(12.dp))
+                } else if (status?.speedBoost == true || zoomCue != null) {
+                    val notice = if (status?.speedBoost == true) "2×" else percent(zoomCue ?: 1.0)
+                    Surface(Modifier.align(Alignment.Center), color = PlayerColors.notice, shape = CircleShape) {
+                        Text(notice, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = PrimaryText)
+                    }
+                }
+            }
+            if (!controls && !locked && !metrics.isNullOrEmpty()) {
+                Surface(
+                    Modifier.align(Alignment.TopStart).padding(12.dp),
+                    color = PlayerColors.notice, shape = RoundedCornerShape(8.dp),
+                ) {
+                    Box(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) { PlayerReadout(metrics) }
+                }
+            }
         }
         if (controls && !locked) {
-            Row(
-                Modifier.align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(
-                        0f to PlayerColors.title,
-                        0.75f to PlayerColors.title,
-                        1f to Color.Transparent,
-                    ))
-                    .padding(start = 8.dp, end = if (pane != null && maxWidth >= 480.dp) panelWidth + 24.dp else 8.dp, top = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlayerAction(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onClick = ::goBack)
-                Column(Modifier.weight(1f)) {
-                    Text(title.name, color = PrimaryText, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                    if (model.nativePlayback) {
-                        val route = status?.videoOutput ?: "starting"
-                        val decoder = status?.hardwareDecoder ?: "pending"
-                        val transfer = status?.sourceTransfer ?: "unknown"
-                        val display = if (displayHdr10Plus) "HDR10+ advertised" else "HDR10+ unavailable"
-                        PlayerReadout("$route · $decoder · Source $transfer · Display $display")
-                    } else if (info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
-                        PlayerReadout("Dolby Vision → SDR")
-                    }
-                    metrics?.takeIf { it.isNotEmpty() }?.let { PlayerReadout(it) }
-                }
-                if (pane == null) {
-                    PlayerAction(Icons.Outlined.KeyboardArrowDown, "Hide controls") { controls = false }
-                }
-            }
-            if (status?.offerNext == true && pane == null) {
-                Row(
-                    Modifier.align(Alignment.CenterEnd).padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(onClick = model::watchCredits) { Text("Watch credits") }
-                    Button(onClick = model::playNext) { Text("Next episode") }
-                }
-            }
             key(title.key) {
+                val placement = if (compactPictureHeight == null) Modifier.align(Alignment.BottomCenter)
+                    else Modifier.align(Alignment.TopCenter).padding(top = compactPictureHeight)
                 TransportBar(
-                    model, status, info, duration, chapters, pane, ::openPane,
-                    Modifier.align(Alignment.BottomCenter).onSizeChanged { transportHeight = it.height },
+                    model, status, info, duration, chapters, pane, fullscreen, ::openPane,
+                    onSeekPreview = { timelinePreview = it },
+                    modifier = placement.onSizeChanged { transportHeight = it.height },
                 )
             }
-        }
-
-        if (!controls && !locked && !metrics.isNullOrEmpty()) {
-            Surface(
-                Modifier.align(Alignment.TopStart).padding(12.dp),
-                color = PlayerColors.notice, shape = RoundedCornerShape(8.dp),
-            ) {
-                Box(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) { PlayerReadout(metrics) }
-            }
-        }
-
-        pane?.let { shown ->
-            if (controls && !locked) {
+            pane?.let { shown ->
                 val options = status?.options
+                val dockHeight = with(density) { transportHeight.toDp() }
+                val placement = if (compactPictureHeight == null) {
+                    Modifier.align(Alignment.CenterEnd)
+                        .padding(end = 16.dp, top = 14.dp, bottom = dockHeight + 8.dp)
+                } else {
+                    Modifier.align(Alignment.BottomCenter)
+                        .padding(top = compactPictureHeight + dockHeight + 8.dp, bottom = 8.dp)
+                }
                 PlaybackSheet(
                     shown, model, title, status, info, chapters, options,
                     open = ::openPane, close = ::closePane,
@@ -257,10 +395,38 @@ internal fun PlaybackOverlay(model: PhoneModel, title: Title, displayHdr10Plus: 
                         showUnlock = false
                         locked = true
                     },
-                    modifier = Modifier.align(Alignment.CenterEnd)
-                        .padding(end = 16.dp, top = 14.dp, bottom = with(density) { transportHeight.toDp() } + 8.dp)
-                        .width(panelWidth).fillMaxHeight(),
+                    modifier = placement.width(panelWidth).fillMaxHeight(),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeekPreviewCard(
+    model: PhoneModel,
+    preview: SeekPreview,
+    chapters: List<ChapterCue>,
+    modifier: Modifier,
+) {
+    val second = preview.seconds.toInt()
+    val tile by produceState<Bitmap?>(null, second, model.playingTitle?.key) {
+        delay(100)
+        value = model.seekThumbnail(second.toDouble())
+    }
+    val index = chapters.indexOfLast { it.position <= preview.seconds }
+    val title = chapters.getOrNull(index)?.label(index)
+    Surface(modifier, color = PlayerColors.drawer, shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.widthIn(max = 216.dp).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            tile?.let {
+                Image(it.asImageBitmap(), contentDescription = null,
+                    modifier = Modifier.heightIn(max = 104.dp).width(184.dp), contentScale = ContentScale.Fit)
+            }
+            Text(if (preview.cancel) "Release to cancel" else clock(preview.seconds),
+                Modifier.padding(vertical = 4.dp), color = PrimaryText, style = MaterialTheme.typography.labelLarge)
+            if (!preview.cancel && title != null) {
+                Text(title, color = Secondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -280,7 +446,9 @@ private fun TransportBar(
     duration: Double,
     chapters: List<ChapterCue>,
     pane: PlayerPane?,
+    fullscreen: Boolean,
     open: (PlayerPane) -> Unit,
+    onSeekPreview: (SeekPreview?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ready = status?.playing == true
@@ -294,18 +462,26 @@ private fun TransportBar(
     val hasEpisodes = model.playingTitle?.kind == "Episode"
     val toolsWidth = (48 * (1 + listOf(hasAudioChoices, hasCaptions, hasChapters, hasEpisodes).count { it })).dp
 
-    val dockShape = RoundedCornerShape(16.dp)
+    val backdrop = if (fullscreen) Modifier.drawWithCache {
+        val fade = 24.dp.toPx()
+        val height = size.height + fade
+        val brush = Brush.verticalGradient(
+            0f to Color.Transparent,
+            fade / height to PlayerColors.title,
+            1f to PlayerColors.drawer,
+            startY = -fade,
+            endY = size.height,
+        )
+        onDrawBehind { drawRect(brush, topLeft = Offset(0f, -fade), size = Size(size.width, height)) }
+    } else Modifier
     Column(
         modifier.fillMaxWidth()
-            // Keep the glass and timeline legible over bright video.
-            .background(Color.Black.copy(alpha = 0.55f), dockShape)
-            .background(Brush.verticalGradient(listOf(PlayerColors.dockTop, PlayerColors.dock)), dockShape)
-            .border(1.dp, PlayerColors.edge, dockShape)
-            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
+            .then(backdrop)
+            .padding(start = 16.dp, end = 16.dp, top = 3.dp, bottom = 2.dp),
     ) {
         PlaybackTimeline(
             duration, model.timelinePosition, status?.bufferedRanges.orEmpty(), chapters,
-            seekable, showChapter = pane == null, onSeek = model::seek, onSkip = model::skip,
+            seekable, showChapter = pane == null, onSeek = model::seek, onSkip = model::skip, onPreview = onSeekPreview,
         )
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = maxWidth

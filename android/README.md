@@ -18,13 +18,17 @@ Profile settings include autoplay, subtitle size, poster density, Discover shelv
 
 **Settings → Video playback → Title details** enables theme songs and theme backdrops separately for the selected profile. Details uses assigned theme media from the title's owning library. The backdrop plays muted, and the song observes Android audio focus. Theme media stops when the Details view closes or playback starts and creates no watch-progress reports.
 
-## Landscape playback controls
+## Playback controls
 
 The transport groups play, pause and skips on the left, with audio, captions, chapters, episodes and settings on the right. Each icon has an accessibility label, including the selected audio or subtitle track. Compact windows can move the shortcuts to a second row. **Episodes** also provides previous and next actions.
 
-The timeline shows played progress, cached ranges and chapter marks with a 48 dp touch target. Tap to seek, or drag to preview the timestamp and chapter before releasing. Left and right on a connected keyboard or D-pad skip ten seconds when the timeline has focus. **Chapters** opens the chapter list and highlights the current chapter.
+The slim timeline shows played progress, cached ranges and chapter marks with a 48 dp touch target. A bottom fade keeps fullscreen controls readable, and portrait controls sit below the picture. Tap to seek, or drag to preview the timestamp and chapter before releasing. Left and right on a connected keyboard or D-pad skip ten seconds when the timeline has focus. **Chapters** opens the chapter list and highlights the current chapter.
 
-Open **Settings** during playback for speed, framing, audio and subtitle sync, volume, the sleep timer, original-file details and playback metrics. The GPU renderer supports the bundled Sharpen and Soften shaders. The native MediaCodec route keeps its surface-based framing. Opening or dismissing the sheet preserves the current pause state. Tap the picture to hide or reveal the controls. When touch lock is on, tap the picture to reveal **Unlock controls**.
+Tap the picture to hide or reveal controls. Double-tap the left or right side to skip ten seconds on seekable media. Keep tapping that side to add more skips. Double-tap with two fingers to move between chapters. Hold the picture for temporary 2× playback, or hold and drag sideways to scrub. Swipe down to keep watching in portrait and swipe up to return to fullscreen. The fullscreen button provides the same view change.
+
+Pinch the fullscreen picture to zoom on the GPU renderer, or pinch out in portrait to enter fullscreen. Slide up from the seek bar and drag sideways for finer seeking. Preview frames appear when Jellyfin provides Trickplay for the selected edition. To cancel a scrub, return to the starting position before releasing. When touch lock is on, tap the picture to reveal **Unlock controls**.
+
+Open **Settings** during playback for speed, framing, audio and subtitle sync, volume, the sleep timer, original-file details and playback metrics. The GPU renderer supports the bundled Sharpen and Soften shaders. The native MediaCodec route keeps its surface-based framing. Opening or dismissing the sheet preserves the current pause state.
 
 Under **Settings → Video playback → Video decoder**, choose **Prefer hardware** or **Software only** for new playback sessions. This preference is saved on the device and applies to all accounts. **Prefer hardware** asks libmpv to try MediaCodec direct output, then MediaCodec copy-back or software when needed. **Software only** uses the GPU renderer with the software decoder. **Codec compatibility** compares the handset's advertised hardware codecs with the decoders bundled in RustyFin. Android versions below 10 show unknown hardware status for codecs the app can send to MediaCodec. [libmpv hardware decoding options](https://mpv.io/manual/stable/#options-hwdec)
 

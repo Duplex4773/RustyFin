@@ -23,6 +23,14 @@ internal object PlaybackIcons {
     )
     val Audio = glyph("Audio", "M9 4V14.5A3.5 3.5 0 1 0 11 17.5V8H17V4Z")
     val Chapters = glyph("Chapters", "M5 5H19V20L12 16L5 20Z M7 7V16.5L12 13.7L17 16.5V7Z")
+    val EnterFullscreen = glyph(
+        "Enter fullscreen",
+        "M3 3H10V5H5V10H3Z M14 3H21V10H19V5H14Z M3 14H5V19H10V21H3Z M19 14H21V21H14V19H19Z",
+    )
+    val ExitFullscreen = glyph(
+        "Exit fullscreen",
+        "M8 3H10V10H3V8H8Z M14 3H16V8H21V10H14Z M3 14H10V21H8V16H3Z M14 14H21V16H16V21H14Z",
+    )
     val Captions = glyph(
         "Captions",
         "M2 5H22V19H2Z M4 7V17H20V7Z " +

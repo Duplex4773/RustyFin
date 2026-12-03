@@ -697,7 +697,8 @@ impl Client {
             }
         };
         let online = (stream_policy.is_some()
-            || (request.remote_connection && request.can_request_server_sdr()))
+            || (request.remote_connection && request.can_request_server_sdr())
+            || prepared.item.trickplay.is_some())
         .then(|| {
             online.item = prepared.item.clone();
             Arc::new(online)

@@ -84,18 +84,25 @@ class MainActivity : FragmentActivity() {
                 val playback = model.playingTitle
                 val details = model.details
                 val profile = model.profile
+                var fullscreen by rememberSaveable { mutableStateOf(true) }
+                val immersive = playback != null && fullscreen
                 val configuration = LocalConfiguration.current
                 val orientation = configuration.orientation
-                // Wait for the fullscreen phone window before creating a Surface that rotation would destroy.
-                val videoWindowReady = orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                val videoOrientation = if (fullscreen) Configuration.ORIENTATION_LANDSCAPE
+                    else Configuration.ORIENTATION_PORTRAIT
+                // Wait for phone rotation before creating the replacement Surface.
+                val videoWindowReady = orientation == videoOrientation ||
                     isInMultiWindowMode ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && configuration.smallestScreenWidthDp >= 600)
                 val view = LocalView.current
                 LaunchedEffect(playback != null) {
-                    requestedOrientation = if (playback != null) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    if (playback == null) fullscreen = true
+                }
+                LaunchedEffect(immersive) {
+                    requestedOrientation = if (immersive) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     val insets = WindowCompat.getInsetsController(window, view)
-                    if (playback != null) {
+                    if (immersive) {
                         insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                         insets.hide(WindowInsetsCompat.Type.systemBars())
                     } else {
@@ -115,7 +122,9 @@ class MainActivity : FragmentActivity() {
                     Column(Modifier.fillMaxSize()) {
                         Box(Modifier.weight(1f)) {
                             when {
-                                playback != null && videoWindowReady -> VideoScreen(model, playback)
+                                playback != null && videoWindowReady -> VideoScreen(
+                                    model, playback, fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
+                                )
                                 playback != null || !model.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator()
                                 }
@@ -544,7 +553,12 @@ internal fun clock(seconds: Double): String {
 }
 
 @Composable
-private fun VideoScreen(model: PhoneModel, title: Title) {
+private fun VideoScreen(
+    model: PhoneModel,
+    title: Title,
+    fullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+) {
     val status = model.status
     val native = model.nativePlayback
     var aspect by remember { mutableStateOf<Float?>(null) }
@@ -553,50 +567,55 @@ private fun VideoScreen(model: PhoneModel, title: Title) {
     LaunchedEffect(status?.videoAspect) {
         status?.videoAspect?.takeIf { it.isFinite() && it > 0.0 }?.let { aspect = it.toFloat() }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+    val window = if (fullscreen) Modifier.background(Color.Black) else Modifier.safeDrawingPadding()
+    BoxWithConstraints(Modifier.fillMaxSize().then(window)) {
+        val pictureWidth = maxWidth
+        val pictureHeight = if (fullscreen) maxHeight else minOf(pictureWidth * (9f / 16f), maxHeight / 2)
         val ratio = aspect
-        val surfaceBounds = if (native && ratio != null && maxHeight > 0.dp) {
-            val width = minOf(maxWidth, maxHeight * ratio)
-            Modifier.align(Alignment.Center).size(width, width / ratio)
-        } else Modifier.fillMaxSize()
-        key(native) {
-            AndroidView(
-                factory = { context ->
-                    FrameLayout(context).apply {
-                        fun addSurface(subtitle: Boolean) {
-                            addView(SurfaceView(context).apply {
-                                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                                if (subtitle) {
-                                    setZOrderMediaOverlay(true)
-                                    holder.setFormat(PixelFormat.TRANSLUCENT)
-                                }
-                                holder.addCallback(object : SurfaceHolder.Callback {
-                                    private var token = 0L
-
-                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                        token = NativeSurface.retain(holder.surface)
+        Box(Modifier.fillMaxWidth().height(pictureHeight).background(Color.Black)) {
+            val surfaceBounds = if (native && ratio != null && pictureHeight > 0.dp) {
+                val width = minOf(pictureWidth, pictureHeight * ratio)
+                Modifier.align(Alignment.Center).size(width, width / ratio)
+            } else Modifier.matchParentSize()
+            key(native) {
+                AndroidView(
+                    factory = { context ->
+                        FrameLayout(context).apply {
+                            fun addSurface(subtitle: Boolean) {
+                                addView(SurfaceView(context).apply {
+                                    importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                                    if (subtitle) {
+                                        setZOrderMediaOverlay(true)
+                                        holder.setFormat(PixelFormat.TRANSLUCENT)
                                     }
+                                    holder.addCallback(object : SurfaceHolder.Callback {
+                                        private var token = 0L
 
-                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                    if (token != 0L) model.resized(Output(token, width, height), subtitle, native)
-                                    }
+                                        override fun surfaceCreated(holder: SurfaceHolder) {
+                                            token = NativeSurface.retain(holder.surface)
+                                        }
 
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        if (token != 0L) model.surfaceDestroyed(token)
-                                        token = 0L
-                                    }
-                                })
-                            }, FrameLayout.LayoutParams(-1, -1))
+                                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                            if (token != 0L) model.resized(Output(token, width, height), subtitle, native)
+                                        }
+
+                                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                            if (token != 0L) model.surfaceDestroyed(token)
+                                            token = 0L
+                                        }
+                                    })
+                                }, FrameLayout.LayoutParams(-1, -1))
+                            }
+                            addSurface(false)
+                            if (native) addSurface(true)
                         }
-                        addSurface(false)
-                        if (native) addSurface(true)
-                    }
-                },
-                modifier = surfaceBounds,
-                update = { view -> view.keepScreenOn = status?.paused == false },
-            )
+                    },
+                    modifier = surfaceBounds,
+                    update = { view -> view.keepScreenOn = status?.paused == false },
+                )
+            }
         }
-        PlaybackOverlay(model, title, displayHdr10Plus)
+        PlaybackOverlay(model, title, displayHdr10Plus, pictureHeight.takeUnless { fullscreen }, onToggleFullscreen)
     }
 }
 

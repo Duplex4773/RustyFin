@@ -1340,6 +1340,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "image",
  "jni",
  "libloading",
  "rustyfin-core",

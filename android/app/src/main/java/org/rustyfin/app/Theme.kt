@@ -49,8 +49,6 @@ internal val RustyFinColorScheme = darkColorScheme(
 )
 
 internal object PlayerColors {
-    val dock = Color(0x870C0E13)
-    val dockTop = dock.copy(alpha = dock.alpha * 0.74f)
     val edge = Color(0x30FFFFFF)
     val clock = Color(0x52080A10)
     val title = Color(0xAB0C0E13)

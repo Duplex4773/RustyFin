@@ -28,6 +28,7 @@ thiserror = "2"
 uniffi = "0.29.4"
 
 [target.'cfg(target_os = "android")'.dependencies]
+image = { version = "0.25", default-features = false }
 jni = "0.21.1"
 libloading = "0.8"
 rustyfin-mpv = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "5f5460bb56a43213e66b75d4c295046e158ecd03" }
