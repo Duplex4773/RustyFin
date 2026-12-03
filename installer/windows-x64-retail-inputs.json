@@ -1,0 +1,63 @@
+{
+  "architecture": "x86_64-pc-windows-msvc",
+  "minimum_system_crt": "14.51.36247.0",
+  "tested_microsoft_redistributable_sha256": "843068991daaa1f73ad9f6239bce4d0f6a07a51f18c37ea2a867e9beca71295c",
+  "inno": {
+    "version": "6.7.0",
+    "source": "09c563594b39646d9349c6e0c1fcfeb7a0703ed7",
+    "compiler_inputs": {
+      "ISCC.exe": "0a8757031b33777e4c9cbffee40f11a5062b36d25cbe144c1db73b6102b80ad7",
+      "ISCmplr.dll": "85a1e3090d3a5b85319f001b7c8f9ecfad45f37eff030a67bbe29ef58b7aa2c3",
+      "ISPP.dll": "bde04be7f4a55ca56afb6b06600d7cbe8326fac468ac3f2885b80eefb3ed2a7a",
+      "ISPPBuiltins.iss": "bc765e1121a95dc602ca1248b484418cecc6db9d4b6f4dae58e9a2c35262527c",
+      "isscint.dll": "ddd2748bc79122a67eed77f6039f6508245e0aa7f0fdbbfca99d1e922a1e8ce4",
+      "islzma.dll": "8af307ce3738ab1d37cc7e76b2f76615e2045597d4367c3e40d52b5f2fbd353d",
+      "islzma32.exe": "fd977c3ac44c56997d2b4fd6647e97e2457c43991a6ae26a4b2252c0eabdfebb",
+      "islzma64.exe": "87a50495aff580b78cad57906a765d3cf28ca508cfa95c24c1247c286ddf71b2",
+      "Setup.e32": "a80d75ba8d8c336050c37f7707de8bb017cc93597329e0ea18d474156b3e0da5",
+      "SetupCustomStyle.e32": "9675a2a5c78c66b691cc80270031da42bebad5725fbf60853cb4e5f90251bd5e",
+      "SetupLdr.e32": "5475964893adbb33ccc420ad4d88bbdff27dfaaca7580cd6058ea2798893490d",
+      "Default.isl": "42a5f6f7dbbddf26cc278f67db5d894235ce1d126a6856702e31bd02023a1316",
+      "WizClassicImage-IS.bmp": "1b73df0b89a2943f34582cf81c2d8ed7b1ce4cfb54d86ce58ebd6dd0e1e05f5d",
+      "WizClassicSmallImage-IS.bmp": "ae94cd61179bc1869d0082b1fa8c189f8487d106712b48a2a6c6a035d370bfb4"
+    },
+    "unpacker_version": "innounp 2.71.4",
+    "unpacker_sha256": "516be0ae6b7d7e402e31e6bc2c9f81f6f0b5552beb68e88676da7af4bd95b16d"
+  },
+  "provenance": {
+    "libmpv": {
+      "mpv_source": "bcde6b93cca4d128d84e1a60d1a6db2cd81c889e",
+      "embedded_ffmpeg_source": "cd4e96eb314630788b7ff2f9820c395788c023e2",
+      "upstream_windows_recipe": "bda10a2816ce9908d419b3f4b564227330457e76",
+      "effective_source_lock_sha256": "975cddbc29f68a30369dddcfe90ee518af887c068267d15defe45e5287cba098",
+      "effective_recipe_archive_sha256": "e2003b1f534f5c49d61a81bd2720e92d354b7af70d3edbff3067783dc54de6c4",
+      "llvm_mingw_ucrt_tool_archive_sha256": "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b"
+    },
+    "ffmpeg": {
+      "ffmpeg_source": "38b88335f99e76ed89ff3c93f877fdefce736c13",
+      "ffmpeginteropx_recipe": "25f90896009da9ee9c0e55bc282a198256b32b72",
+      "build_receipt_sha256": "52a6221c0f87bcf48e93c527ebc2f5526c898c59cb389c37264bba83a3d4216c",
+      "x64_compatibility_patch_sha256": "d43e6351670b5d7c8ee2b99c5a69a4ba862ef8ac0458c014030b802d17dcda03"
+    },
+    "bridge": {
+      "native_source_tree": "4ec602939d601191ccbd1a3fee9d173c83d5fcff",
+      "build_recipe_sha256": "888358244cdbe6185c0509cddcc17fd3405ed1818cb8681e0a5d625df2a61ebf"
+    }
+  },
+  "media": {
+    "libmpv-2.dll": "e9bfe6c5cc24d6666a5febb2ede5a1f120ca5a1d695c1804f590c3e953e8d61b",
+    "media/rustyfin-media.dll": "cf77a490986f72ab16dc383bdeb7e4c574181f0aa374623c4474663ca2106af3",
+    "media/avcodec-62.dll": "52385fcb413adcb29dbbfa5b146120e8c0f7d5fd565ed1610656a1c810ef3afc",
+    "media/avformat-62.dll": "6ffbab95fc2f02264955f7884b69d0a5a8a5718d880d9a7cc45e6e5afb2a0af5",
+    "media/avutil-60.dll": "31c2c8f1d20c65788d7607fa2a047185c3e564faa915c29b51f05b2cdf9e7fe7",
+    "media/swresample-6.dll": "1434771e9af5f7d984acbb15a79ef6a6fb82995772c120933a2b34a95604dca3",
+    "media/licenses/bzip2.txt": "4919cfb14a73cd64fcef67b107613970cf1659a09aa675dba31314f373bc7204",
+    "media/licenses/dav1d.txt": "b327887de263238deaa80c34cdd2ff3e0ba1d35db585ce14a37ce3e74ee389e9",
+    "media/licenses/ffmpeg.txt": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30",
+    "media/licenses/iconv.txt": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+    "media/licenses/liblzma.txt": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+    "media/licenses/libxml2.txt": "c5c63674f8a83c4d2e385d96d1c670a03cb871ba2927755467017317878574bd",
+    "media/licenses/openssl.txt": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+    "media/licenses/zlib.txt": "7960b6b1cc63e619abb77acaea5427159605afee8c8b362664f4effc7d7f7d15"
+  }
+}

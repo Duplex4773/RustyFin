@@ -29,6 +29,8 @@ Run `RustyFin-<version>-windows-x64-setup.exe` to install RustyFin for your Wind
 
 Open **Settings → App updates** in the Windows x64 client to check GitHub for a newer stable release. From a signed release, RustyFin verifies the download and opens the installer for confirmation.
 
+The retail Windows installer requires the [Microsoft Visual C++ Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) at version 14.51.36247.0 or newer. Setup checks the system runtime before installing or upgrading the app.
+
 The installer includes libmpv, the Windows Media Foundation backend, FFmpeg, Visual C++ runtime files and shaders for offline installation. The mpv build needs the Vulkan runtime supplied by your graphics driver. Windows N editions also need the Media Feature Pack for Media Foundation playback.
 
 ## Run

@@ -1,0 +1,16 @@
+RustyFin Windows x64 retail libmpv is a source rebuild of mpv with its embedded FFmpeg.
+The native provenance manifest in this license directory identifies the exact package
+bytes, source revisions, dependency lock and Windows build recipe.
+
+mpv source and licensing
+https://github.com/mpv-player/mpv/tree/bcde6b93cca4d128d84e1a60d1a6db2cd81c889e
+
+FFmpeg source embedded in libmpv
+https://github.com/FFmpeg/FFmpeg/tree/cd4e96eb314630788b7ff2f9820c395788c023e2
+
+Upstream Windows build recipe used as the basis of the source rebuild
+https://github.com/shinchiro/mpv-winbuild-cmake/tree/bda10a2816ce9908d419b3f4b564227330457e76
+
+The separate playback bridge FFmpeg libraries use FFmpeg n8.1.2. Their
+notices are in media/licenses.
+https://github.com/FFmpeg/FFmpeg/tree/38b88335f99e76ed89ff3c93f877fdefce736c13

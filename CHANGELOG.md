@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.83 - 2026-12-03
+
+- Build Windows x64 retail installers with verified source-built media libraries, a pinned Inno loader and a system Visual C++ runtime prerequisite. Inspect the container and every extracted file.
+
 ## 0.1.82 - 2026-12-03
 
 - Add a shared GitHub Releases updater and a manual Windows x64 update check in Settings. Verify package size, SHA-256 and the Windows signing certificate before opening Setup.

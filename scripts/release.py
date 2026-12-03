@@ -3,6 +3,7 @@
 
 import argparse
 import gzip
+import json
 import os
 import platform
 import re
@@ -16,7 +17,9 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from release_privacy import PrivacyScan, ReleaseError, SHA, check_source, file_hash, full_commit, run
+from release_paths import rust_environment as windows_rust_environment
+from release_privacy import PrivacyScan, ReleaseError, SHA, check_source, file_hash, full_commit, git, run
+from windows_retail import checked_media, verify_payload
 
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 HOTFIX = re.compile(r"[1-9][0-9]*")
@@ -69,13 +72,17 @@ def read_pe_header(path):
     return len(optional) >= directories + 40 and bool(struct.unpack_from("<II", optional, directories + 32)[1])
 
 
-def verify_windows_identity(file):
-    if read_pe_header(file):
+def verify_windows_identity(file, version):
+    if not read_pe_header(file):
+        raise ReleaseError("A first-party Windows file is missing its required signature.")
+    else:
         expected = signing_fingerprint("RUSTYFIN_AUTHENTICODE_SHA256")
-        env = {**os.environ, "RUSTYFIN_VERIFY_PE": str(file)}
+        env = {**os.environ, "RUSTYFIN_VERIFY_PE": str(file), "RUSTYFIN_VERIFY_VERSION": version}
         command = (
             "$s = Get-AuthenticodeSignature -LiteralPath $env:RUSTYFIN_VERIFY_PE; "
             "if ($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate) { exit 1 }; "
+            "if ((Get-Item -LiteralPath $env:RUSTYFIN_VERIFY_PE).VersionInfo.ProductVersion.Trim() "
+            "-ne $env:RUSTYFIN_VERIFY_VERSION) { exit 2 }; "
             "[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($s.SignerCertificate.RawData))"
         )
         digest = run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
@@ -110,32 +117,47 @@ def verify_android(file, version=None):
     run([zipalign, "-c", "-P", "16", "4", file], quiet=True, label="APK alignment verification")
 
 
-def verify_artifact(kind, file, scan, version=None):
+def verify_artifact(kind, file, scan, version=None, *, checkout=ROOT,
+                    require_signed=True, launcher_digest=None, inventory=None):
     suffix = {"windows": "-windows-x64-setup.exe", "linux": ".tar.gz", "android": ".apk"}[kind]
     if not file.is_file() or not file.name.endswith(suffix):
         raise ReleaseError("The artifact name or format does not match the selected platform.")
-    scan.file(file)
+    if kind != "windows":
+        scan.file(file)
     if kind == "android":
         verify_android(file, version)
     if kind == "windows":
-        verify_windows_identity(file)
-        unpacker = tool(os.environ.get("RUSTYFIN_INNOUNP", "innounp"))
-        with tempfile.TemporaryDirectory(prefix="rustyfin-inspect-") as temporary:
-            destination = Path(temporary)
-            run([unpacker, "-x", "-a", "-b", "-m", "-n", "-q", file],
-                cwd=destination, quiet=True, label="Inno installer extraction")
-            binary_names = set()
-            for entry in sorted(destination.rglob("*")):
-                relative = entry.relative_to(destination).as_posix()
-                if entry.is_symlink() or entry.is_junction():
-                    raise ReleaseError("An installer contains a filesystem link.")
-                if entry.is_file():
-                    scan.file(entry, relative)
-                    binary_names.add(entry.name.lower())
-                    if entry.name.lower() in {"rustyfin.exe", "rustyfin-media.dll"}:
-                        verify_windows_identity(entry)
-            if not {"rustyfin.exe", "rustyfin-media.dll", "libmpv-2.dll"} <= binary_names:
-                raise ReleaseError("The installer could not be fully unpacked into the expected payload.")
+        version = version or (checkout / "VERSION").read_text(encoding="utf-8").strip()
+        if file.name != f"RustyFin-{version}-windows-x64-setup.exe":
+            raise ReleaseError("The Windows installer filename does not match the source version.")
+        unpacker = Path(tool(os.environ.get("RUSTYFIN_INNOUNP", "innounp"))).resolve()
+
+        def verify_signatures(member, name):
+            if require_signed and name in {file.name, "{app}/rustyfin.exe"}:
+                try:
+                    verify_windows_identity(member, version)
+                except ReleaseError as error:
+                    raise ReleaseError(f"{scan.label(name)}. {error}") from None
+
+        digest, members = verify_payload(
+            checkout, file, unpacker, scan, verify_signatures, launcher_digest
+        )
+        if inventory is not None:
+            inventory.update(
+                source=git(checkout, "rev-parse", "HEAD").decode().strip(),
+                version=version,
+                architecture="x86_64-pc-windows-msvc",
+                installer=file.name,
+                sha256=digest,
+                unpacker_sha256=file_hash(unpacker),
+                scanner_sha256={
+                    name: file_hash(ROOT / "scripts" / name)
+                    for name in ("release.py", "release_privacy.py", "release_native.py", "windows_retail.py")
+                },
+                signer_sha256=signing_fingerprint("RUSTYFIN_AUTHENTICODE_SHA256") if require_signed else None,
+                members=members,
+            )
+        return digest
     return file_hash(file)
 
 
@@ -213,7 +235,7 @@ def release_version(kind, checkout, hotfix, base_commit):
     return f"{base}.{hotfix}"
 
 
-def build_package(kind, checkout, temporary, env, version, hotfix):
+def build_package(kind, checkout, temporary, env, version, hotfix, windows_inputs=None):
     env["SOURCE_DATE_EPOCH"] = run(["git", "show", "-s", "--format=%ct", "HEAD"], cwd=checkout,
                                    capture=True, label="Source timestamp lookup").decode().strip()
     if kind == "android":
@@ -244,10 +266,11 @@ def build_package(kind, checkout, temporary, env, version, hotfix):
     run(["cargo", "build", "--locked", "--release", "--bin", "rustyfin"], cwd=checkout,
         env=env, label=f"{kind} release build")
     if kind == "windows":
-        for script in ("Get-Mpv.ps1", "Get-NativeMedia.ps1", "Build-Installer.ps1"):
-            args = [] if script == "Build-Installer.ps1" else ["-OutputDirectory", str(checkout / "target/release")]
-            run(["pwsh", "-NoProfile", "-NonInteractive", "-File", f"scripts/{script}", *args],
-                cwd=checkout, env=env, label=script)
+        args = ["-WindowsInputs", windows_inputs]
+        if os.environ.get("RUSTYFIN_INNO_ISCC"):
+            args.extend(("-IsccPath", Path(os.environ["RUSTYFIN_INNO_ISCC"]).resolve()))
+        run(["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/Build-Installer.ps1", *args],
+            cwd=checkout, env=env, label="Windows retail Inno compilation")
         return checkout / "target/installer" / f"RustyFin-{version}-windows-x64-setup.exe"
     actual = run([checkout / "target/release/rustyfin", "--version"], cwd=checkout, env=env,
                  capture=True, label="Linux executable version check").decode().strip()
@@ -260,7 +283,7 @@ def build_package(kind, checkout, temporary, env, version, hotfix):
     return artifact
 
 
-def build(kind, commit, output, markers_file, hotfix=None, base_commit=None):
+def build(kind, commit, output, markers_file, hotfix=None, base_commit=None, windows_inputs=None):
     if not SHA.fullmatch(commit) or full_commit(ROOT, commit) != commit:
         raise ReleaseError("Use the full release commit SHA.")
     expected_host = "Linux" if kind == "linux" else "Windows"
@@ -268,8 +291,15 @@ def build(kind, commit, output, markers_file, hotfix=None, base_commit=None):
         raise ReleaseError(f"Use an x64 {expected_host} build host.")
     if kind == "windows":
         tool(os.environ.get("RUSTYFIN_INNOUNP", "innounp"))
+        if windows_inputs is None:
+            raise ReleaseError("Supply --windows-inputs with the pinned source-built media and notices.")
+        windows_inputs = windows_inputs.resolve(strict=True)
+    elif windows_inputs is not None:
+        raise ReleaseError("--windows-inputs applies only to Windows.")
     output = output.resolve()
-    with tempfile.TemporaryDirectory(prefix="rustyfin-release-") as folder:
+    if kind == "windows":
+        output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="rustyfin-release-", dir=output if kind == "windows" else None) as folder:
         temporary = Path(folder)
         checkout = temporary / "source"
         run(["git", "clone", "--quiet", "--shared", "--no-checkout", ROOT, checkout],
@@ -277,12 +307,22 @@ def build(kind, commit, output, markers_file, hotfix=None, base_commit=None):
         run(["git", "checkout", "--quiet", "--detach", commit], cwd=checkout,
             quiet=True, label="Exact release commit checkout")
         version = release_version(kind, checkout, hotfix, base_commit)
-        artifact = build_package(kind, checkout, temporary, rust_environment(checkout, kind), version, hotfix)
+        if kind == "windows":
+            checked_media(checkout, windows_inputs)
+            env, _ = windows_rust_environment(checkout, kind, repository=ROOT, work=temporary)
+            env.update(TEMP=str(temporary), TMP=str(temporary), CARGO_NET_OFFLINE="true")
+        else:
+            env = rust_environment(checkout, kind)
+        artifact = build_package(kind, checkout, temporary, env, version, hotfix, windows_inputs)
         scan = PrivacyScan(markers_file, (ROOT, temporary))
-        digest = verify_artifact(kind, artifact, scan, version)
+        inventory = {} if kind == "windows" else None
+        launcher_digest = file_hash(checkout / "target/release/rustyfin.exe") if kind == "windows" else None
+        digest = verify_artifact(kind, artifact, scan, version, checkout=checkout,
+                                 require_signed=False, launcher_digest=launcher_digest, inventory=inventory)
         output.mkdir(parents=True, exist_ok=True)
         destination = output / artifact.name
-        if destination.exists():
+        receipt = destination.with_suffix(".inventory.json")
+        if destination.exists() or (inventory is not None and receipt.exists()):
             raise ReleaseError("A package with this release filename already exists.")
         with tempfile.NamedTemporaryFile(dir=output, prefix=".rustyfin-", suffix=".partial", delete=False) as staged:
             staging_file = Path(staged.name)
@@ -301,7 +341,13 @@ def build(kind, commit, output, markers_file, hotfix=None, base_commit=None):
         finally:
             staging_file.unlink(missing_ok=True)
         print(f"{digest}  {artifact.name}")
-        print(f"Verified {kind} {version} from commit {commit}.")
+        if inventory is not None:
+            with receipt.open("x", encoding="utf-8") as stream:
+                json.dump(inventory, stream, indent=2)
+                stream.write("\n")
+            print(f"Inspected unsigned Windows {version} from {commit}. Signing and final verification are separate.")
+        else:
+            print(f"Verified {kind} {version} from commit {commit}.")
         if base_commit is not None:
             print(f"Shared base {version.rsplit('.', 1)[0]} from commit {base_commit}.")
 
@@ -321,20 +367,31 @@ def main():
     compile_release.add_argument("--hotfix", help="positive platform hotfix counter for Linux or Android")
     compile_release.add_argument("--base-commit", help="full shared base commit SHA for a hotfix")
     compile_release.add_argument("--out", type=Path, required=True)
+    compile_release.add_argument("--windows-inputs", type=Path, help="pinned source-built media and notices")
     verify = actions.add_parser("verify", help="inspect a final package and print its SHA-256")
     verify.add_argument("platform", choices=platforms)
     verify.add_argument("artifact", type=Path)
+    verify.add_argument("--inventory", type=Path, help="write the verified final Windows member inventory")
     args = cli.parse_args()
     try:
         if args.action == "build":
-            build(args.platform, args.commit, args.out, args.private_markers, args.hotfix, args.base_commit)
+            build(args.platform, args.commit, args.out, args.private_markers, args.hotfix, args.base_commit,
+                  args.windows_inputs)
         else:
             scan = PrivacyScan(args.private_markers, (ROOT,))
             if args.action == "source":
                 check_source(ROOT, args.base, args.tip, set(args.public_name), scan)
             else:
                 artifact = args.artifact.resolve(strict=True)
-                print(f"{verify_artifact(args.platform, artifact, scan)}  {artifact.name}")
+                if args.inventory and args.platform != "windows":
+                    raise ReleaseError("--inventory applies only to Windows.")
+                inventory = {} if args.inventory else None
+                digest = verify_artifact(args.platform, artifact, scan, inventory=inventory)
+                if args.inventory:
+                    with args.inventory.open("x", encoding="utf-8") as stream:
+                        json.dump(inventory, stream, indent=2)
+                        stream.write("\n")
+                print(f"{digest}  {artifact.name}")
         return 0
     except ReleaseError as error:
         print(f"Release blocked. {error}", file=sys.stderr)

@@ -1,2 +1,13 @@
 vendor/mpv-wayland/build.sh text eol=lf
 vendor/mpv-wayland/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
+
+# Keep retail payload hashes independent of the Git checkout's newline settings.
+/LICENSE text eol=lf
+/assets/shaders/** text eol=lf
+/crates/desktop-ui/assets/fonts/*-LICENSE.txt text eol=lf
+/installer/licenses/mpv/* text eol=lf
+/installer/licenses/windows-mpv-source.txt text eol=lf
+/installer/windows-x64-retail-inputs.json text eol=lf
+/vendor/accesskit_windows/LICENSE* text eol=lf
+/vendor/gpui-component/LICENSE-APACHE text eol=lf
+/vendor/gpui-windows/LICENSE text eol=lf
