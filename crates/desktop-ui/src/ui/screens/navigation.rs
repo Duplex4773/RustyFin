@@ -1,6 +1,10 @@
 use super::*;
 
 const BUTTON_HEIGHT: f32 = 36.;
+const BUTTON_GAP: f32 = 7.;
+const BUTTON_PADDING: f32 = 6.;
+const ICON_SIZE: f32 = 17.;
+const LABEL_SIZE: f32 = 13.;
 const BRAND_WIDTH: f32 = 112.;
 const MORE_WIDTH: f32 = 68.;
 const GROUP_INSET: f32 = 4.;
@@ -71,6 +75,30 @@ struct Link {
     active: bool,
 }
 
+fn tab_label_font() -> Font {
+    Font {
+        weight: FontWeight::SEMIBOLD,
+        ..font(UI_FONT)
+    }
+}
+
+fn named_tab_width(name: &SharedString, size: NavSize, text: &WindowTextSystem) -> f32 {
+    let run = TextRun {
+        len: name.len(),
+        font: tab_label_font(),
+        color: rgb(BODY).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let label = text.shape_line(name.clone(), px(size.scale(LABEL_SIZE)), &[run], None);
+    let chrome = size.scale(ICON_SIZE + BUTTON_GAP + 2. * BUTTON_PADDING);
+    // Allow for the two borders and fractional glyph and layout rounding.
+    (f32::from(label.width) + chrome + 4.)
+        .ceil()
+        .max(size.scale(70.))
+}
+
 fn nav_button(id: ElementId, width: f32, active: bool, style: NavStyle) -> Stateful<Div> {
     let size = style.size;
     div()
@@ -83,8 +111,8 @@ fn nav_button(id: ElementId, width: f32, active: bool, style: NavStyle) -> State
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(size.scale(7.)))
-        .px(px(size.scale(6.)))
+        .gap(px(size.scale(BUTTON_GAP)))
+        .px(px(size.scale(BUTTON_PADDING)))
         .rounded_md()
         .border_1()
         .border_color(rgba(0))
@@ -134,8 +162,13 @@ impl Link {
         screen: Screen,
         active: bool,
     ) -> Self {
+        let name = name.into();
         Self {
-            name: name.into(),
+            name: if name.contains(['\r', '\n']) {
+                name.lines().collect::<Vec<_>>().join(" ").into()
+            } else {
+                name
+            },
             glyph,
             screen,
             active,
@@ -155,17 +188,17 @@ impl Link {
             .child(
                 svg()
                     .path(self.glyph)
-                    .size(px(style.size.scale(17.)))
+                    .size(px(style.size.scale(ICON_SIZE)))
                     .flex_none()
                     .text_color(rgb(if self.active { TEXT } else { BODY })),
             )
             .when(show_name, |d| {
                 d.child(
                     div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(style.size.scale(13.)))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_size(px(style.size.scale(LABEL_SIZE)))
+                        .font(tab_label_font())
                         .child(self.name.clone()),
                 )
             });
@@ -305,16 +338,20 @@ impl Library {
         let tab_gap = nav_size.scale(TAB_GAP);
         let mut tabs_width = more_width + 2. * nav_size.scale(GROUP_INSET);
         for (i, link) in tabs.into_iter().enumerate() {
+            if !overflow.is_empty() {
+                overflow.push(link);
+                continue;
+            }
             // The fixed shortcuts have distinct icons. Keep user-defined library names legible.
             let show_name = budget >= nav_size.scale(530.)
                 || i >= 3
                 || (i == 0 && budget >= nav_size.scale(260.));
             let tab_width = if show_name {
-                nav_size.scale((40. + link.name.chars().count() as f32 * 7.).clamp(70., 158.))
+                named_tab_width(&link.name, nav_size, w.text_system())
             } else {
                 button_height
             };
-            if tabs_width + tab_width + tab_gap <= budget && overflow.is_empty() {
+            if tabs_width + tab_width + tab_gap <= budget {
                 tab_group = tab_group.child(link.button(
                     ("nav-tab", i).into(),
                     tab_width,
@@ -565,8 +602,31 @@ impl Library {
 mod tests {
     use super::{
         BRAND_WIDTH, BUTTON_HEIGHT, GROUP_GAP, GROUP_INSET, MORE_WIDTH, NavSize, NavSpace, TAB_GAP,
-        TOOLS_WIDTH, px, titlebar,
+        TOOLS_WIDTH, named_tab_width, px, titlebar,
     };
+    use gpui::{TextSystem, WindowTextSystem};
+    use std::{borrow::Cow, sync::Arc};
+
+    #[test]
+    fn measured_navigation_width_accounts_for_wide_glyphs_and_long_names() {
+        let platform = gpui_platform::current_platform(cfg!(target_os = "linux"));
+        let text = TextSystem::new(platform.text_system());
+        text.add_fonts(vec![Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/selawksb.ttf"
+        ))])
+        .unwrap();
+        let text = WindowTextSystem::new(Arc::new(text));
+
+        for width in [1920., 3072.] {
+            let nav = NavSize::for_width(px(width));
+            let shows = named_tab_width(&"Shows".into(), nav, &text);
+            let wide_glyphs = named_tab_width(&"WWWWW".into(), nav, &text);
+            let long_name =
+                named_tab_width(&"Shows, miniseries and documentaries".into(), nav, &text);
+            assert!(wide_glyphs > shows);
+            assert!(long_name > nav.scale(158.));
+        }
+    }
 
     #[test]
     fn wide_navigation_scales_the_controls_and_the_space_below_them() {

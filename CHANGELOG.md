@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.81 - 2026-12-03
+
+- Give visible navigation tabs enough room for their full labels, including Shows at large window sizes.
+
 ## 0.1.80 - 2026-12-03
 
 - Enlarge desktop navigation labels, icons and click targets on wide windows, with matching spacing below the bar.
