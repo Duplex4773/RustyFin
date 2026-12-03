@@ -13,7 +13,7 @@ work=$(mktemp -d "$output/.mpv-wayland.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
 base=b0841e8c4d156b8403dc1876c4cbd9011eb583f3
-patched_tree=cc0f10ad24ac53bccd69948526ca4d1c15546cf5
+patched_tree=86cff8c00f489fa70d19ba66f6f05a4cc98f89a9
 source="$work/source"
 git init -q --object-format=sha1 "$source"
 git -C "$source" fetch -q --no-tags --depth=1 https://github.com/mpv-player/mpv.git "$base"
@@ -21,6 +21,7 @@ git -C "$source" -c advice.detachedHead=false checkout -q --detach "$base"
 git -C "$source" apply --index --whitespace=error "$recipe/embedded-wayland.patch"
 git -C "$source" apply --index --whitespace=error "$recipe/wayland-fallback-teardown.patch"
 git -C "$source" apply --index --whitespace=error "$recipe/wayland-pacing.patch"
+git -C "$source" apply --index --whitespace=error "$recipe/wayland-shaders.patch"
 if [[ $(git -C "$source" write-tree) != "$patched_tree" ]]; then
     echo "The Wayland libmpv patch does not reproduce the pinned source tree." >&2
     exit 1
@@ -28,13 +29,14 @@ fi
 
 meson setup "$work/build" "$source" --buildtype=release \
     -Dcplayer=false -Dlibmpv=true -Dwayland=enabled -Ddmabuf-wayland=enabled \
-    -Dvaapi=enabled -Dlua=disabled -Djavascript=disabled
+    -Degl-wayland=enabled -Dvaapi=enabled -Dlua=disabled -Djavascript=disabled
 meson compile -C "$work/build"
 
 library="$work/build/libmpv.so.2"
 nm -D --defined-only "$library" | awk '
-    $NF ~ /^mpv_rustyfin_wayland_host_v2(@.*)?$/ { found = 1 }
-    END { exit !found }
+    $NF ~ /^mpv_rustyfin_wayland_host_v2(@.*)?$/ { host = 1 }
+    $NF ~ /^mpv_rustyfin_wayland_shader_v1(@.*)?$/ { shader = 1 }
+    END { exit !(host && shader) }
 '
 install -m 644 -- "$library" "$work/libmpv-rustyfin.so.2"
 strip --strip-unneeded "$work/libmpv-rustyfin.so.2"

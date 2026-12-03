@@ -1,0 +1,280 @@
+diff --git a/player/client.c b/player/client.c
+index 7364552..d976d69 100644
+--- a/player/client.c
++++ b/player/client.c
+@@ -1082,6 +1082,13 @@ MPV_EXPORT int mpv_rustyfin_wayland_host_v2(mpv_handle *ctx,
+     unlock_core(ctx);
+     return result;
+ }
++
++#if HAVE_EGL_WAYLAND
++MPV_EXPORT int mpv_rustyfin_wayland_shader_v1(void)
++{
++    return 1;
++}
++#endif
+ #endif
+ 
+ int mpv_set_option_string(mpv_handle *ctx, const char *name, const char *data)
+diff --git a/video/out/opengl/context_wayland.c b/video/out/opengl/context_wayland.c
+index ba59ee0..142d254 100644
+--- a/video/out/opengl/context_wayland.c
++++ b/video/out/opengl/context_wayland.c
+@@ -22,6 +22,7 @@
+ 
+ #include "video/out/present_sync.h"
+ #include "video/out/wayland_common.h"
++#include "video/out/rustyfin_wayland_host.h"
+ #include "context.h"
+ #include "egl_helpers.h"
+ #include "utils.h"
+@@ -78,9 +79,14 @@ static void wayland_egl_swap_buffers(struct ra_ctx *ctx)
+     struct priv *p = ctx->priv;
+     struct vo_wayland_state *wl = ctx->vo->wl;
+ 
+-    eglSwapBuffers(p->egl_display, p->egl_surface);
++    if (!eglSwapBuffers(p->egl_display, p->egl_surface)) {
++        vo_wayland_host_failure(wl, RF_WL_IMPORT);
++        return;
++    }
+ 
+-    if (wl->opts->wl_internal_vsync)
++    if (wl->rustyfin)
++        vo_wayland_host_submitted(wl);
++    else if (wl->opts->wl_internal_vsync)
+         vo_wayland_wait_frame(wl);
+ 
+     if (wl->use_present)
+@@ -92,6 +98,9 @@ static void wayland_egl_get_vsync(struct ra_ctx *ctx, struct vo_vsync_info *info
+     struct vo_wayland_state *wl = ctx->vo->wl;
+     if (wl->use_present)
+         present_sync_get_info(wl->present, info);
++    int64_t queued_time = vo_wayland_host_queued_time(wl);
++    if (queued_time > 0)
++        info->last_queue_display_time = queued_time;
+ }
+ 
+ static bool egl_create_context(struct ra_ctx *ctx)
+@@ -131,14 +140,16 @@ static bool egl_create_context(struct ra_ctx *ctx)
+     return true;
+ }
+ 
+-static void egl_create_window(struct ra_ctx *ctx)
++static bool egl_create_window(struct ra_ctx *ctx)
+ {
+     struct priv *p = ctx->priv;
+     struct vo_wayland_state *wl = ctx->vo->wl;
+ 
+     p->egl_window = wl_egl_window_create(wl->surface,
+-                                         mp_rect_w(wl->geometry),
+-                                         mp_rect_h(wl->geometry));
++                                         MPMAX(mp_rect_w(wl->geometry), 1),
++                                         MPMAX(mp_rect_h(wl->geometry), 1));
++    if (!p->egl_window)
++        return false;
+ 
+     p->egl_surface = mpegl_create_window_surface(
+         p->egl_display, p->egl_config, p->egl_window);
+@@ -147,7 +158,9 @@ static void egl_create_window(struct ra_ctx *ctx)
+             p->egl_display, p->egl_config, p->egl_window, NULL);
+     }
+ 
+-    eglMakeCurrent(p->egl_display, p->egl_surface, p->egl_surface, p->egl_context);
++    if (p->egl_surface == EGL_NO_SURFACE ||
++        !eglMakeCurrent(p->egl_display, p->egl_surface, p->egl_surface, p->egl_context))
++        return false;
+     // eglMakeCurrent may not configure the draw or read buffers if the context
+     // has been made current previously. On nvidia GL_NONE is bound because EGL_NO_SURFACE
+     // is used initially and we must bind the read and draw buffers here.
+@@ -157,6 +170,7 @@ static void egl_create_window(struct ra_ctx *ctx)
+     }
+ 
+     eglSwapInterval(p->egl_display, 0);
++    return true;
+ }
+ 
+ static bool wayland_egl_reconfig(struct ra_ctx *ctx)
+@@ -166,8 +180,10 @@ static bool wayland_egl_reconfig(struct ra_ctx *ctx)
+     if (!vo_wayland_reconfig(ctx->vo))
+         return false;
+ 
+-    if (!p->egl_window)
+-        egl_create_window(ctx);
++    if (!p->egl_window && !egl_create_window(ctx))
++        return false;
++    if (ctx->vo->wl->rustyfin && ctx->vo->wl->host_bounds_serial)
++        resize(ctx);
+ 
+     return true;
+ }
+@@ -220,14 +236,22 @@ static void wayland_egl_update_render_opts(struct ra_ctx *ctx)
+ {
+     struct vo_wayland_state *wl = ctx->vo->wl;
+     vo_wayland_set_opaque_region(wl, ctx->opts.want_alpha);
+-    wl_surface_commit(wl->surface);
++    if (!wl->rustyfin)
++        wl_surface_commit(wl->surface);
+ }
+ 
+ static bool wayland_egl_init(struct ra_ctx *ctx)
+ {
+     ctx->priv = talloc_zero(ctx, struct priv);
+-    if (vo_wayland_init(ctx->vo) && egl_create_context(ctx))
+-        return true;
++    if (vo_wayland_init(ctx->vo)) {
++        struct vo_wayland_state *wl = ctx->vo->wl;
++        if ((!wl->rustyfin || wl->host_fifo) && egl_create_context(ctx)) {
++            if (wl->rustyfin)
++                vo_wayland_host_trace(wl, "shader_presenter wayland_egl=1 fifo=1\n");
++            return true;
++        }
++        vo_wayland_host_failure(wl, RF_WL_INIT);
++    }
+     wayland_egl_uninit(ctx);
+     return false;
+ }
+diff --git a/video/out/vo_gpu_next.c b/video/out/vo_gpu_next.c
+index b6d6930..7c53bcc 100644
+--- a/video/out/vo_gpu_next.c
++++ b/video/out/vo_gpu_next.c
+@@ -50,6 +50,10 @@
+ #include "gpu/video_shaders.h"
+ #include "sub/osd.h"
+ #include "gpu_next/context.h"
++#if HAVE_EGL_WAYLAND
++#include "wayland_common.h"
++#include "rustyfin_wayland_host.h"
++#endif
+ 
+ #if HAVE_GL && defined(PL_HAVE_OPENGL)
+ #include <libplacebo/opengl.h>
+@@ -154,6 +158,11 @@ struct priv {
+     bool want_seek_reset;
+     bool flush_cache;
+     bool frame_pending;
++#if HAVE_EGL_WAYLAND
++    uint64_t host_frame_id;
++    double host_media_pts;
++    int64_t host_target_ns;
++#endif
+     bool paused;
+     int last_ref_white;
+     int last_srgb_power22;
+@@ -1359,6 +1368,20 @@ static void update_hook_opts_dynamic(struct priv *p, const struct pl_hook *hook,
+ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+ {
+     struct priv *p = vo->priv;
++#if HAVE_EGL_WAYLAND
++    if (vo->wl && vo->wl->rustyfin) {
++        if (!vo->wl->host_bounds_serial || atomic_load(&vo->wl->rustyfin->failure))
++            return VO_FALSE;
++        if (!vo_wayland_host_wait_for_slot(vo->wl)) {
++            if (frame->current && !frame->redraw)
++                vo_increment_drop_count(vo, 1);
++            return VO_FALSE;
++        }
++        p->host_frame_id = frame->current ? frame->frame_id : 0;
++        p->host_media_pts = frame->current ? frame->current->pts : MP_NOPTS_VALUE;
++        p->host_target_ns = frame->redraw ? 0 : frame->pts;
++    }
++#endif
+     pl_options pars = p->pars;
+     pl_gpu gpu = p->gpu;
+     update_options(vo);
+@@ -1816,6 +1839,14 @@ static void flip_page(struct vo *vo)
+     struct priv *p = vo->priv;
+     struct ra_swapchain *sw = p->ra_ctx->swapchain;
+ 
++#if HAVE_EGL_WAYLAND
++    if (vo->wl && vo->wl->rustyfin) {
++        if (!p->frame_pending)
++            return;
++        vo_wayland_host_prepare_present(vo->wl, p->host_frame_id, p->host_media_pts,
++                                       p->host_target_ns);
++    }
++#endif
+     if (p->frame_pending) {
+         if (!pl_swapchain_submit_frame(p->sw))
+             MP_ERR(vo, "Failed presenting frame!\n");
+@@ -2580,6 +2611,13 @@ static int preinit(struct vo *vo)
+     p->osd_fmt[SUBBITMAP_BGRA] = pl_find_named_fmt(p->gpu, "bgra8");
+     p->osd_sync = 1;
+ 
++#if HAVE_EGL_WAYLAND
++    if (vo->wl && vo->wl->rustyfin) {
++        vo->allow_partial_lookahead = true;
++        vo->reports_presented_pts = true;
++        vo_set_frame_drop_grace(vo, MP_TIME_MS_TO_NS(100));
++    }
++#endif
+     p->pars = pl_options_alloc(p->pllog);
+     update_render_options(vo);
+     return 0;
+@@ -2908,7 +2946,12 @@ static void update_render_options(struct vo *vo)
+     }
+     req_frames = MPMIN(VO_MAX_REQ_FRAMES, req_frames);
+     // pl_queue also retains past frames for the symmetric mixing window,
+-    vo_set_queue_params(vo, 0, req_frames, 2 * req_frames - 1);
++    int64_t queue_offset = 0;
++#if HAVE_EGL_WAYLAND
++    if (vo->wl && vo->wl->rustyfin)
++        queue_offset = MP_TIME_MS_TO_NS(50);
++#endif
++    vo_set_queue_params(vo, queue_offset, req_frames, 2 * req_frames - 1);
+ 
+     pars->params.deband_params = opts->deband ? &pars->deband_params : NULL;
+     pars->deband_params.iterations = opts->deband_opts->iterations;
+diff --git a/video/out/wayland_common.c b/video/out/wayland_common.c
+index 8d43f27..66ddeec 100644
+--- a/video/out/wayland_common.c
++++ b/video/out/wayland_common.c
+@@ -2828,7 +2828,7 @@ void vo_wayland_host_prepare_present(struct vo_wayland_state *wl, uint64_t frame
+         wp_fifo_v1_set_barrier(wl->host_fifo);
+         int slot = host_frame_slot(wl, NULL);
+         mp_assert(slot >= 0);
+-        struct wl_callback *callback = wl_surface_frame(wl->video_surface);
++        struct wl_callback *callback = wl_surface_frame(wl->callback_surface);
+         wl->host_frame_callbacks[slot] = callback;
+         wl_callback_add_listener(callback, &host_frame_listener, wl);
+     }
+@@ -4810,7 +4810,8 @@ bool vo_wayland_init(struct vo *vo)
+     wl_list_init(&wl->seat_list);
+     wl_list_init(&wl->tranche_list);
+ 
+-    if (!strcmp(vo->driver->name, "dmabuf-wayland"))
++    bool direct = !strcmp(vo->driver->name, "dmabuf-wayland");
++    if (direct || !strcmp(vo->driver->name, "gpu-next"))
+         wl->rustyfin = vo->global->rustyfin_wayland_host;
+     wl->display = wl->rustyfin ? wl->rustyfin->display : wl_display_connect(NULL);
+     if (!wl->display) {
+@@ -4903,11 +4904,14 @@ bool vo_wayland_init(struct vo *vo)
+         wl_subsurface_place_above(wl->video_subsurface, wl->surface);
+     }
+ 
+-    if (wl->rustyfin) {
++    if (wl->rustyfin && direct) {
+         wl->dmabuf_feedback = zwp_linux_dmabuf_v1_get_surface_feedback(wl->dmabuf, wl->video_surface);
+         zwp_linux_dmabuf_feedback_v1_add_listener(wl->dmabuf_feedback, &dmabuf_feedback_listener, wl);
+-        if (roundtrip(wl) < 0)
+-            goto err;
++    }
++    // Receive the presentation clock (and, for raw buffers, format feedback).
++    if (wl->rustyfin && roundtrip(wl) < 0)
++        goto err;
++    if (wl->rustyfin && direct) {
+ #if HAVE_DRM
+         drmDevice *device = NULL;
+         if (drmGetDeviceFromDevId(wl->host_main_device, 0, &device) == 0) {
+@@ -4990,9 +4994,9 @@ bool vo_wayland_init(struct vo *vo)
+         wl->fback_pool->entries = talloc_zero_array(wl->fback_pool, struct vo_wayland_feedback,
+                                                     wl->fback_pool->len);
+         wl->present = mp_present_initialize(wl, wl->opts, VO_MAX_SWAPCHAIN_DEPTH);
+-        if (wl->host_fifo_manager && wl->video_subsurface && wl->present_clock && wl->opts->wl_present) {
+-            wl->host_fifo = wp_fifo_manager_v1_get_fifo(wl->host_fifo_manager, wl->video_surface);
+-            if (wl->host_fifo)
++        if (wl->host_fifo_manager && wl->host_subsurface && wl->present_clock && wl->opts->wl_present) {
++            wl->host_fifo = wp_fifo_manager_v1_get_fifo(wl->host_fifo_manager, wl->callback_surface);
++            if (wl->host_fifo && direct)
+                 wl_subsurface_set_desync(wl->video_subsurface);
+         }
+     } else {

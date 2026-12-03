@@ -415,8 +415,12 @@ impl Library {
             return;
         };
         #[cfg(target_os = "linux")]
-        let result = if player.uses_direct_wayland() {
-            self.select_direct_wayland_shader(&shader, window, cx)
+        let result = if player.uses_direct_wayland()
+            && (shader == Shader::Off) != (player.shader() == Some(&Shader::Off))
+        {
+            self.reopen_with_wayland_shader(&shader, window, cx)
+        } else if player.uses_direct_wayland() && shader == Shader::Off {
+            Ok(())
         } else {
             player.set_shader(shader.clone())
         };
@@ -439,15 +443,12 @@ impl Library {
     }
 
     #[cfg(target_os = "linux")]
-    fn select_direct_wayland_shader(
+    fn reopen_with_wayland_shader(
         &mut self,
         shader: &Shader,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        if *shader == Shader::Off {
-            return Ok(());
-        }
         if let Some(reason) = shader.disabled_reason() {
             anyhow::bail!(reason);
         }
@@ -460,14 +461,9 @@ impl Library {
             request.restore_position(player.resume_state());
         }
         let panel_open = player.panel_open;
-        let result = self
-            .reopen_on_presenter(request.clone(), panel_open, false, window, cx)
-            .and_then(|()| {
-                self.player
-                    .as_mut()
-                    .context("Could not start the GPU shader renderer")?
-                    .set_shader(shader.clone())
-            });
+        let previous = std::mem::replace(&mut self.prefs.video.mpv.shader, shader.clone());
+        let result = self.reopen_on_presenter(request.clone(), panel_open, true, window, cx);
+        self.prefs.video.mpv.shader = previous;
         if result.is_err()
             && let Err(error) = self.reopen_on_presenter(request, panel_open, true, window, cx)
         {

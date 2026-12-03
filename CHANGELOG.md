@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## Unreleased
+
+- Add an opt-in Linux Wayland renderer that runs mpv shaders in the embedded player and presents the shaded SDR output as a DMA-BUF. Shader Off uses the direct decoder-buffer presenter when eligible.
+- Use the compatible floating-point path for the ArtCNN C4F16 shaders on OpenGL.
+
 ## 0.1.72 - 2026-12-03
 
 - Fix Windows native Dolby Vision picture stalls after seeking in buffered video with embedded subtitles. Restart decoding at a video keyframe.

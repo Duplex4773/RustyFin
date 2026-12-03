@@ -27,6 +27,8 @@ pub struct Mpv {
     client: Option<Client>,
     #[cfg(target_os = "linux")]
     direct: Option<DirectWayland>,
+    #[cfg(target_os = "linux")]
+    wayland_shaders: bool,
 }
 
 impl std::ops::Deref for Mpv {
@@ -139,13 +141,24 @@ impl Mpv {
         #[cfg(windows)]
         let library = unsafe { libloading::Library::new(path) }.context("Opening libmpv")?;
         #[cfg(target_os = "linux")]
-        let (library, direct) = {
+        let (library, direct, wayland_shaders) = {
             let library = open_linux_library(&exe)?;
+            let presenter = std::env::var("RUSTYFIN_PRESENTER");
+            let shader_enabled = settings.shader != crate::preferences::Shader::Off;
+            let shader_capable = presenter.as_deref() == Ok("wayland-shaders")
+                && unsafe {
+                    library
+                        .get::<unsafe extern "C" fn() -> std::ffi::c_int>(
+                            b"mpv_rustyfin_wayland_shader_v1\0",
+                        )
+                        .is_ok()
+                }
+                && settings.shader != crate::preferences::Shader::RtxVsr;
             let direct = if allow_direct
                 && request.seekable
                 && !request.audio_only
-                && std::env::var("RUSTYFIN_PRESENTER").as_deref() != Ok("opengl")
-                && settings.shader == crate::preferences::Shader::Off
+                && presenter.as_deref() != Ok("opengl")
+                && (!shader_enabled || shader_capable)
                 && settings.scaling == crate::preferences::ScalingQuality::Standard
                 && overrides.is_empty()
                 && dolby_rendering(request) != video::DolbyRendering::RequiresReshaping
@@ -154,11 +167,35 @@ impl Mpv {
             } else {
                 None
             };
+            let wayland_shaders = direct.is_some() && shader_enabled;
             if direct.is_some() {
-                renderer_options.extend([
-                    ("vo".into(), "dmabuf-wayland".into()),
-                    ("hwdec".into(), "vaapi".into()),
-                ]);
+                if wayland_shaders {
+                    let hwdec = match std::env::var("RUSTYFIN_WAYLAND_SHADER_HWDEC").as_deref() {
+                        Ok("nvdec") => "nvdec",
+                        _ => "vaapi",
+                    };
+                    renderer_options.extend([
+                        ("vo".into(), "gpu-next".into()),
+                        ("hwdec".into(), hwdec.into()),
+                        ("profile".into(), "fast".into()),
+                        ("cscale".into(), "bilinear".into()),
+                        ("gamut-mapping-mode".into(), "clip".into()),
+                        ("gpu-context".into(), "wayland".into()),
+                        ("gpu-api".into(), "opengl".into()),
+                        ("target-colorspace-hint".into(), "no".into()),
+                    ]);
+                    if dolby_rendering(request) == video::DolbyRendering::CompatibleBase {
+                        renderer_options.push((
+                            "vf".into(),
+                            "format=dolbyvision=no:enhancement-layer=no".into(),
+                        ));
+                    }
+                } else {
+                    renderer_options.extend([
+                        ("vo".into(), "dmabuf-wayland".into()),
+                        ("hwdec".into(), "vaapi".into()),
+                    ]);
+                }
                 if request.frame_rate.is_some_and(|fps| fps >= 50.0) {
                     renderer_options.extend([
                         ("video-sync".into(), "display-resample".into()),
@@ -166,7 +203,7 @@ impl Mpv {
                     ]);
                 }
             }
-            (library, direct)
+            (library, direct, wayland_shaders)
         };
         renderer_options.extend(overrides);
         let output = OutputOptions {
@@ -208,6 +245,8 @@ impl Mpv {
             client: Some(client),
             #[cfg(target_os = "linux")]
             direct,
+            #[cfg(target_os = "linux")]
+            wayland_shaders,
         };
         #[cfg(windows)]
         player.load()?;
@@ -235,6 +274,9 @@ impl Mpv {
     }
     #[cfg(target_os = "linux")]
     pub fn renderer_label(&self) -> String {
+        if self.wayland_shaders {
+            return "mpv · Wayland DMA-BUF · GPU shaders".into();
+        }
         if self.uses_direct_wayland() {
             return "mpv · dmabuf-wayland · direct decoder buffers".into();
         }
@@ -244,6 +286,9 @@ impl Mpv {
     }
     #[cfg(target_os = "linux")]
     pub fn route_notice(&self, request: &PlayRequest) -> Option<&'static str> {
+        if self.wayland_shaders && matches!(request.route, crate::jellyfin::Route::Sdr { .. }) {
+            return Some("Wayland GPU shaders · SDR output");
+        }
         if self.uses_direct_wayland() && matches!(request.route, crate::jellyfin::Route::Sdr { .. })
         {
             return Some("Wayland is managing this video’s output colour");
@@ -263,9 +308,11 @@ impl Mpv {
         return true;
         #[cfg(target_os = "linux")]
         {
-            self.video
-                .as_ref()
-                .is_some_and(video::Video::supports_shaders)
+            self.wayland_shaders
+                || self
+                    .video
+                    .as_ref()
+                    .is_some_and(video::Video::supports_shaders)
         }
     }
     #[cfg(target_os = "linux")]

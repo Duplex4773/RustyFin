@@ -583,7 +583,10 @@ impl Mpv {
                 .iter()
                 .rev()
                 .find(|(key, _)| key == "vo")
-                .is_some_and(|(_, value)| matches!(value.as_str(), "libmpv" | "dmabuf-wayland"));
+                .is_some_and(|(_, value)| {
+                    matches!(value.as_str(), "libmpv" | "dmabuf-wayland")
+                        || cfg!(target_os = "linux") && value == "gpu-next"
+                });
             if embedded
                 && request.seekable
                 && request
