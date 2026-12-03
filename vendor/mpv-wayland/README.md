@@ -23,14 +23,15 @@ With default scaling and shaders off, verify **dmabuf-wayland · direct decoder 
 The pacing handoff covered Intel HD 630 VA-API and KDE KWin on a 1920×1080 SDR panel at 60.02 Hz. Each of three maximized 60-second 4K59.94 runs presented all 3,596 source pictures with zero decoder or video-output drops. The largest observed absolute audio-to-picture timing error across those runs was 35.6 ms. A held picture across multiple refreshes is counted separately from a missing source picture.
 
 HDR10-to-SDR compositor conversion and HDR description acceptance and rejection were exercised on the same hardware with the panel in SDR. Verifying the physical HDR output signal, colour and frame pacing requires an HDR display. For a timing capture, `RUSTYFIN_WAYLAND_TRACE=1` enables the libmpv presentation records.
+
 ## Experimental shaders on the hosted surface
 
 `RUSTYFIN_PRESENTER=wayland-shaders` enables the hosted `gpu-next` Wayland EGL renderer when a shader is selected. On the standard scaling setting, selecting a shader opens this renderer in the same GPUI window at the current position. Switching among shaders updates the active renderer directly. Selecting Off returns to direct decoder-buffer presentation. The shader route uses mpv's fast scaling profile and an SDR render target, including for HDR sources. Hardware decoding feeds the shaders, and EGL submits the shaded output to Wayland as a DMA-BUF. The route requires Wayland FIFO and presentation feedback. The ordinary embedded player remains available on initialization or hardware-decoder failure.
 
-The shader backend defaults to Intel VA-API on this laptop. Set `RUSTYFIN_WAYLAND_SHADER_HWDEC=nvdec` for NVIDIA decoding. Build the vendored libmpv with the FFmpeg `ffnvcodec` development headers visible to Meson for direct CUDA interop. The NVIDIA EGL driver and its Wayland platform library must be available. On a hybrid NVIDIA/Mesa machine, the local test selected the NVIDIA renderer for this app process with the following command.
+With `RUSTYFIN_PRESENTER` unset, a selected shader can also try the hosted path when `RUSTYFIN_WAYLAND_SHADER_HWDEC=nvdec` is configured. The process needs working native CUDA/OpenGL interop. Keep `RUSTYFIN_PRESENTER=opengl` to force the embedded path. With both settings unset, a selected shader uses the embedded path. Build the vendored libmpv with the FFmpeg `ffnvcodec` development headers visible to Meson for direct CUDA interop. The NVIDIA EGL driver and its Wayland platform library must be available. The laptop used the following process-local NVIDIA EGL configuration.
 
 ```sh
-RUSTYFIN_PRESENTER=wayland-shaders RUSTYFIN_WAYLAND_SHADER_HWDEC=nvdec \
+env -u RUSTYFIN_PRESENTER RUSTYFIN_WAYLAND_SHADER_HWDEC=nvdec \
 __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
 __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
 ./target/release/rustyfin

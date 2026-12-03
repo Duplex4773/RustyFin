@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.74 - 2026-12-03
+
+- Use hosted Wayland EGL for a selected shader when native NVDEC is configured and the presenter override is unset. Preserve the raw DMA-BUF path with shaders off and the embedded fallback if hosted playback fails.
+
 ## 0.1.73 - 2026-12-03
 
 - Add an opt-in Linux Wayland renderer that runs mpv shaders in the embedded player and presents the shaded SDR output as a DMA-BUF. Shader Off uses the direct decoder-buffer presenter when eligible.

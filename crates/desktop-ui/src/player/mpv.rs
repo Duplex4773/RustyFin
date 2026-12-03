@@ -145,7 +145,11 @@ impl Mpv {
             let library = open_linux_library(&exe)?;
             let presenter = std::env::var("RUSTYFIN_PRESENTER");
             let shader_enabled = settings.shader != crate::preferences::Shader::Off;
-            let shader_capable = presenter.as_deref() == Ok("wayland-shaders")
+            let shader_hwdec = match std::env::var("RUSTYFIN_WAYLAND_SHADER_HWDEC").as_deref() {
+                Ok("nvdec") => "nvdec",
+                _ => "vaapi",
+            };
+            let shader_capable = requests_hosted_wayland_shader(presenter.as_deref(), shader_hwdec)
                 && unsafe {
                     library
                         .get::<unsafe extern "C" fn() -> std::ffi::c_int>(
@@ -170,13 +174,9 @@ impl Mpv {
             let wayland_shaders = direct.is_some() && shader_enabled;
             if direct.is_some() {
                 if wayland_shaders {
-                    let hwdec = match std::env::var("RUSTYFIN_WAYLAND_SHADER_HWDEC").as_deref() {
-                        Ok("nvdec") => "nvdec",
-                        _ => "vaapi",
-                    };
                     renderer_options.extend([
                         ("vo".into(), "gpu-next".into()),
-                        ("hwdec".into(), hwdec.into()),
+                        ("hwdec".into(), shader_hwdec.into()),
                         ("profile".into(), "fast".into()),
                         ("cscale".into(), "bilinear".into()),
                         ("gamut-mapping-mode".into(), "clip".into()),
@@ -372,6 +372,45 @@ impl Mpv {
             Err(error) => Err(error),
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn requests_hosted_wayland_shader(
+    presenter: Result<&str, &std::env::VarError>,
+    hwdec: &str,
+) -> bool {
+    match presenter {
+        Ok("wayland-shaders") => true,
+        // Native NVDEC requires interop with the actual EGL context. The hosted
+        // VO checks compositor support when it attaches the surface.
+        Err(std::env::VarError::NotPresent) => hwdec == "nvdec",
+        _ => false,
+    }
+}
+
+#[cfg(all(target_os = "linux", test))]
+#[test]
+fn hosted_wayland_shader_selection_respects_explicit_configuration() {
+    use std::env::VarError;
+
+    assert!(requests_hosted_wayland_shader(
+        Ok("wayland-shaders"),
+        "vaapi"
+    ));
+    assert!(requests_hosted_wayland_shader(
+        Err(&VarError::NotPresent),
+        "nvdec"
+    ));
+    assert!(!requests_hosted_wayland_shader(
+        Err(&VarError::NotPresent),
+        "vaapi"
+    ));
+    assert!(!requests_hosted_wayland_shader(Ok("opengl"), "nvdec"));
+    assert!(!requests_hosted_wayland_shader(Ok(""), "nvdec"));
+    assert!(!requests_hosted_wayland_shader(
+        Err(&VarError::NotUnicode("invalid".into())),
+        "nvdec"
+    ));
 }
 
 #[cfg(target_os = "linux")]
