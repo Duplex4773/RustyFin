@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.91 - 2026-12-04
+
+- Redesign desktop sign-in with the Midnight backdrop, a centered sign-in panel and distinct Quick Connect and password controls.
+
 ## 0.1.90 - 2026-12-04
 
 - Discover can recommend an unwatched favourite or Watch Later title, including an alternate playable edition. Short, interrupted playback no longer counts against similar titles.

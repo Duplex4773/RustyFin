@@ -136,6 +136,17 @@ pub(super) fn buttons(w: &Window, _cx: &Context<super::Library>) -> Div {
 }
 
 pub(super) fn strip(w: &Window, cx: &Context<super::Library>) -> Div {
+    strip_layout(w, cx, true)
+        .bg(rgb(BG))
+        .border_b_1()
+        .border_color(rgba(REST_EDGE))
+}
+
+pub(super) fn sign_in_strip(w: &Window, cx: &Context<super::Library>) -> Div {
+    strip_layout(w, cx, false)
+}
+
+fn strip_layout(w: &Window, cx: &Context<super::Library>, show_brand: bool) -> Div {
     div()
         .relative()
         .occlude()
@@ -144,16 +155,15 @@ pub(super) fn strip(w: &Window, cx: &Context<super::Library>) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .bg(rgb(BG))
-        .border_b_1()
-        .border_color(rgba(REST_EDGE))
         .child(
             drag_area(w)
                 .size_full()
                 .flex()
                 .items_center()
                 .pl(px(14.))
-                .child(crate::navigation_icons::waterline(78., 20.)),
+                .when(show_brand, |d| {
+                    d.child(crate::navigation_icons::waterline(78., 20.))
+                }),
         )
         .child(buttons(w, cx))
         .when(!w.is_maximized(), |d| d.child(top_resize_edge()))

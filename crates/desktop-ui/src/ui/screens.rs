@@ -8,6 +8,7 @@ use catalog_preview::CoverOrigin;
 pub(super) use catalog_preview::{CatalogCover, CoverAnchors, CoverReturn, preview_art};
 mod catalog_poster;
 mod collection;
+mod connection;
 mod credits;
 pub(super) use credits::credit_ranges;
 mod detail;
@@ -1509,222 +1510,6 @@ impl Library {
         body = body.when_some(self.similar_section(w, cx), |d, row| d.child(row));
         div().size_full().min_h_0().child(body)
     }
-
-    fn connection(&self, cx: &mut Context<Self>) -> Div {
-        let adding = self.adding_connection.as_ref();
-        let saving = adding.is_some_and(|flow| flow.saving);
-        let mut panel = glass_panel(div())
-            .w(px(440.))
-            .max_w_full()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .p_8()
-            .child(crate::navigation_icons::waterline(164., 40.));
-        if let Some(code) = &self.code {
-            let instructions =
-                "Open Quick Connect in a signed-in Jellyfin client and enter this code.";
-            let digits = code
-                .chars()
-                .map(|c| c.to_string())
-                .collect::<Vec<_>>()
-                .join(" ");
-            panel = panel
-                .child(page_heading("Pair this device", 28.))
-                .child(accessibility::readable_text(
-                    label(instructions, 15., MUTED),
-                    "pair-instructions",
-                    instructions,
-                    false,
-                ))
-                .child(accessibility::readable_text(
-                    title(code.clone(), 46.),
-                    "pair-code",
-                    &format!("Pairing code {digits}"),
-                    true,
-                ))
-                .child(
-                    pill("pair-password", "Use username and password", None, false)
-                        .on_click(cx.listener(|s, _, w, cx| s.show_password_sign_in(w, cx))),
-                )
-                .child(
-                    pill("cancel", "Cancel", None, false)
-                        .bg(rgb(ACTIVE))
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            if s.adding_connection.is_some() {
-                                s.end_add_connection(w, cx);
-                            } else {
-                                s.cancel_pairing(w, cx);
-                            }
-                        })),
-                );
-        } else {
-            panel = panel
-                .child(page_heading(
-                    if adding.is_some() {
-                        "Add Jellyfin connection"
-                    } else {
-                        "Connect to Jellyfin"
-                    },
-                    28.,
-                ))
-                .when(adding.is_some(), |panel| {
-                    panel.child(label(
-                        "Your current Jellyfin account stays signed in.",
-                        14.,
-                        BODY,
-                    ))
-                })
-                .child(label("Local or remote server address", 14., MUTED))
-                .child(accessibility::field(
-                    Input::new(&self.address).disabled(self.busy),
-                    &self.address,
-                    "Server address",
-                    false,
-                    cx,
-                ));
-            if let Some(form) = &self.password_sign_in {
-                panel = panel
-                    .child(label("Username", 14., MUTED))
-                    .child(accessibility::field(
-                        Input::new(&form.username).disabled(self.busy),
-                        &form.username,
-                        "Username",
-                        false,
-                        cx,
-                    ))
-                    .child(label("Password", 14., MUTED))
-                    .child(accessibility::field(
-                        Input::new(&form.password).disabled(self.busy),
-                        &form.password,
-                        "Password",
-                        true,
-                        cx,
-                    ))
-                    .child(
-                        pill(
-                            "password-submit",
-                            if saving {
-                                "Saving connection…"
-                            } else if self.busy {
-                                "Signing in…"
-                            } else {
-                                "Sign in"
-                            },
-                            None,
-                            PillStyle::Primary,
-                        )
-                        .on_click(cx.listener(|s, _, w, cx| s.sign_in_with_password(w, cx))),
-                    )
-                    .when(!saving, |panel| {
-                        panel.child(pill("password-back", "Back", None, false).on_click(
-                            cx.listener(|s, _, w, cx| {
-                                s.cancel_pairing(w, cx);
-                                s.message.clear();
-                            }),
-                        ))
-                    });
-            } else {
-                panel = panel
-                    .child(
-                        pill(
-                            "connect",
-                            if saving {
-                                "Saving connection…"
-                            } else if self.busy {
-                                "Connecting…"
-                            } else {
-                                "Get pairing code"
-                            },
-                            None,
-                            PillStyle::Primary,
-                        )
-                        .on_click(cx.listener(|s, _, w, cx| s.connect(w, cx))),
-                    )
-                    .when(!saving, |panel| {
-                        panel.child(
-                            pill("use-password", "Use username and password", None, false)
-                                .bg(rgb(ACTIVE))
-                                .on_click(
-                                    cx.listener(|s, _, w, cx| s.show_password_sign_in(w, cx)),
-                                ),
-                        )
-                    });
-            }
-        }
-        if self.code.is_none() && self.password_sign_in.is_none() && !saving {
-            panel = panel.child(pill("detect", "Find local servers", None, false).bg(rgb(ACTIVE))
-                .on_click(cx.listener(|s, _, w, cx| {
-                    if !s.busy {
-                        s.work(w, cx, crate::jellyfin::discovery::nearby, |s, devices, _, _| {
-                            s.nearby = devices;
-                            if s.nearby.is_empty() { s.message = "No servers replied on this network. Enter the server address to connect.".into(); }
-                            Ok(())
-                        });
-                    }
-                })));
-            for (i, device) in self.nearby.iter().enumerate() {
-                let address = device.address.clone();
-                panel = panel.child(
-                    pill(
-                        ("local-server", i),
-                        format!("{} · {}", device.name, address),
-                        None,
-                        false,
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.address
-                            .update(cx, |input, cx| input.set_value(address.clone(), w, cx));
-                        cx.notify();
-                    })),
-                );
-            }
-            for (i, a) in self
-                .accounts
-                .iter()
-                .filter(|_| adding.is_none())
-                .enumerate()
-            {
-                let a = a.profile();
-                let key = a.key();
-                panel = panel.child(
-                    pill(
-                        ("saved-profile", i),
-                        format!(
-                            "{} · {}",
-                            a.username.as_deref().unwrap_or("Jellyfin"),
-                            a.server
-                        ),
-                        None,
-                        false,
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| s.choose_account(&key, w, cx))),
-                );
-            }
-        }
-        if self.code.is_none() && adding.is_some() && !saving {
-            panel = panel.child(
-                pill("cancel-add-connection", "Cancel", None, false)
-                    .on_click(cx.listener(|s, _, w, cx| s.end_add_connection(w, cx))),
-            );
-        }
-        div().size_full().child(
-            div()
-                .id("pair-scroll")
-                .track_scroll(adding.map_or(&self.state.scroll, |flow| &flow.scroll))
-                .size_full()
-                .overflow_y_scroll()
-                .child(
-                    div()
-                        .min_h_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p_5()
-                        .child(panel),
-                ),
-        )
-    }
 }
 
 impl Render for Library {
@@ -2031,7 +1816,7 @@ impl Render for Library {
             self.state.season_swap = None;
         }
         let content = if connecting {
-            self.connection(cx)
+            self.connection(w, cx)
         } else if let Some(panel) = &self.state.organizer {
             self.organizer_page(panel, cx)
         } else {
@@ -2054,13 +1839,14 @@ impl Render for Library {
                 || (self.state.screen.spotlight() && self.catalog_preview_visible())
                 || matches!(self.state.screen, Screen::Discover)
                     && self.featured.get(self.hero).is_some());
-        let cover = self.cover_frame(w);
+        let cover = (!connecting).then(|| self.cover_frame(w)).flatten();
+        let root = root.when(connecting, |d| d.child(connection::backdrop()));
         root.when(
-            !oled_surfaces && (!discover || self.featured.get(self.hero).is_none()),
+            !connecting && !oled_surfaces && (!discover || self.featured.get(self.hero).is_none()),
             |d| d.child(self.artwork.glass.ambient()),
         )
         .when(connecting && titlebar::visible(w), |d| {
-            d.child(titlebar::strip(w, cx))
+            d.child(titlebar::sign_in_strip(w, cx))
         })
         .when(cover.is_some(), |d| d.overflow_hidden())
         .child(
@@ -2125,7 +1911,7 @@ impl Render for Library {
             self.player.as_ref().filter(|p| p.audio_only && !connecting),
             |r, p| r.child(self.mini_player(p, cx)),
         )
-        .when(!self.message.is_empty(), |d| {
+        .when(!connecting && !self.message.is_empty(), |d| {
             let failed = self
                 .failed_action
                 .as_ref()

@@ -30,6 +30,24 @@ macro_rules! glyph {
 
 const ICONS: &[(&str, &str)] = &[
     (
+        "connection/link",
+        glyph!(
+            r#"<path d="M10 8H7a4 4 0 0 0 0 8h3m4-8h3a4 4 0 0 1 0 8h-3m-6-4h8" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"/>"#
+        ),
+    ),
+    (
+        "connection/key",
+        glyph!(
+            r#"<path d="M14.5 13a5.5 5.5 0 1 0-4.4-4.4L3 15.7V21h5v-3h3v-2.5z" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "connection/arrow-right",
+        glyph!(
+            r#"<path d="M4 12h15m-6-6 6 6-6 6" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
         "icons/chevron-right.svg",
         glyph!(
             r#"<path d="m8.5 5 7 7-7 7" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#
