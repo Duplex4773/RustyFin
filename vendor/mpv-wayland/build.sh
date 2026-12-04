@@ -13,7 +13,7 @@ work=$(mktemp -d "$output/.mpv-wayland.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
 base=b0841e8c4d156b8403dc1876c4cbd9011eb583f3
-patched_tree=a93b9da55e9ebea31a143e97f0884872fba529de
+patched_tree=d9b1911ad6db06abbe1c306e22da8335be34b73b
 source="$work/source"
 git init -q --object-format=sha1 "$source"
 git -C "$source" fetch -q --no-tags --depth=1 https://github.com/mpv-player/mpv.git "$base"
@@ -23,6 +23,7 @@ git -C "$source" apply --index --whitespace=error "$recipe/wayland-fallback-tear
 git -C "$source" apply --index --whitespace=error "$recipe/wayland-pacing.patch"
 git -C "$source" apply --index --whitespace=error "$recipe/wayland-shaders.patch"
 git -C "$source" apply --index --whitespace=error "$recipe/wayland-shader-device.patch"
+git -C "$source" apply --index --whitespace=error "$recipe/wayland-presentation-clock.patch"
 if [[ $(git -C "$source" write-tree) != "$patched_tree" ]]; then
     echo "The Wayland libmpv patch does not reproduce the pinned source tree." >&2
     exit 1

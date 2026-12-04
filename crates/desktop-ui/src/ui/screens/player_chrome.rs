@@ -23,6 +23,11 @@ const CLOCK_HEIGHT: f32 = 20.;
 const MENU_REVEAL: f32 = 0.18;
 const MENU_DISMISS: f32 = 0.13;
 
+#[cfg(target_os = "linux")]
+fn buffering_notice_visible(status: &crate::player::Status) -> bool {
+    status.buffering && !status.paused
+}
+
 fn panel_reveal(at: Instant) -> f32 {
     let t = (at.elapsed().as_secs_f32() / MENU_REVEAL).min(1.);
     1. - (1. - t).powi(3)
@@ -1249,6 +1254,17 @@ impl Library {
                                 d.child(label(text, 12., BODY).line_height(px(16.)).line_clamp(2))
                             }),
                     )
+                    .children(accessibility::status(message)),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        if buffering_notice_visible(&p.status) {
+            let message = "Buffering…";
+            upper = upper.child(
+                osd_glass(div(), p, PLAYER_NOTICE_FILL)
+                    .px_3()
+                    .py_2()
+                    .child(label(message, 13., BODY))
                     .children(accessibility::status(message)),
             );
         }

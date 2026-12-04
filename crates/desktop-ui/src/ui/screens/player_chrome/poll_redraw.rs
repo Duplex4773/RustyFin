@@ -20,6 +20,7 @@ struct Overlay {
     ready: bool,
     presented: bool,
     paused: bool,
+    buffering_notice: bool,
     volume: Option<f64>,
     silent: bool,
     caption: String,
@@ -133,6 +134,7 @@ impl PollRedraw {
             ready: status.ready,
             presented: status.video_presented,
             paused: status.paused,
+            buffering_notice: !mini && buffering_notice_visible(status),
             volume: dock.then_some(p.pcm_volume).flatten(),
             silent: dock && p.silent_audio_output(),
             caption: if !mini && p.caption_height > 0. {
