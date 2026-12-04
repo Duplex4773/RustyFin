@@ -329,3 +329,48 @@ fn series_downloads_use_the_profile_rule_and_checkpoint_schedule() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn series_quality_plan_only_queues_the_selected_rendition() -> Result<()> {
+    use rustyfin_core::jellyfin::{
+        TranscodeCodec,
+        offline::{Download, DownloadQuality},
+    };
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let server = login(&fixture, root.path(), "west")?;
+    let profile = server.profile_path()?;
+    let series = server.item("series")?;
+    let cancel = AtomicBool::new(false);
+    let plan = downloads::SeriesDownloadPlan::prepare(&server, &series, &cancel)?;
+    assert_eq!(plan.episode_count(), 2);
+    assert!(Download::list(&profile)?.is_empty());
+    assert!(
+        plan.quality_estimates(TranscodeCodec::H265)
+            .iter()
+            .any(|(quality, total)| {
+                *quality == DownloadQuality::P720 && total.is_some_and(|bytes| bytes > 0)
+            })
+    );
+    let (rows, outcome) = plan.enqueue(
+        &server,
+        DownloadQuality::P720,
+        TranscodeCodec::H265,
+        &cancel,
+    )?;
+    outcome?;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().all(|d| d.quality == DownloadQuality::P720
+            && d.transcode_codec() == Some(TranscodeCodec::H265))
+    );
+    let (repeated, outcome) = plan.enqueue(
+        &server,
+        DownloadQuality::P720,
+        TranscodeCodec::H265,
+        &cancel,
+    )?;
+    outcome?;
+    assert_eq!(repeated.len(), rows.len());
+    Ok(())
+}

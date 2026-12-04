@@ -1087,7 +1087,7 @@ impl Library {
         self.rebind = None;
         self.filters_open = false;
         self.popup_menu = None;
-        self.downloads.activity_open = false;
+        self.downloads.set_activity_open(false);
         self.keyboard = false;
         self.state.wall.suspend();
         self.dwell.reset();

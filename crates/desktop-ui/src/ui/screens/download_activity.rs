@@ -3,7 +3,7 @@ use crate::{jellyfin::offline::Download, ui::downloads::DownloadFile};
 use gpui_component::{Selectable, popover::Popover};
 use std::sync::atomic::Ordering;
 
-use super::library_media::{download_name, download_quality, remove_download_button};
+use super::library_media::{download_name, download_quality};
 
 #[derive(IntoElement)]
 struct DownloadTrigger(Stateful<Div>);
@@ -47,7 +47,7 @@ impl Library {
             .open(self.downloads.activity_open)
             .on_open_change(move |open, _, cx| {
                 let _ = owner.update(cx, |s, cx| {
-                    s.downloads.activity_open = *open;
+                    s.downloads.set_activity_open(*open);
                     if *open {
                         s.popup_menu = None;
                     }
@@ -230,6 +230,46 @@ impl Library {
                 )
             });
         let mut actions = div().flex().flex_wrap().items_center().gap_2().mt_2();
+        let identity = (d.storage_key(), d.queued);
+        if file.is_some() && self.downloads.cancel_confirmation.as_ref() == Some(&identity) {
+            let (cancel_view, keep_view, target) = (owner.clone(), owner.clone(), d.clone());
+            return row.child(
+                actions
+                    .child(label("Cancel this download?", 12., BODY))
+                    .child(
+                        pill(
+                            (
+                                ElementId::from("cancel-transfer-confirm"),
+                                identity.0.clone(),
+                            ),
+                            "Yes, cancel",
+                            None,
+                            false,
+                        )
+                        .h(px(28.))
+                        .on_click(move |_, w, cx| {
+                            let _ = cancel_view.update(cx, |s, cx| {
+                                s.confirm_transfer_cancellation(target.clone(), w, cx)
+                            });
+                        }),
+                    )
+                    .child(
+                        pill(
+                            (ElementId::from("cancel-transfer-keep"), identity.0),
+                            "Keep download",
+                            None,
+                            false,
+                        )
+                        .h(px(28.))
+                        .on_click(move |_, _, cx| {
+                            let _ = keep_view.update(cx, |s, cx| {
+                                s.downloads.cancel_confirmation = None;
+                                cx.notify();
+                            });
+                        }),
+                    ),
+            );
+        }
         let paused = file == Some(DownloadFile::Paused);
         if file.is_none() || matches!(file, Some(DownloadFile::Queued | DownloadFile::Paused)) {
             let target = d.clone();
@@ -248,7 +288,22 @@ impl Library {
             );
         }
         if file.is_some() {
-            actions = actions.child(remove_download_button(d, owner.clone()).h(px(28.)));
+            let view = owner.clone();
+            actions = actions.child(
+                pill(
+                    (ElementId::from("cancel-transfer"), identity.0.clone()),
+                    "Cancel download",
+                    None,
+                    false,
+                )
+                .h(px(28.))
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |s, cx| {
+                        s.downloads.cancel_confirmation = Some(identity.clone());
+                        cx.notify();
+                    });
+                }),
+            );
         }
         row = row.child(actions);
         row
@@ -290,7 +345,7 @@ impl Library {
                 .h(px(28.))
                 .on_click(move |_, w, cx| {
                     let _ = view.update(cx, |s, cx| {
-                        s.downloads.activity_open = false;
+                        s.downloads.set_activity_open(false);
                         s.play_download(target.clone(), w, cx);
                     });
                 }),

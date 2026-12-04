@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
-use rustyfin_core::downloads::{self, Coordinator, SyncRule};
+use rustyfin_core::downloads::{self, Coordinator, SeriesDownloadPlan, SyncRule};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum DownloadCategory {
@@ -78,7 +78,7 @@ pub(super) struct Downloads {
     pub rules: Vec<SyncRule>,
     rule_job: Option<Task<()>>,
     coordinator: Coordinator,
-    cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) cancel: Arc<std::sync::atomic::AtomicBool>,
     sync: Option<Task<()>>,
     pub notice: String,
     pub playing: Option<Download>,
@@ -86,11 +86,19 @@ pub(super) struct Downloads {
     scan: DownloadScan,
     availability_job: Option<Task<()>>,
     pub activity_open: bool,
+    pub(super) cancel_confirmation: Option<(String, u64)>,
     cleared: HashMap<String, u64>,
     rate: TransferRate,
 }
 
 impl Downloads {
+    pub fn set_activity_open(&mut self, open: bool) {
+        self.activity_open = open;
+        if !open {
+            self.cancel_confirmation = None;
+        }
+    }
+
     pub fn file(&self, key: &str) -> Option<DownloadFile> {
         self.scan.files.get(key).copied()
     }
@@ -330,6 +338,37 @@ impl Library {
         );
     }
 
+    pub(super) fn confirm_transfer_cancellation(
+        &mut self,
+        download: Download,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = download.storage_key();
+        if self.downloads.cancel_confirmation.take() != Some((key.clone(), download.queued)) {
+            return;
+        }
+        cx.notify();
+        if self
+            .downloads
+            .active
+            .as_ref()
+            .is_some_and(|(active, _)| active == &key)
+            || matches!(self.downloads.file(&key), Some(DownloadFile::Complete(_)))
+        {
+            return;
+        }
+        let Some(profile) = &self.downloads.profile else {
+            return;
+        };
+        // Prevent the scheduler from starting a queued transfer while removal runs.
+        if let Err(error) = download.set_paused(profile, true) {
+            self.downloads.notice = format!("Could not cancel the download. {error}");
+            return;
+        }
+        self.remove_download(download, w, cx);
+    }
+
     pub(super) fn toggle_download(
         &mut self,
         d: &Download,
@@ -409,9 +448,40 @@ impl Library {
         );
     }
 
+    pub(super) fn enqueue_series_download(
+        &mut self,
+        series: &Item,
+        plan: Arc<SeriesDownloadPlan>,
+        quality: DownloadQuality,
+        codec: crate::jellyfin::TranscodeCodec,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.owns_download_scope(series) {
+            self.message = "Switch to this title’s Jellyfin profile to download it.".into();
+            cx.notify();
+            return;
+        }
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let cancel = self.downloads.cancel.clone();
+        self.retryable_work(
+            w,
+            cx,
+            move || plan.enqueue(&server, quality, codec, &cancel),
+            |s, (records, result), w, cx| {
+                s.downloads.records = records;
+                s.show_download_activity();
+                s.download_tick(w, cx);
+                result
+            },
+        );
+    }
+
     fn show_download_activity(&mut self) {
         self.popup_menu = None;
-        self.downloads.activity_open = true;
+        self.downloads.set_activity_open(true);
     }
     fn discover_downloads(&mut self, w: &Window, cx: &mut Context<Self>) {
         if self.downloads.rules.is_empty() || self.downloads.rule_job.is_some() {
@@ -489,6 +559,14 @@ impl Library {
         let Some(d) = downloads::next_transfer(&self.downloads.records, path).cloned() else {
             return;
         };
+        if self
+            .downloads
+            .cancel_confirmation
+            .as_ref()
+            .is_some_and(|(key, _)| *key == d.storage_key())
+        {
+            self.downloads.cancel_confirmation = None;
+        }
         let state = Arc::new(Transfer::default());
         self.downloads.rate = TransferRate::default();
         self.downloads.active = Some((d.storage_key(), state.clone()));

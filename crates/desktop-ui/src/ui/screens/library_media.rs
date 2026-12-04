@@ -1,7 +1,20 @@
 use super::*;
 use crate::jellyfin::offline::{Download, DownloadQuality};
 use crate::ui::downloads::DownloadFile;
-use std::path::Path;
+use std::{path::Path, rc::Rc, sync::Arc};
+
+fn download_size(bytes: Option<u64>, estimated: bool) -> String {
+    let Some(bytes) = bytes else {
+        return "Size unavailable".into();
+    };
+    let (value, unit) = if bytes >= 1 << 30 {
+        (bytes as f64 / (1u64 << 30) as f64, "GiB")
+    } else {
+        (bytes as f64 / (1u64 << 20) as f64, "MiB")
+    };
+    format!("{}{value:.1} {unit}", if estimated { "~ " } else { "" })
+}
+
 impl Library {
     pub(super) fn open_download_quality(
         &mut self,
@@ -22,27 +35,98 @@ impl Library {
         };
         let qualities: Vec<_> = DownloadQuality::ALL
             .into_iter()
-            .filter(|quality| quality.is_available_for(&item, &choice))
+            .filter(|quality| quality.is_available_for_codec(&item, &choice, codec))
             .map(|quality| {
-                let size = quality
-                    .estimate_bytes_with_codec(&item, source, codec)
-                    .map_or_else(
-                        || "Size unavailable".into(),
-                        |bytes| {
-                            let (value, unit) = if bytes >= 1 << 30 {
-                                (bytes as f64 / (1u64 << 30) as f64, "GiB")
-                            } else {
-                                (bytes as f64 / (1u64 << 20) as f64, "MiB")
-                            };
-                            let estimated =
-                                quality != DownloadQuality::Original || source.size.is_none();
-                            format!("{}{value:.1} {unit}", if estimated { "~ " } else { "" })
-                        },
-                    );
+                let size = download_size(
+                    quality.estimate_bytes_with_codec(&item, source, codec),
+                    quality != DownloadQuality::Original
+                        || source.size.is_none_or(|size| size == 0),
+                );
                 (quality, size)
             })
             .collect();
+        if qualities.is_empty() {
+            self.message = "There is no downloadable copy of the selected edition.".into();
+            cx.notify();
+            return;
+        }
+        self.show_download_quality(
+            item.name.clone(),
+            qualities,
+            codec,
+            w,
+            cx,
+            move |s, quality, w, cx| {
+                s.enqueue_download(item.clone(), choice.clone(), quality, codec, w, cx);
+            },
+        );
+    }
+
+    pub(super) fn open_series_download_quality(
+        &mut self,
+        series: Item,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        if !self.owns_download_scope(&series) {
+            self.message = "Switch to this title’s Jellyfin profile to download it.".into();
+            cx.notify();
+            return;
+        }
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let cancel = self.downloads.cancel.clone();
+        let plan_title = series.clone();
+        let codec = self.prefs.download_transcode_codec;
+        self.retryable_work(
+            w,
+            cx,
+            move || {
+                rustyfin_core::downloads::SeriesDownloadPlan::prepare(&server, &plan_title, &cancel)
+            },
+            move |s, plan, w, cx| {
+                let count = plan.episode_count();
+                let summary = format!(
+                    "{} · {count} {}",
+                    series.name,
+                    if count == 1 { "episode" } else { "episodes" }
+                );
+                let choices = plan
+                    .quality_estimates(codec)
+                    .into_iter()
+                    .map(|(quality, estimate)| (quality, download_size(estimate, true)))
+                    .collect();
+                let plan = Arc::new(plan);
+                s.show_download_quality(
+                    summary,
+                    choices,
+                    codec,
+                    w,
+                    cx,
+                    move |s, quality, w, cx| {
+                        s.enqueue_series_download(&series, plan.clone(), quality, codec, w, cx);
+                    },
+                );
+                Ok(())
+            },
+        );
+    }
+
+    fn show_download_quality(
+        &self,
+        summary: String,
+        qualities: Vec<(DownloadQuality, String)>,
+        codec: crate::jellyfin::TranscodeCodec,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+        select: impl Fn(&mut Self, DownloadQuality, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let owner = cx.weak_entity();
+        let select = Rc::new(select);
         w.defer(cx, move |w, cx| {
             if w.has_active_dialog(cx) {
                 return;
@@ -50,24 +134,24 @@ impl Library {
             w.open_dialog(cx, move |dialog, _, _| {
                 let mut choices = div().flex().flex_col().gap_2();
                 for (index, (quality, size)) in qualities.iter().enumerate() {
-                    let (quality, target, choice, owner) = (*quality, item.clone(), choice.clone(), owner.clone());
-                    let name = if quality == DownloadQuality::Original {
-                        format!("{} · {size}", quality.label())
+                    let (quality, owner, select) = (*quality, owner.clone(), select.clone());
+                    let subtitle = if quality == DownloadQuality::Original {
+                        size.clone()
                     } else {
-                        format!("{} · {} · {size}", quality.label(), codec.label())
+                        format!("{} · {size}", codec.label())
                     };
                     choices = choices.child(
-                        pill(("download-quality", index), name, None, false)
+                        pill(("download-quality", index), format!("{} · {subtitle}", quality.label()), None, false)
                             .on_click(move |_, w, cx| {
                                 w.close_dialog(cx);
-                                let _ = owner.update(cx, |s, cx| s.enqueue_download(target.clone(), choice.clone(), quality, codec, w, cx));
+                                let _ = owner.update(cx, |s, cx| select(s, quality, w, cx));
                             })
                     );
                 }
                 dialog.centered().bg(rgb(SURFACE)).title("Download quality")
-                    .child(label(item.name.clone(), 15., TEXT))
+                    .child(label(summary.clone(), 15., TEXT))
                     .child(choices)
-                    .child(label("1080p and 720p use a Jellyfin conversion. Paused conversions restart when resumed.", 13., MUTED))
+                    .child(label("Original keeps the source video and audio. Other options use Jellyfin conversion and save stereo AAC when audio is present.", 13., MUTED))
             });
         });
     }
@@ -301,7 +385,7 @@ pub(super) fn remove_download_button(d: &Download, owner: WeakEntity<Library>) -
         move |_, w, cx| {
             let target = target.clone();
             let _ = owner.update(cx, |s, cx| {
-                s.downloads.activity_open = false;
+                s.downloads.set_activity_open(false);
                 cx.notify();
                 confirm_destructive(
                     "Remove this download?".into(),

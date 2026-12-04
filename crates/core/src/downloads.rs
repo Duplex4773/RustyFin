@@ -1,9 +1,12 @@
 //! Offline library policy. Schedule blocking I/O on a host worker and cancel it on profile changes.
 use crate::{
-    jellyfin::{Item, Server, offline::Download},
+    jellyfin::{
+        Item, MediaChoice, Server, TranscodeCodec,
+        offline::{Download, DownloadQuality},
+    },
     preferences,
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
@@ -172,6 +175,92 @@ pub fn enqueue_group(
         }
     }
     Ok((Download::list(&profile)?, result))
+}
+
+/// Snapshot of an owned series and the saved edition and tracks for each episode.
+/// Preparing the snapshot does not queue or start any transfers.
+pub struct SeriesDownloadPlan {
+    episodes: Vec<(Item, MediaChoice)>,
+}
+
+impl SeriesDownloadPlan {
+    pub fn prepare(server: &Server, series: &Item, cancel: &AtomicBool) -> Result<Self> {
+        ensure!(series.kind == "Series", "Choose a TV series to download.");
+        server.ensure_origin(series)?;
+        let profile = server.profile_path()?;
+        let items = server.queue(None, Some(series), false)?;
+        ensure!(!items.is_empty(), "There are no episodes to download.");
+        let mut episodes = Vec::with_capacity(items.len());
+        for item in items {
+            ensure!(
+                !cancel.load(Ordering::Acquire),
+                "Download planning was cancelled."
+            );
+            let choice = preferences::load(&preferences::item_path(&profile, &item.id))?;
+            let item = server.item(&item.id)?;
+            ensure!(
+                DownloadQuality::Original.is_available_for(&item, &choice),
+                "“{}” has no downloadable edition.",
+                item.name
+            );
+            episodes.push((item, choice));
+        }
+        Ok(Self { episodes })
+    }
+
+    pub fn episode_count(&self) -> usize {
+        self.episodes.len()
+    }
+
+    pub fn quality_estimates(&self, codec: TranscodeCodec) -> Vec<(DownloadQuality, Option<u64>)> {
+        DownloadQuality::ALL
+            .into_iter()
+            .filter(|quality| self.supports(*quality, codec))
+            .map(|quality| {
+                let total = self
+                    .episodes
+                    .iter()
+                    .try_fold(0u64, |total, (item, choice)| {
+                        let source = item.detail_source(choice.source.as_deref())?;
+                        total.checked_add(quality.estimate_bytes_with_codec(item, source, codec)?)
+                    });
+                (quality, total)
+            })
+            .collect()
+    }
+
+    fn supports(&self, quality: DownloadQuality, codec: TranscodeCodec) -> bool {
+        self.episodes
+            .iter()
+            .all(|(item, choice)| quality.is_available_for_codec(item, choice, codec))
+    }
+
+    pub fn enqueue(
+        &self,
+        server: &Server,
+        quality: DownloadQuality,
+        codec: TranscodeCodec,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<Download>, Result<()>)> {
+        ensure!(
+            self.supports(quality, codec),
+            "This quality is unavailable for one or more episodes."
+        );
+        let profile = server.profile_path()?;
+        let mut result = Ok(());
+        for (item, choice) in &self.episodes {
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+            if let Err(error) =
+                server.queue_resolved_download(item.clone(), choice, quality, codec, false, None)
+            {
+                result = Err(error);
+                break;
+            }
+        }
+        Ok((Download::list(&profile)?, result))
+    }
 }
 pub fn refresh_rules(
     server: &Server,

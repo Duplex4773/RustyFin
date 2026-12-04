@@ -1253,9 +1253,17 @@ impl Library {
         }
         if matches!(item.kind.as_str(), "Series" | "MusicAlbum" | "Playlist") {
             let target = item.clone();
-            actions.push(pill("download-all", "Download all", None, false).on_click(
-                cx.listener(move |s, _, w, cx| s.queue_download_group(target.clone(), w, cx)),
-            ));
+            actions.push(
+                pill("download-all", "Download all", None, false).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        if target.kind == "Series" {
+                            s.open_series_download_quality(target.clone(), w, cx);
+                        } else {
+                            s.queue_download_group(target.clone(), w, cx);
+                        }
+                    },
+                )),
+            );
         }
         if matches!(
             item.kind.as_str(),

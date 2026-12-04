@@ -13,6 +13,8 @@ use std::{
 pub enum DownloadQuality {
     #[default]
     Original,
+    #[serde(rename = "source-compressed")]
+    SourceCompressed,
     #[serde(rename = "1080p")]
     P1080,
     #[serde(rename = "720p")]
@@ -20,11 +22,17 @@ pub enum DownloadQuality {
 }
 
 impl DownloadQuality {
-    pub const ALL: [Self; 3] = [Self::Original, Self::P1080, Self::P720];
+    pub const ALL: [Self; 4] = [
+        Self::Original,
+        Self::SourceCompressed,
+        Self::P1080,
+        Self::P720,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Original => "Original",
+            Self::SourceCompressed => "Source resolution (compressed)",
             Self::P1080 => "1080p",
             Self::P720 => "720p",
         }
@@ -33,9 +41,29 @@ impl DownloadQuality {
     /// Default for new optimized downloads. Legacy records default to H.264.
     pub const DEFAULT_CODEC: TranscodeCodec = TranscodeCodec::H265;
 
-    fn video_limits(self, codec: TranscodeCodec) -> Option<(u32, u32, u32)> {
+    fn video_limits(self, codec: TranscodeCodec, source: &Source) -> Option<(u32, u32, u32)> {
         match (self, codec) {
             (Self::Original, _) => None,
+            (Self::SourceCompressed, _) => {
+                let video = download_video(source)?;
+                let (width, height) = (video.width?, video.height?);
+                // A 4:2:0 conversion needs even dimensions. Keep the encoded size exactly.
+                if width < 2
+                    || height < 2
+                    || !width.is_multiple_of(2)
+                    || !height.is_multiple_of(2)
+                    || width > 4096
+                    || height > 4096
+                {
+                    return None;
+                }
+                let source_rate = video
+                    .bitrate
+                    .filter(|&rate| rate != 0)
+                    .or_else(|| source.estimated_bitrate());
+                let bitrate = source_compressed_bitrate(width, height, codec, source_rate)?;
+                Some((width, height, bitrate))
+            }
             (Self::P1080, TranscodeCodec::H264) => Some((1920, 1080, 8_000_000)),
             (Self::P720, TranscodeCodec::H264) => Some((1280, 720, 3_000_000)),
             (Self::P1080, TranscodeCodec::H265) => Some((1920, 1080, 5_000_000)),
@@ -53,18 +81,16 @@ impl DownloadQuality {
         source: &Source,
         codec: TranscodeCodec,
     ) -> Option<u64> {
-        let rate = match self.video_limits(codec) {
-            Some((_, _, video)) => {
-                u64::from(video)
-                    + u64::from(AUDIO_BITRATE)
-                        * u64::from(source.selected_audio(None).ok().flatten().is_some())
+        let rate = if self == Self::Original {
+            if let Some(size) = source.size.filter(|size| *size != 0) {
+                return Some(size);
             }
-            None => {
-                if let Some(size) = source.size.filter(|size| *size != 0) {
-                    return Some(size);
-                }
-                source.bitrate.filter(|rate| *rate != 0)?
-            }
+            source.bitrate.filter(|rate| *rate != 0)?
+        } else {
+            let (_, _, video) = self.video_limits(codec, source)?;
+            u64::from(video)
+                + u64::from(AUDIO_BITRATE)
+                    * u64::from(source.selected_audio(None).ok().flatten().is_some())
         };
         let ticks = source
             .run_time_ticks
@@ -74,19 +100,82 @@ impl DownloadQuality {
     }
 
     pub fn is_available_for(self, item: &Item, choice: &MediaChoice) -> bool {
-        downloadable_source(item, choice).is_ok()
-            && (self == Self::Original
-                || matches!(item.kind.as_str(), "Movie" | "Episode" | "Video"))
+        self.is_available_for_codec(item, choice, Self::DEFAULT_CODEC)
+    }
+
+    pub fn is_available_for_codec(
+        self,
+        item: &Item,
+        choice: &MediaChoice,
+        codec: TranscodeCodec,
+    ) -> bool {
+        downloadable_source(item, choice)
+            .is_ok_and(|source| self.supports_source(item, source, codec))
+    }
+
+    fn supports_source(self, item: &Item, source: &Source, codec: TranscodeCodec) -> bool {
+        self == Self::Original
+            || (matches!(item.kind.as_str(), "Movie" | "Episode" | "Video")
+                && self.video_limits(codec, source).is_some())
     }
 
     fn storage_key(self, source_id: &str, codec: TranscodeCodec) -> String {
         let key = preferences::item_key(source_id);
-        match (self, codec) {
-            (Self::Original, _) => key,
-            (_, TranscodeCodec::H264) => format!("{key}-{}", self.label()),
-            (_, TranscodeCodec::H265) => format!("{key}-{}-hevc", self.label()),
+        let quality = match self {
+            Self::Original => return key,
+            Self::SourceCompressed => "source-compressed",
+            Self::P1080 => "1080p",
+            Self::P720 => "720p",
+        };
+        match codec {
+            TranscodeCodec::H264 => format!("{key}-{quality}"),
+            TranscodeCodec::H265 => format!("{key}-{quality}-hevc"),
         }
     }
+}
+
+fn source_compressed_bitrate(
+    width: u32,
+    height: u32,
+    codec: TranscodeCodec,
+    source_rate: Option<u64>,
+) -> Option<u32> {
+    // Jellyfin treats requested dimensions as ceilings and may lower them based on
+    // the H.264-equivalent bitrate. Allow the next width tier with a small margin
+    // above its boundary. With no frame-rate limit, Jellyfin uses its 30 fps table.
+    let h264_boundary: u64 = match width {
+        ..=416 => 0,
+        ..=640 => 365_000,
+        ..=768 => 730_000,
+        ..=960 => 1_100_000,
+        ..=1280 => 3_000_000,
+        ..=1920 => 6_000_000,
+        ..=2560 => 13_500_000,
+        ..=3840 => 28_000_000,
+        _ => 50_000_000,
+    };
+    let (target_at_4k, boundary) = match codec {
+        TranscodeCodec::H264 => (18_000_000, h264_boundary),
+        // Jellyfin stops applying its HEVC bitrate equivalence at 30 Mbps.
+        TranscodeCodec::H265 if width > 3840 => (12_000_000, h264_boundary),
+        TranscodeCodec::H265 => (12_000_000, h264_boundary * 3 / 5),
+    };
+    let floor = boundary + 100_000;
+    let target = u64::from(width) * u64::from(height) * target_at_4k / (3840 * 2160);
+    let budget = source_rate.map_or(target, |rate| target.min(rate - rate / 3));
+    let bitrate = floor.max(budget);
+    source_rate
+        .is_none_or(|rate| bitrate < rate)
+        .then_some(bitrate as u32)
+}
+
+fn download_video(source: &Source) -> Option<&Stream> {
+    let videos = source
+        .media_streams
+        .iter()
+        .flatten()
+        .filter(|s| s.kind == "Video" && !s.is_attached_pic && !s.is_external);
+    videos.min_by_key(|stream| !stream.is_default)
 }
 
 const AUDIO_BITRATE: u32 = 160_000;
@@ -301,7 +390,7 @@ impl Download {
     }
 
     fn local_source(&self) -> Source {
-        let Some((_, _, bitrate)) = self.quality.video_limits(self.codec) else {
+        let Some((_, _, bitrate)) = self.quality.video_limits(self.codec, &self.source) else {
             return self.source.clone();
         };
         let mut streams = vec![Stream {
@@ -687,13 +776,27 @@ impl Server {
         automatic: bool,
         replaces: Option<String>,
     ) -> Result<Download> {
-        let profile = self.profile_path()?;
         self.ensure_origin(item)?;
-        let mut item = self.item(&item.id)?;
+        let item = self.item(&item.id)?;
+        self.queue_resolved_download(item, choice, quality, codec, automatic, replaces)
+    }
+
+    pub(crate) fn queue_resolved_download(
+        &self,
+        mut item: Item,
+        choice: &MediaChoice,
+        quality: DownloadQuality,
+        codec: TranscodeCodec,
+        automatic: bool,
+        replaces: Option<String>,
+    ) -> Result<Download> {
+        self.ensure_origin(&item)?;
+        let profile = self.profile_path()?;
         let mut source = downloadable_source(&item, choice)?.clone();
         ensure!(
-            quality.is_available_for(&item, choice),
-            "This title has no optimized download."
+            quality.supports_source(&item, &source, codec),
+            "The selected quality is unavailable for “{}”.",
+            item.name
         );
 
         let folder = profile
@@ -776,10 +879,12 @@ impl Server {
         Ok(download)
     }
 
-    fn download_request(&self, download: &Download) -> RequestBuilder {
-        let Some((width, height, bitrate)) = download.quality.video_limits(download.codec) else {
-            return self.get(&["Items", &download.source.id, "Download"]);
-        };
+    fn download_request(&self, download: &Download) -> Result<RequestBuilder> {
+        if download.quality == DownloadQuality::Original {
+            return Ok(self.get(&["Items", &download.source.id, "Download"]));
+        }
+        let (width, height, bitrate) = download.quality.video_limits(download.codec, &download.source)
+            .context("This source cannot use the selected download quality. Choose another quality from Details.")?;
         // Jellyfin keys the progressive output file by device and play session.
         // Give every conversion its own session so a prior rendition cannot be reused.
         let session = uuid::Uuid::new_v4().to_string();
@@ -804,6 +909,11 @@ impl Server {
                 ("maxAudioChannels", 2),
                 ("maxVideoBitDepth", 8),
             ]);
+        if download.quality == DownloadQuality::SourceCompressed
+            && let Some(index) = download_video(&download.source).and_then(|stream| stream.index)
+        {
+            request = request.query(&[("videoStreamIndex", index)]);
+        }
         if let Some(index) = download.audio {
             request = request.query(&[("audioStreamIndex", index)]);
         }
@@ -816,7 +926,7 @@ impl Server {
                 .query(&[("subtitleStreamIndex", index)])
                 .query(&[("subtitleMethod", "Encode")]);
         }
-        request
+        Ok(request)
     }
 
     pub fn transfer(&self, d: &Download, state: &Transfer) -> Result<()> {
@@ -851,12 +961,13 @@ impl Server {
         let meta = dir.join("partial.json");
         let prior: PartialFile = preferences::load(&meta)?;
         let existing = fs::metadata(&part).map_or(0, |m| m.len());
-        let get = || {
-            self.download_request(d)
+        let get = || -> Result<_> {
+            Ok(self
+                .download_request(d)?
                 .timeout(Duration::from_secs(24 * 3600))
-                .header(ACCEPT_ENCODING, "identity")
+                .header(ACCEPT_ENCODING, "identity"))
         };
-        let mut req = get();
+        let mut req = get()?;
         let resume =
             d.quality == DownloadQuality::Original && existing > 0 && prior.validator.is_some();
         if let Some(tag) = prior.validator.as_ref().filter(|_| resume) {
@@ -902,7 +1013,7 @@ impl Server {
         if response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
             || (response.status() == reqwest::StatusCode::PARTIAL_CONTENT && ranged_total.is_none())
         {
-            response = get().send().map_err(|e| e.without_url())?;
+            response = get()?.send().map_err(|e| e.without_url())?;
             ensure!(
                 response.status() != reqwest::StatusCode::PARTIAL_CONTENT,
                 "The server returned a partial file to a full download request."
@@ -1054,10 +1165,10 @@ mod download_tests {
         );
         assert_eq!(legacy_preferences.transcode_codec, TranscodeCodec::H264);
         download.quality = DownloadQuality::P1080;
-        let high = server.download_request(&download).build()?;
+        let high = server.download_request(&download)?.build()?;
         let h264 = download.clone();
         download.codec = TranscodeCodec::H265;
-        let hevc = server.download_request(&download).build()?;
+        let hevc = server.download_request(&download)?.build()?;
         assert_eq!(
             download.local_source().media_streams.unwrap()[0]
                 .codec
@@ -1067,7 +1178,7 @@ mod download_tests {
         assert_eq!(h264.transcode_codec(), Some(TranscodeCodec::H264));
         assert_ne!(h264.storage_key(), download.storage_key());
         download.quality = DownloadQuality::P720;
-        let medium = server.download_request(&download).build()?;
+        let medium = server.download_request(&download)?.build()?;
         let query = |r: &reqwest::blocking::Request| {
             r.url()
                 .query_pairs()
@@ -1087,6 +1198,37 @@ mod download_tests {
         assert_eq!(original.expected_size(), Some(123_456));
         assert_eq!(download.expected_size(), None);
         assert_ne!(original.dir(temp.path()), download.dir(temp.path()));
+        let mut compressed = download.clone();
+        compressed.quality = DownloadQuality::SourceCompressed;
+        assert!(server.download_request(&compressed).is_err());
+        compressed.source.media_streams = Some(vec![Stream {
+            kind: "Video".into(),
+            index: Some(1),
+            width: Some(3840),
+            height: Some(1600),
+            bitrate: Some(42_000_000),
+            ..Default::default()
+        }]);
+        let request = server.download_request(&compressed)?.build()?;
+        let params = query(&request);
+        assert_eq!(
+            (params["maxWidth"].as_str(), params["maxHeight"].as_str()),
+            ("3840", "1600")
+        );
+        assert_eq!(params["videoStreamIndex"], "1");
+        assert_eq!(params["videoCodec"], "hevc");
+        assert_eq!(params["videoBitRate"], "16900000");
+        assert_eq!(params["allowVideoStreamCopy"], "false");
+        assert_ne!(compressed.storage_key(), original.storage_key());
+        assert_ne!(compressed.storage_key(), download.storage_key());
+        assert_eq!(
+            compressed.progress_dir(temp.path()),
+            original.progress_dir(temp.path())
+        );
+        compressed.source.media_streams.as_mut().unwrap()[0].bitrate = Some(20_000_000);
+        assert!(server.download_request(&compressed).is_ok());
+        compressed.codec = TranscodeCodec::H264;
+        assert!(server.download_request(&compressed).is_err());
         download.progress(temp.path(), 5_000_000, false)?;
         assert_eq!(
             original.item_with_progress(temp.path())?.position(),
