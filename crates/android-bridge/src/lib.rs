@@ -272,41 +272,50 @@ impl Track {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum NativeHdrFormat {
+    Hdr10,
+    Hdr10Plus,
+}
+
 #[derive(uniffi::Record)]
 pub struct Edition {
     pub id: String,
     pub name: String,
-    pub hdr10_plus: bool,
+    pub native_hdr: Option<NativeHdrFormat>,
     pub tracks: Vec<Track>,
 }
 
-fn supports_native_hdr10_plus(source: &rustyfin_core::jellyfin::Source) -> bool {
-    source
+fn native_hdr_format(source: &rustyfin_core::jellyfin::Source) -> Option<NativeHdrFormat> {
+    let video = source
         .media_streams
         .iter()
         .flatten()
-        .find(|stream| stream.kind == "Video")
-        .is_some_and(|video| {
-            matches!(video.codec.as_deref(), Some("hevc" | "h265"))
-                && video.video_range_type.as_deref().is_some_and(|range| {
-                    range.eq_ignore_ascii_case("HDR10Plus")
-                })
-        })
+        .find(|stream| stream.kind == "Video")?;
+    if !matches!(video.codec.as_deref(), Some("hevc" | "h265")) {
+        return None;
+    }
+    match video.video_range_type.as_deref()?.to_ascii_lowercase().as_str() {
+        "hdr10" => Some(NativeHdrFormat::Hdr10),
+        "hdr10plus" => Some(NativeHdrFormat::Hdr10Plus),
+        _ => None,
+    }
 }
 
-#[cfg(test)]
 #[test]
-fn native_hdr10_plus_requires_an_explicit_hevc_hdr10_plus_track() {
+fn native_hdr_requires_explicit_hevc_hdr10_or_hdr10_plus() {
     let source = |codec, range| {
         serde_json::from_value(serde_json::json!({
             "Id": "fixture",
             "MediaStreams": [{"Type": "Video", "Codec": codec, "VideoRangeType": range}],
-        })).unwrap()
+        }))
+        .unwrap()
     };
-    assert!(supports_native_hdr10_plus(&source("hevc", "HDR10PLUS")));
-    assert!(!supports_native_hdr10_plus(&source("hevc", "HDR10")));
-    assert!(!supports_native_hdr10_plus(&source("hevc", "DOVIWithHDR10Plus")));
-    assert!(!supports_native_hdr10_plus(&source("av1", "HDR10Plus")));
+    assert_eq!(native_hdr_format(&source("hevc", "HDR10PLUS")), Some(NativeHdrFormat::Hdr10Plus));
+    assert_eq!(native_hdr_format(&source("h265", "HDR10")), Some(NativeHdrFormat::Hdr10));
+    assert_eq!(native_hdr_format(&source("hevc", "DOVIWithHDR10Plus")), None);
+    assert_eq!(native_hdr_format(&source("hevc", "SDR")), None);
+    assert_eq!(native_hdr_format(&source("av1", "HDR10Plus")), None);
 }
 
 #[derive(uniffi::Record)]
@@ -738,7 +747,7 @@ impl Client {
             .flatten()
             .map(|source| Edition {
                 id: source.id.clone(),
-                hdr10_plus: supports_native_hdr10_plus(source),
+                native_hdr: native_hdr_format(source),
                 name: source
                     .name
                     .clone()

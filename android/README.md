@@ -4,7 +4,7 @@ The phone app uses Kotlin and Compose Material 3 with the shared Rust client and
 
 For internet access, enter your Jellyfin server's reachable HTTPS base address, including any reverse-proxy prefix. For example, `https://media.example.com/jellyfin`. Jellyfin must allow remote access for the account. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
 
-Android runs one libmpv instance at a time. The GPU player parks its video output during Surface recreation and rebinds the replacement Surface with the active decoder and subtitle cue. The native MediaCodec prototype reopens the original file at the last position with the selected tracks and pause state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
+Android runs one libmpv instance at a time. The GPU player parks its video output during Surface recreation and rebinds the replacement Surface with the active decoder and subtitle cue. The native MediaCodec path rebinds the video and subtitle surfaces through libmpv, keeping the loaded file, selected tracks and playback state. The shared session keeps its Jellyfin reporter, Watch credits choice, and sleep setting. Android drains the old session's ordered reports before opening the next episode.
 
 Set **Settings → Video playback → Maximum remote bitrate** to cap finite video on connections Jellyfin confirms are remote. Automatic quality can lower the bitrate after six seconds of confirmed stalls within thirty seconds. In **Playback Settings → Quality**, choose Automatic, Original, or a bitrate for the current session. Original requires Direct Play within the profile's remote cap. Stream changes preserve position, pause state and tracks. When Android exhausts the local video decoders on an eligible original stream, it tries one Jellyfin H.264 SDR stream. The player displays the active stream and its bitrate or limit.
 
@@ -143,9 +143,9 @@ python -B android/verification/phone_layout.py --adb adb --serial emulator-5554 
 
 Use `--profile compact`, `--profile medium` or `--profile large-text` to repeat one layout. With the references supplied, a full run saves a side-by-side comparison with the two standard-text layouts. Use the real TalkBack service for focus and activation checks. The layout probe inspects Android's accessibility nodes for labels and touch bounds.
 
-## Native HDR10+ in the standard debug APK
+## Native HDR10 and HDR10+ in the standard debug APK
 
-For a Jellyfin edition identified as HEVC HDR10+, turn on **Native HDR10+** in Details before playing. This option appears when the display advertises HDR10+ and hardware decoding is selected. Video plays through MediaCodec, and **Captions** switches embedded ASS and PGS tracks on a separate transparent Surface. Automatic activation remains off while display-side use of dynamic metadata is being verified. The preview runtime is packaged only in debug builds.
+For a Jellyfin edition identified as HEVC HDR10 or HDR10+, turn on **Native HDR10** or **Native HDR10+** in Details before playing. The matching option appears when the display advertises the format and hardware decoding is selected. Video plays through MediaCodec, and **Captions** switches embedded ASS and PGS tracks on a separate transparent Surface. Automatic activation remains off while display-side use of dynamic metadata is being verified. The preview runtime is packaged only in debug builds.
 
 ## Native HDR10+ prototype
 

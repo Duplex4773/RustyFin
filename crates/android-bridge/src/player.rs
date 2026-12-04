@@ -32,7 +32,7 @@ use std::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use stream::{PendingStream, PreviousStream, StreamPreference, StreamQuality};
 
@@ -189,7 +189,7 @@ impl VideoOutput {
             && hardware
             && let Some((library, prototype)) = native_hdr_library()
             && (prototype
-                || (!request.is_server_sdr() && crate::supports_native_hdr10_plus(&request.source)))
+                || (!request.is_server_sdr() && crate::native_hdr_format(&request.source).is_some()))
         {
             Self::Native { library }
         } else {
@@ -572,6 +572,7 @@ struct Session {
     user_paused: bool,
     speed_boost: bool,
     subtitle_position: f64,
+    native_caption_to_restore: Option<i32>,
     position: f64,
     duration: f64,
 }
@@ -692,13 +693,30 @@ impl Session {
                 .unwrap_or(self.position);
             self.position =
                 ResumeState::capture(self.request.seekable, position, self.paused()).position;
+            if keep_decoder && self.output.is_native() && self.request.external_subtitle.is_none() {
+                self.native_caption_to_restore = self.request.subtitle_index.filter(|_| {
+                    self.renderer.as_ref().is_some_and(|renderer| {
+                        renderer.read::<f64>(c"sub-start", MPV_FORMAT_DOUBLE).is_some()
+                    })
+                });
+            }
         }
-        // Park the GPU output without reopening the file or dropping its subtitle decoder.
-        let parked = keep_decoder
-            && !self.output.is_native()
-            && self.renderer.as_ref().is_some_and(|renderer| {
-                renderer.0.set_paused(true).is_ok() && renderer.property(c"vo", "null").is_ok()
-            });
+        if !keep_decoder {
+            self.native_caption_to_restore = None;
+        }
+        let parked = keep_decoder && self.renderer.as_ref().is_some_and(|renderer| {
+            if renderer.0.set_paused(true).is_err() {
+                return false;
+            }
+            if self.output.is_native() {
+                // The native fork tears down just the MediaCodec video chain when wid
+                // is cleared. Keep the demuxer and embedded subtitle decoder alive.
+                renderer.property(c"options/wid", "-1").is_ok()
+                    && renderer.property(c"options/android-osd-wid", "-1").is_ok()
+            } else {
+                renderer.property(c"vo", "null").is_ok()
+            }
+        });
         if !parked {
             // MediaCodec and the OSD release their surfaces during renderer destruction.
             self.renderer.take();
@@ -730,6 +748,32 @@ impl Session {
             )?;
         }
         Ok(self.worker.take())
+    }
+
+    fn restore_native_caption(&mut self) {
+        // The native fork seeks on Surface rebind. Wait for the replacement
+        // frame before checking whether that seek cleared the active cue.
+        if self.surface_opened_at.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        let Some(index) = self.native_caption_to_restore.take() else {
+            return;
+        };
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
+        if self.request.subtitle_index != Some(index)
+            || self.request.external_subtitle.is_some()
+            || renderer.read::<f64>(c"sub-start", MPV_FORMAT_DOUBLE).is_some()
+        {
+            return;
+        }
+        let restored = renderer.0.select_subtitle(Some(index))
+            .and_then(|()| renderer.0.select_subtitle(None))
+            .and_then(|()| renderer.0.select_subtitle(Some(index)));
+        if let Err(error) = restored {
+            self.track_warning = Some(error.to_string());
+        }
     }
 
     fn place_subtitles(&self) -> Result<()> {
@@ -877,6 +921,7 @@ impl Prepared {
             user_paused: false,
             speed_boost: false,
             subtitle_position: 80.0,
+            native_caption_to_restore: None,
             duration: 0.0,
         })))
     }
@@ -928,18 +973,24 @@ impl Session {
             (get(token)?, overlay.map(get).transpose()?)
         };
         if let Some(renderer) = &self.renderer {
-            let restore_paused_frame = self.user_paused && self.played && self.request.seekable;
-            let rebound = resize(renderer)
-                .and_then(|()| renderer.property(c"options/wid", &window_id(&surface)))
-                .and_then(|()| renderer.property(c"vo", self.output.mpv_name()))
-                .and_then(|()| {
-                    // libmpv refreshes playback when the output changes. Use the position
-                    // captured before parking so neither output's refresh can advance it.
-                    if restore_paused_frame {
-                        renderer.0.seek_to(self.position)?;
-                    }
-                    Ok(())
-                });
+            let restore_position = self.played && self.request.seekable
+                && (self.user_paused || self.output.is_native());
+            let rebound = resize(renderer).and_then(|()| {
+                // The native fork can restore the video chain once both windows
+                // are available. Set the subtitle window before attaching video.
+                if let Some(overlay) = &overlay_surface {
+                    renderer.property(c"options/android-osd-wid", &window_id(overlay))?;
+                }
+                renderer.property(c"options/wid", &window_id(&surface))?;
+                if !self.output.is_native() {
+                    renderer.property(c"vo", self.output.mpv_name())?;
+                }
+                // The renderer's own refresh may use a buffered packet timestamp.
+                if restore_position {
+                    renderer.0.seek_to(self.position)?;
+                }
+                Ok(())
+            });
             if rebound.is_ok() {
                 // Keep the previous JNI reference until mpv has accepted the replacement.
                 self.surface_refs = Some((surface, overlay_surface));
@@ -1370,6 +1421,9 @@ impl Player {
                 && (session.previous_stream.is_none() || !frame.seeking);
             if session.rendered {
                 session.confirm_stream();
+                if !frame.seeking && !frame.buffering {
+                    session.restore_native_caption();
+                }
             }
             if frame.duration.is_finite() && frame.duration > 0.0 {
                 session.duration = frame.duration;

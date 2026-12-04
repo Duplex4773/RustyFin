@@ -66,6 +66,7 @@ import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadOption
 import org.rustyfin.bridge.BrowseLibrary
 import org.rustyfin.bridge.GridSize
+import org.rustyfin.bridge.NativeHdrFormat
 import org.rustyfin.bridge.SavedDownload
 import org.rustyfin.bridge.Selection
 import org.rustyfin.bridge.Title
@@ -382,9 +383,14 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     var visibleCollectionTitles by rememberSaveable { mutableIntStateOf(36) }
     val singleVideo = title.kind in listOf("Movie", "Episode", "Video", "MusicVideo")
     val display = LocalView.current.display
+    val hdrType = when (edition?.nativeHdr) {
+        NativeHdrFormat.HDR10 -> Display.HdrCapabilities.HDR_TYPE_HDR10
+        NativeHdrFormat.HDR10_PLUS -> Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS
+        null -> null
+    }
     val nativeEligible = singleVideo && !details.offline && !model.cast.routeSelected &&
         model.videoDecodeMode == VideoDecodeMode.HARDWARE &&
-        (BuildConfig.NATIVE_HDR_PROTOTYPE || (edition?.hdr10Plus == true && supportsHdr10Plus(display)))
+        (BuildConfig.NATIVE_HDR_PROTOTYPE || (hdrType != null && supportsHdrType(display, hdrType)))
     val nativeAvailable by produceState(false, nativeEligible, model) {
         value = nativeEligible && model.canUseNativeHdr()
     }
@@ -451,7 +457,11 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     if (singleVideo && !details.offline) {
                         val resume = details.resumeSeconds > 0.0
                         if (allowNative) {
-                            val label = if (BuildConfig.NATIVE_HDR_PROTOTYPE) "Native MediaCodec" else "Native HDR10+"
+                            val label = when {
+                                BuildConfig.NATIVE_HDR_PROTOTYPE -> "Native MediaCodec"
+                                edition?.nativeHdr == NativeHdrFormat.HDR10 -> "Native HDR10"
+                                else -> "Native HDR10+"
+                            }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(label, Modifier.weight(1f))
                                 Switch(
@@ -641,7 +651,7 @@ private fun VideoScreen(
     val native = model.nativePlayback
     var aspect by remember { mutableStateOf<Float?>(null) }
     val view = LocalView.current
-    val displayHdr10Plus = if (native) supportsHdr10Plus(view.display) else false
+    val displayHdr10Plus = if (native) supportsHdrType(view.display, Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) else false
     LaunchedEffect(status?.videoAspect) {
         status?.videoAspect?.takeIf { it.isFinite() && it > 0.0 }?.let { aspect = it.toFloat() }
     }
@@ -698,8 +708,8 @@ private fun VideoScreen(
 }
 
 @Suppress("DEPRECATION")
-private fun supportsHdr10Plus(display: Display?): Boolean {
+private fun supportsHdrType(display: Display?, type: Int): Boolean {
     val types = if (android.os.Build.VERSION.SDK_INT >= 34) display?.mode?.supportedHdrTypes
         else display?.hdrCapabilities?.supportedHdrTypes
-    return types?.contains(Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) == true
+    return types?.contains(type) == true
 }
