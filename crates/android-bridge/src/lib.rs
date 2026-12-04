@@ -111,6 +111,8 @@ pub struct Title {
     pub name: String,
     pub kind: String,
     pub year: Option<u32>,
+    pub runtime_seconds: Option<f64>,
+    pub index_number: Option<u32>,
     pub has_artwork: bool,
     pub has_backdrop: bool,
     pub favourite: bool,
@@ -121,7 +123,7 @@ pub struct Title {
 impl From<Item> for Title {
     fn from(item: Item) -> Self {
         let has_artwork = item.art(ArtKind::Poster).is_some();
-        let has_backdrop = item.background_art().or_else(|| item.landscape()).is_some();
+        let has_backdrop = browse_landscape(&item).is_some();
         let resume_seconds = seconds_from_ticks(item.position());
         let watched = item.user_data.as_ref().and_then(|data| data.played) == Some(true);
         Self {
@@ -132,6 +134,8 @@ impl From<Item> for Title {
             name: item.name,
             kind: item.kind,
             year: item.production_year,
+            runtime_seconds: item.run_time_ticks.filter(|ticks| *ticks > 0).map(seconds_from_ticks),
+            index_number: item.index_number,
             has_artwork,
             has_backdrop,
             favourite: item.user_data.and_then(|data| data.is_favorite).unwrap_or(false),
@@ -139,6 +143,63 @@ impl From<Item> for Title {
             resume_seconds,
         }
     }
+}
+
+fn browse_landscape(item: &Item) -> Option<rustyfin_core::jellyfin::Art> {
+    if item.kind == "Episode" {
+        item.landscape()
+    } else {
+        item.background_art().or_else(|| item.landscape())
+    }
+}
+
+fn details_backdrop<'a>(
+    item: &'a Item,
+    children: &'a [Item],
+    next_episode: Option<&'a Item>,
+) -> Option<&'a Item> {
+    let has_landscape = |item: &&Item| {
+        if item.kind == "Episode" {
+            item.landscape().is_some()
+        } else {
+            item.art(ArtKind::Backdrop).is_some()
+        }
+    };
+    Some(item).filter(has_landscape).or_else(|| match item.kind.as_str() {
+        "BoxSet" | "Season" => children.iter().find(has_landscape),
+        "Series" => next_episode.filter(has_landscape),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn details_use_backdrops_and_episode_stills_without_stretching_posters() {
+    let item = |value| serde_json::from_value::<Item>(value).unwrap();
+    let collection = item(serde_json::json!({
+        "Id": "collection", "Name": "Collection", "Type": "BoxSet",
+        "ImageTags": { "Primary": "cover" }
+    }));
+    let movie = item(serde_json::json!({
+        "Id": "movie", "Name": "Movie", "Type": "Movie", "RunTimeTicks": 54_000_000_000u64,
+        "BackdropImageTags": ["movie-backdrop"]
+    }));
+    let episode = item(serde_json::json!({
+        "Id": "episode", "Name": "Episode", "Type": "Episode", "IndexNumber": 2,
+        "ImageTags": { "Primary": "episode-still" }, "ParentBackdropItemId": "series",
+        "ParentBackdropImageTags": ["series-backdrop"]
+    }));
+    assert!(details_backdrop(&collection, &[], None).is_none());
+    assert_eq!(
+        details_backdrop(&collection, std::slice::from_ref(&movie), None).unwrap().id,
+        "movie"
+    );
+    let still = browse_landscape(&episode).unwrap();
+    assert_eq!(still.owner, "episode");
+    assert_eq!(still.kind, ArtKind::Thumb);
+    assert_eq!(Title::from(movie).runtime_seconds, Some(5_400.0));
+    assert_eq!(Title::from(episode).index_number, Some(2));
+    assert_eq!(Title::from(collection).runtime_seconds, None);
 }
 
 #[derive(uniffi::Enum)]
@@ -221,7 +282,10 @@ pub struct Edition {
 #[derive(uniffi::Record)]
 pub struct Details {
     pub title: Title,
+    pub backdrop: Option<Title>,
     pub overview: Option<String>,
+    pub official_rating: Option<String>,
+    pub genres: Vec<String>,
     pub resume_seconds: f64,
     pub editions: Vec<Edition>,
     pub selection: Selection,
@@ -309,7 +373,7 @@ impl ClientState {
         if let Some(origin) = &item.origin {
             for (wide, art) in [
                 (false, item.art(ArtKind::Poster)),
-                (true, item.background_art().or_else(|| item.landscape())),
+                (true, browse_landscape(&item)),
             ] {
                 if let Some(art) = art {
                     self.artwork.insert((origin.clone(), item.id.clone(), wide), art);
@@ -687,7 +751,11 @@ impl Client {
         Ok(Details {
             series_downloads: (item.kind == "Series")
                 .then(|| offline::SeriesDownloads::load(&profile, &item.id).unwrap_or_default()),
+            backdrop: details_backdrop(&item, &children, next_episode.as_ref())
+                .map(|item| self.title(item.clone())),
             overview: item.overview.clone(),
+            official_rating: item.official_rating.clone(),
+            genres: item.genres.clone().unwrap_or_default(),
             resume_seconds: seconds_from_ticks(resume_ticks),
             title: self.title(item),
             editions,
