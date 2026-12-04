@@ -20,6 +20,8 @@ When Jellyfin is unreachable, RustyFin restores the remembered account, keeps sa
 
 Discover shows featured artwork and shelves from the shared Home feeds, including direct resume from **Continue Watching**. Use **See all** to open a shelf. Search covers movies, shows, episodes, people and videos. **All servers** groups hits by their library, including when servers use the same item IDs. Collections shows the selected library's Jellyfin box sets and opens their member titles.
 
+Enable **Use RustyFin recommendations** under **Settings → Customize Home** to use the shared ranking engine. Discover cards show a recommendation reason when the engine supplies one.
+
 Series Details offers the episode to resume or play next. Collections display films in release order. **Start collection** or **Continue collection** plays unwatched films in order and resumes any saved position.
 
 Profile settings include autoplay, subtitle size, poster density, Discover shelves and search scope. **External services** validates Seerr, AniList and MDBList connections and saves their credentials with Android Keystore encryption. **Export settings** and **Import settings** use Android's document picker and the version 1 RustyFin preferences format. Account and service credentials stay in the device's private storage.
@@ -69,7 +71,7 @@ The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` fo
 
 In the standard app, open **Settings → App updates → Check for updates**. The [shared updater API](../crates/core/README.md#github-releases-updater) selects the newest stable `android-v<version>` release with a matching APK, including Android hotfix releases. Select **Download and install** to download and verify the package in private storage. If Android asks for permission to install apps from RustyFin, use the system settings link, then return to the update. **Open Android installer** shows the system confirmation. An in-place update requires the same application ID and signing certificate as the installed copy and a higher version code. Android preserves the app's files and account data during the upgrade.
 
-The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `1d76ef9c17dcbf8bd4b563d5e8ce9b2e148dfcfc`. Android uses the shared playback limits and keeps control of its decoder and video output. [Published 0.1.89 baseline](https://github.com/Duplex4773/RustyFin/commit/1d76ef9c17dcbf8bd4b563d5e8ce9b2e148dfcfc) · [Cross-platform workflow](../CONTRIBUTING.md)
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `24a01b5102923f937d5faa67dcce956ac944c11f`. Android uses the shared playback limits and keeps control of its decoder and video output. [Published 0.1.91 baseline](https://github.com/Duplex4773/RustyFin/commit/24a01b5102923f937d5faa67dcce956ac944c11f) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 

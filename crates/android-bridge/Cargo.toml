@@ -20,7 +20,7 @@ bindings = ["uniffi/cli"]
 [dependencies]
 anyhow = "1"
 chrono = "0.4"
-rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "1d76ef9c17dcbf8bd4b563d5e8ce9b2e148dfcfc" }
+rustyfin-core = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "24a01b5102923f937d5faa67dcce956ac944c11f" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -31,4 +31,4 @@ uniffi = "0.29.4"
 image = { version = "0.25", default-features = false }
 jni = "0.21.1"
 libloading = "0.8"
-rustyfin-mpv = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "1d76ef9c17dcbf8bd4b563d5e8ce9b2e148dfcfc" }
+rustyfin-mpv = { git = "https://github.com/Duplex4773/RustyFin.git", rev = "24a01b5102923f937d5faa67dcce956ac944c11f" }

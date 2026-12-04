@@ -184,7 +184,10 @@ impl Client {
                 HomeCard {
                     title,
                     overview: item.overview,
-                    reason: item.featured_reason.map(|reason| reason.caption()),
+                    reason: item
+                        .featured_reason
+                        .map(|reason| reason.caption())
+                        .or_else(|| item.recommendation_reason.map(|reason| reason.caption())),
                     progress: run_time.map_or(0.0, |duration| {
                         (resume_seconds / duration).clamp(0.0, 1.0) as f32
                     }),

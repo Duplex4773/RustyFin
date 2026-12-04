@@ -342,6 +342,10 @@ private fun ShelfTile(model: PhoneModel, card: HomeCard, landscape: Boolean, mod
         } else card.title.year?.toString()
         val metadata = listOfNotNull(caption, model.cardAccount(card.title)).joinToString(" · ")
         if (metadata.isNotEmpty()) Text(metadata, color = Secondary, style = MaterialTheme.typography.labelMedium)
+        card.reason?.let {
+            Text(it, color = Secondary, style = MaterialTheme.typography.labelSmall,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
