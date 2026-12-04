@@ -108,7 +108,16 @@ impl Route {
 
 #[cfg(any(windows, test))]
 fn windows_video_route(streams: &[Stream]) -> Result<Route> {
+    windows_video_route_for_input(streams, false)
+}
+
+#[cfg(any(windows, test))]
+fn windows_video_route_for_input(streams: &[Stream], local: bool) -> Result<Route> {
     let facts = hdr::VideoFacts::from_streams(streams);
+    if local && facts.dolby.is_none() && (facts.track_count == 0 || !facts.all_ranges_known) {
+        // Older and optimized download records can omit the range. mpv reads it from the file.
+        return Ok(Route::Mpv);
+    }
     ensure!(
         facts.track_count > 0,
         "Jellyfin has no video stream details for this source. Refresh its media information and retry."
@@ -261,7 +270,7 @@ impl TryFrom<OriginalPlayback> for PlayRequest {
         let route = if original.audio_only {
             Route::Mpv
         } else {
-            windows_video_route(streams)?
+            windows_video_route_for_input(streams, original.url.scheme() == "file")?
         };
         #[cfg(target_os = "linux")]
         let route = linux_mpv_route(streams);
@@ -356,6 +365,33 @@ mod tests {
             select(json!({"VideoRangeType":"HDR10","DvProfile":5})).unwrap(),
             Route::Dolby("dvhe.05".into())
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn optimized_download_with_saved_progress_opens_without_jellyfin_range() -> Result<()> {
+        use rustyfin_core::jellyfin::offline::Download;
+
+        let temp = tempfile::tempdir()?;
+        let download: Download = serde_json::from_value(json!({
+            "quality": "1080p",
+            "item": {"Id": "episode", "Name": "Saved episode", "Type": "Episode"},
+            "source": {"Id": "cut", "MediaStreams": [{"Type": "Video", "Codec": "hevc"}]},
+            "format": "MP4",
+            "queued": 0,
+        }))?;
+        let dir = download.dir(temp.path());
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("original"), [0; 4])?;
+        download.progress(temp.path(), 120_000_000, false)?;
+
+        let (_, local, _) = download.local(temp.path())?;
+        assert_eq!(PlayRequest::try_from(local.clone())?.route, Route::Mpv);
+        assert_eq!(local.resume, 12.0);
+        let mut remote = local;
+        remote.url = "https://example.invalid/stream".parse()?;
+        assert!(PlayRequest::try_from(remote).is_err());
+        Ok(())
     }
     #[test]
     fn profile_7_fallback_keeps_sdr_output_and_stops_retrying() {

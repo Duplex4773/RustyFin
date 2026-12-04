@@ -590,6 +590,19 @@ fn card_frame(face: Div, width: f32, id: ElementId) -> Stateful<Div> {
 }
 
 impl Library {
+    fn card_availability_badge(&self, item: &Item) -> Option<Div> {
+        self.downloaded_badge(item).or_else(|| {
+            (!self.can_play_title(item) && (item.playable() || item.kind == "Series")).then(|| {
+                label("Unavailable offline", 11., TEXT)
+                    .rounded_md()
+                    .bg(rgba(0x101319f0))
+                    .px_2()
+                    .py_1()
+                    .truncate()
+            })
+        })
+    }
+
     pub(super) fn downloaded_badge(&self, item: &Item) -> Option<Div> {
         let count = self.downloads_for(item);
         if count == 0 {
@@ -743,10 +756,11 @@ impl Library {
         picture = picture
             .child(poster_edge(div().absolute().inset_0(), selected, px(8.)))
             .children(self.card_format_strip(item, id, format_width, cx))
-            .children(self.downloaded_badge(item).map(|badge| {
+            .children(self.card_availability_badge(item).map(|badge| {
                 badge
                     .absolute()
                     .left(px(CARD_INSET))
+                    .max_w(px(width - 2. * CARD_INSET))
                     .bottom(px(CARD_INSET + CARD_PROGRESS_HEIGHT))
             }));
         if continued {

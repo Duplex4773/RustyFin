@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.92 - 2026-12-04
+
+- Open and resume downloads when video-range metadata is missing. Save library pages in the background and restore cached Discover titles with clear offline availability.
+
 ## 0.1.91 - 2026-12-04
 
 - Redesign desktop sign-in with the Midnight backdrop, a centered sign-in panel and distinct Quick Connect and password controls.

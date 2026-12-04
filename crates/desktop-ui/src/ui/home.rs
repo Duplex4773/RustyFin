@@ -463,7 +463,13 @@ impl Library {
                     crate::preferences::load(&server.profile_path()?.join("preferences.json"))?;
                 prefs.recommendations = source_prefs.home.recommendations;
             }
-            server.home_items(feed, &cancelled, sport_only, &prefs)
+            let result = server.home_items(feed, &cancelled, sport_only, &prefs)?;
+            if !cancelled.load(std::sync::atomic::Ordering::Relaxed)
+                && let crate::jellyfin::federation::HomePayload::Items(items) = &result
+            {
+                super::offline::remember_home_feed(&server, feed, items);
+            }
+            Ok(result)
         });
         cx.spawn_in(w, async move |view, cx| {
             let result = worker.await;

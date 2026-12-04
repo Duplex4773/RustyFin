@@ -1280,6 +1280,7 @@ impl Library {
         }
         let offset = self.state.offset;
         match self.state.screen.clone() {
+            Screen::Discover if self.is_offline(None) => self.load_offline_home(window, cx, false),
             Screen::Discover if self.offline.checked && !self.is_offline(None) => {
                 self.load_home(window, cx)
             }

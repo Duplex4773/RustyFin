@@ -280,7 +280,7 @@ impl Library {
     ) -> Div {
         let height = image_height(item, width);
         let art = self.artwork.get(item.art(poster));
-        let saved_art = (art.is_none() && matches!(self.state.screen, Screen::Downloads))
+        let saved_art = (art.is_none() && self.owns_download_scope(item))
             .then(|| self.downloads.cover(item).map(std::path::Path::to_path_buf))
             .flatten();
         let has_saved_art = saved_art.is_some();
@@ -344,13 +344,18 @@ impl Library {
                     .child(icon("\u{e73e}", 11.)),
             );
         }
-        let badge = self.downloaded_badge(item);
-        let downloaded = badge.is_some();
+        let badge = self.card_availability_badge(item);
+        let has_availability = badge.is_some();
         overlay = overlay.children(badge.map(|badge| {
-            badge
+            let badge = badge
                 .absolute()
-                .top(px(CARD_INSET + 25.))
                 .right(px(CARD_INSET))
+                .max_w(px(width - 2. * CARD_INSET));
+            if available {
+                badge.top(px(CARD_INSET + 25.))
+            } else {
+                badge.bottom(px(score_bottom))
+            }
         }));
         div()
             .relative()
@@ -470,7 +475,7 @@ impl Library {
                             )
                         })
                         .child(paint)
-                        .when(missing || watched || downloaded || t > 0., |d| {
+                        .when(missing || watched || has_availability || t > 0., |d| {
                             d.child(overlay.w_full().h(height))
                         })
                 }),

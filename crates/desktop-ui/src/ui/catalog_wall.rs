@@ -187,7 +187,7 @@ impl Library {
             let worker = cx.background_executor().spawn(async move {
                 let profile = server.profile_path().ok()?;
                 let owner = &server.identity()?.key;
-                super::offline::cached_page(&profile, &super::offline::query_key(&q), owner)
+                super::offline::cached_catalog(&profile, &q, owner)
             });
             wall.page_job = Some(cx.spawn_in(w, async move |view, cx| {
                 let page = worker.await;

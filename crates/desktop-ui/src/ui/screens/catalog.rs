@@ -87,9 +87,14 @@ impl Library {
                     .child(label(error.clone(), 13., MUTED))
                     .child(
                         pill("retry-catalog", "Retry", Some(REFRESH), false).on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.state.wall.page_error = None;
-                                s.state.wall.index_error = None;
+                            |s, _, w, cx| {
+                                if s.is_offline(None) {
+                                    s.state.wall.invalidate();
+                                    s.retry_offline_connection(w, cx);
+                                } else {
+                                    s.state.wall.page_error = None;
+                                    s.state.wall.index_error = None;
+                                }
                                 cx.notify();
                             },
                         )),

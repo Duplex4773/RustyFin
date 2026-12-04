@@ -547,6 +547,44 @@ impl CatalogQuery {
             .chain(item.media_streams.iter().flatten())
             .any(matches)
     }
+
+    /// Apply the supported Browse query to titles from the same cached library.
+    pub fn filter_cached(&self, items: &mut Vec<Item>) {
+        items.retain(|item| {
+            (!self.unwatched || item.user_data.as_ref().and_then(|data| data.played) != Some(true))
+                && self.filters.genre.as_ref().is_none_or(|genre| {
+                    item.genres
+                        .iter()
+                        .flatten()
+                        .any(|value| value.eq_ignore_ascii_case(genre))
+                })
+                && self
+                    .filters
+                    .year
+                    .is_none_or(|year| item.production_year == Some(year))
+                && self.initial.is_none_or(|initial| {
+                    catalog_initial(item.sort_name.as_deref(), &item.name) == initial
+                })
+                && self.matches_file(item)
+        });
+        match self.sort {
+            "CommunityRating" => items.sort_by(|a, b| {
+                a.community_rating
+                    .unwrap_or(0.)
+                    .total_cmp(&b.community_rating.unwrap_or(0.))
+            }),
+            "DateCreated" => items.sort_by(|a, b| a.date_created.cmp(&b.date_created)),
+            _ => items.sort_by_cached_key(|item| {
+                item.sort_name
+                    .as_deref()
+                    .unwrap_or(&item.name)
+                    .to_lowercase()
+            }),
+        }
+        if self.descending {
+            items.reverse();
+        }
+    }
     pub fn favourites() -> Self {
         Self {
             kind: "Movie,Series,Episode,Video,BoxSet,Audio,MusicAlbum,MusicArtist,MusicVideo",
@@ -736,7 +774,7 @@ impl Server {
     ) -> Result<Page> {
         let mut page: Page = read(self.catalog_request(q, search, offset, limit)?.query(&[(
             "fields",
-            "Overview,Genres,MediaSources,ProviderIds,SortName",
+            "Overview,Genres,MediaSources,ProviderIds,SortName,DateCreated",
         )]))?;
         self.identify_items(&mut page.items);
         Ok(page)

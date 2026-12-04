@@ -703,7 +703,8 @@ impl Library {
         scroll.style().restrict_scroll_to_axis = Some(true);
         let mut header = div().w_full();
         let pins = self.home_shortcuts(cx);
-        let unavailable = self.home.unavailable();
+        let offline = self.is_offline(None);
+        let unavailable = offline || self.home.unavailable();
         if let Some(item) = self.featured.get(self.hero) {
             header = header.child(self.marquee(item, w, cx));
         } else {
@@ -737,7 +738,11 @@ impl Library {
             );
         }
         if unavailable {
-            let message = if self.shelves.is_empty() {
+            let message = if offline && self.shelves.is_empty() {
+                "No Discover titles have been saved yet."
+            } else if offline {
+                "Showing saved Discover titles."
+            } else if self.shelves.is_empty() {
                 "Couldn't load Home from the connected servers."
             } else {
                 "Couldn't refresh Home. Showing previously loaded titles."
@@ -752,10 +757,15 @@ impl Library {
                     .gap_2()
                     .child(label(message, 15., TEXT))
                     .when(!self.home.loading(), |d| {
-                        d.child(
-                            pill("retry-home", "Retry", Some(REFRESH), false)
-                                .on_click(cx.listener(|s, _, w, cx| s.refresh(w, cx))),
-                        )
+                        d.child(pill("retry-home", "Retry", Some(REFRESH), false).on_click(
+                            cx.listener(move |s, _, w, cx| {
+                                if offline {
+                                    s.retry_offline_connection(w, cx);
+                                } else {
+                                    s.refresh(w, cx);
+                                }
+                            }),
+                        ))
                     })
                     .when(self.home.loading(), |d| {
                         d.child(label("Retrying…", 14., MUTED))

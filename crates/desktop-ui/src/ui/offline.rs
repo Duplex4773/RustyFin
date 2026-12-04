@@ -1,6 +1,7 @@
 use super::*;
 use crate::jellyfin::offline::{Download, LocalIntegrity};
 use rustyfin_core::jellyfin::failure::{FailureKind, classify};
+use rustyfin_core::jellyfin::federation::{HomeFeed, home_shelves};
 use rustyfin_core::session::{ResumeCheckpoint, ResumeState};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,12 +12,15 @@ use std::{
 
 const MAX_VIEWS: usize = 32;
 const MAX_TITLES: usize = 2048;
+const CATALOG_CACHE_AGE: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Default)]
 pub(super) struct Offline {
     pub checked: bool,
     last_probe: Option<Instant>,
     unreachable: HashSet<String>,
+    catalog_job: Option<Task<()>>,
+    home_job: Option<Task<()>>,
 }
 
 impl Offline {
@@ -74,6 +78,144 @@ pub(super) fn seasons_key(item: &str) -> String {
 
 fn cache_file(profile: &Path, key: &str) -> PathBuf {
     cache_root(profile).join(format!("view-{}.json", preferences::item_key(key)))
+}
+
+fn catalog_file(profile: &Path, query: &CatalogQuery) -> PathBuf {
+    cache_root(profile).join(format!(
+        "catalog-{}.json",
+        preferences::item_key(&query_key(query)),
+    ))
+}
+
+fn library_query(library: &Item) -> CatalogQuery {
+    CatalogQuery {
+        kind: library.catalog_kind().unwrap_or("Folder"),
+        library: Some(library.id.clone()),
+        ..Default::default()
+    }
+}
+
+fn cache_library(server: &Server, profile: &Path, query: &CatalogQuery) -> Result<()> {
+    let path = catalog_file(profile, query);
+    if path
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .is_some_and(|time| time.elapsed().is_ok_and(|age| age < CATALOG_CACHE_AGE))
+    {
+        return Ok(());
+    }
+    let mut items = Vec::new();
+    while items.len() < MAX_TITLES {
+        let limit = (MAX_TITLES - items.len()).min(192);
+        let page = server.catalog(query, None, items.len(), limit)?;
+        if page.items.is_empty() {
+            anyhow::ensure!(
+                items.len() >= page.total_record_count,
+                "Incomplete library page."
+            );
+            break;
+        }
+        items.extend(page.items.into_iter().take(limit).map(without_server_paths));
+        if items.len() >= page.total_record_count {
+            break;
+        }
+    }
+    preferences::save(&path, &items)
+}
+
+pub(super) fn cached_catalog(profile: &Path, query: &CatalogQuery, owner: &str) -> Option<Page> {
+    let visited = cached_page(profile, &query_key(query), owner);
+    if query.filters.watch_later {
+        return visited;
+    }
+    let base = CatalogQuery {
+        library: query.library.clone(),
+        kind: query.kind,
+        favorites: query.favorites,
+        ..Default::default()
+    };
+    let path = catalog_file(profile, &base);
+    let seeded = if path.is_file() {
+        preferences::load::<Vec<Item>>(&path).ok()
+    } else {
+        None
+    }
+    .or_else(|| cached_page(profile, &query_key(&base), owner).map(|page| page.items));
+    let Some(mut items) = seeded else {
+        return visited;
+    };
+    if query != &base {
+        query.filter_cached(&mut items);
+    }
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(item.id.clone()));
+    if visited
+        .as_ref()
+        .is_some_and(|page| page.items.len() >= items.len())
+    {
+        return visited;
+    }
+    // Keep updated user data and metadata from pages the viewer loaded more recently.
+    if let Some(page) = visited {
+        let mut recent: std::collections::HashMap<_, _> = page
+            .items
+            .into_iter()
+            .map(|item| (item.id.clone(), item))
+            .collect();
+        for item in &mut items {
+            if let Some(update) = recent.remove(&item.id) {
+                *item = update;
+            }
+        }
+    }
+    restore_origins(&mut items, owner);
+    Some(Page {
+        total_record_count: items.len(),
+        items,
+    })
+}
+
+fn home_file(feed: HomeFeed) -> Option<&'static str> {
+    match feed {
+        HomeFeed::Resume => Some("home-resume.json"),
+        HomeFeed::NextUp => Some("home-next-up.json"),
+        HomeFeed::RecentTv => Some("home-recent-tv.json"),
+        HomeFeed::RecentMovies => Some("home-recent-movies.json"),
+        _ => None,
+    }
+}
+
+pub(super) fn remember_home_feed(server: &Server, feed: HomeFeed, items: &[Item]) {
+    let (Ok(profile), Some(file)) = (server.profile_path(), home_file(feed)) else {
+        return;
+    };
+    let items: Vec<_> = items
+        .iter()
+        .take(24)
+        .cloned()
+        .map(without_server_paths)
+        .collect();
+    let _ = preferences::save(&cache_root(&profile).join(file), &items);
+}
+
+fn cached_home(
+    profile: &Path,
+    owner: &str,
+    prefs: &crate::preferences::HomePreferences,
+) -> Vec<Shelf> {
+    let items = HomeFeed::ALL.map(|feed| {
+        home_file(feed).map_or_else(Vec::new, |file| cached_items(profile, file, owner))
+    });
+    let mut shelves = home_shelves(
+        std::iter::once(items.each_ref().map(Vec::as_slice)),
+        false,
+        |item| !prefs.dismissed.iter().any(|title| title.contains(item)),
+    );
+    shelves.retain(|shelf| !shelf.items.is_empty() && prefs.shelf_visible(shelf.kind));
+    let order = prefs.layout.shelf_order();
+    shelves.sort_by_key(|shelf| order.iter().position(|&kind| kind == shelf.kind));
+    shelves
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -200,6 +342,93 @@ impl Library {
         self.refresh_library_connection(w, cx);
     }
 
+    fn start_catalog_cache(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.offline.catalog_job.is_some() {
+            return;
+        }
+        let Some(server) = self.server.clone() else {
+            return;
+        };
+        let Ok(profile) = server.profile_path() else {
+            return;
+        };
+        let queries = self
+            .libraries
+            .iter()
+            .map(library_query)
+            .chain([
+                CatalogQuery::favourites(),
+                CatalogQuery {
+                    kind: "BoxSet",
+                    ..Default::default()
+                },
+                CatalogQuery::default(),
+            ])
+            .take(MAX_VIEWS)
+            .collect::<Vec<_>>();
+        self.offline.catalog_job = Some(cx.spawn_in(w, async move |_, cx| {
+            for query in queries {
+                let (server, profile) = (server.clone(), profile.clone());
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { cache_library(&server, &profile, &query) })
+                    .await;
+                if result.as_ref().is_err_and(unavailable) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn load_offline_home(&mut self, w: &Window, cx: &mut Context<Self>, startup: bool) {
+        if self.offline.home_job.is_some() || !self.shelves.is_empty() {
+            return;
+        }
+        let Some(server) = &self.server else { return };
+        let Ok(profile) = server.profile_path() else {
+            return;
+        };
+        let Some(owner) = server.identity().map(|account| account.key()) else {
+            return;
+        };
+        let prefs = self.prefs.home.clone();
+        let libraries = self.libraries.clone();
+        let worker = cx.background_executor().spawn(async move {
+            let shelves = cached_home(&profile, &owner, &prefs);
+            let browse = (startup && shelves.is_empty())
+                .then(|| {
+                    libraries
+                        .iter()
+                        .map(library_query)
+                        .chain([CatalogQuery::default()])
+                        .find(|query| {
+                            cached_catalog(&profile, query, &owner)
+                                .is_some_and(|page| !page.items.is_empty())
+                        })
+                })
+                .flatten();
+            (shelves, browse)
+        });
+        self.offline.home_job = Some(cx.spawn_in(w, async move |view, cx| {
+            let (shelves, browse) = worker.await;
+            let _ = view.update_in(cx, |s, w, cx| {
+                if !s.is_offline(None) {
+                    return;
+                }
+                s.shelf_scroll = shelves.iter().map(|_| ScrollHandle::default()).collect();
+                s.shelves = shelves;
+                if startup && matches!(s.state.screen, Screen::Discover) && s.shelves.is_empty() {
+                    if let Some(query) = browse {
+                        s.navigate(Screen::Library(Tab::Browse, query), w, cx);
+                    } else if !s.downloads.records.is_empty() {
+                        s.navigate(Screen::Downloads, w, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     pub(super) fn refresh_library_connection(&mut self, w: &Window, cx: &mut Context<Self>) {
         let delay = if self.is_offline(None) { 5 } else { 30 };
         if self.library_list_job.is_some()
@@ -247,7 +476,9 @@ impl Library {
                     Ok(libraries) => {
                         s.offline.unreachable.remove(&owner);
                         s.libraries = libraries;
+                        s.start_catalog_cache(w, cx);
                         if was_offline {
+                            s.offline.home_job = None;
                             s.artwork.clear(w, cx);
                             s.state.wall.invalidate();
                             s.reset_home_cache();
@@ -261,17 +492,15 @@ impl Library {
                     Err(e) if unavailable(&e) => {
                         s.mark_offline(owner);
                         if !was_offline {
+                            s.offline.catalog_job = None;
                             s.state.wall.invalidate();
                             if s.player.is_none() && matches!(s.state.screen, Screen::Detail(..)) {
                                 s.job = None;
                                 s.load_offline_detail(w, cx);
                             }
                         }
-                        if first
-                            && matches!(s.state.screen, Screen::Discover)
-                            && !s.downloads.records.is_empty()
-                        {
-                            s.navigate(Screen::Downloads, w, cx);
+                        if matches!(s.state.screen, Screen::Discover) {
+                            s.load_offline_home(w, cx, first);
                         }
                     }
                     Err(_) => {
@@ -306,11 +535,11 @@ impl Library {
             matches!(&self.state.screen, Screen::Detail(current, _) if current.id == item.id && current.origin == item.origin)
                 .then(|| self.state.choice.source.as_deref()).flatten()
         });
-        let download = self
-            .downloads
-            .profile
-            .as_deref()
-            .and_then(|profile| saved_copy(&self.downloads.records, profile, item, preferred));
+        let download = self.downloads.profile.as_deref().and_then(|profile| {
+            saved_copy(&self.downloads.records, profile, item, preferred).or_else(|| {
+                preferred.and_then(|_| saved_copy(&self.downloads.records, profile, item, None))
+            })
+        });
         if let Some(download) = download.cloned() {
             self.stop_theme_media(w, cx);
             self.message.clear();
@@ -466,7 +695,8 @@ fn saved_copy<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        CatalogQuery, Download, Item, Page, cached_page, query_key, remember_page, saved_copy,
+        CatalogQuery, Download, Item, Page, cache_root, cached_catalog, cached_home, cached_page,
+        catalog_file, preferences, query_key, remember_page, saved_copy,
     };
     use std::fs;
 
@@ -530,6 +760,59 @@ mod tests {
         let page = cached_page(&west, &key, "west").unwrap();
         assert_eq!(page.items[0].name, "West title");
         assert_eq!(page.items[0].origin.as_deref(), Some("west"));
+    }
+
+    #[test]
+    fn offline_catalog_uses_saved_titles_beyond_the_visited_page_and_supports_filters() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let mut query = CatalogQuery {
+            library: Some("movies".into()),
+            ..Default::default()
+        };
+        let mut second = item("b", "Second");
+        second.production_year = Some(2023);
+        let mut first = item("a", "First");
+        first.production_year = Some(2024);
+        preferences::save(&catalog_file(profile, &query), &[first.clone(), second]).unwrap();
+        first.name = "First updated".into();
+        remember_page(
+            profile,
+            &query_key(&query),
+            0,
+            &Page {
+                items: vec![first],
+                total_record_count: 2,
+            },
+        );
+
+        let page = cached_catalog(profile, &query, "west").unwrap();
+        assert_eq!(page.total_record_count, 2);
+        assert_eq!(page.items[0].name, "First updated");
+        assert_eq!(page.items[1].origin.as_deref(), Some("west"));
+
+        query.filters.year = Some(2023);
+        let filtered = cached_catalog(profile, &query, "west").unwrap();
+        assert_eq!(filtered.total_record_count, 1);
+        assert_eq!(filtered.items[0].id, "b");
+    }
+
+    #[test]
+    fn discover_restores_a_saved_feed_for_its_own_account() {
+        let temp = tempfile::tempdir().unwrap();
+        let east = temp.path().join("east");
+        let west = temp.path().join("west");
+        preferences::save(
+            &cache_root(&east).join("home-recent-movies.json"),
+            &[item("a", "Saved film")],
+        )
+        .unwrap();
+        let prefs = Default::default();
+        assert!(cached_home(&west, "west", &prefs).is_empty());
+        let shelves = cached_home(&east, "east", &prefs);
+        assert_eq!(shelves.len(), 1);
+        assert_eq!(shelves[0].items[0].origin.as_deref(), Some("east"));
+        assert_eq!(shelves[0].items[0].name, "Saved film");
     }
 
     #[test]
