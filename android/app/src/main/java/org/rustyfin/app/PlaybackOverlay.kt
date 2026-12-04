@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Settings
@@ -316,6 +317,7 @@ internal fun PlaybackOverlay(
                     Column(Modifier.weight(1f)) {
                         Text(title.name, color = PrimaryText, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                        if (!model.nativePlayback && status != null) PlayerReadout(status.options.framing.label)
                         if (model.nativePlayback) {
                             val route = status?.videoOutput ?: "starting"
                             val decoder = status?.hardwareDecoder ?: "pending"
@@ -388,9 +390,44 @@ internal fun PlaybackOverlay(
                     else Modifier.align(Alignment.TopCenter).padding(top = compactPictureHeight)
                 TransportBar(
                     model, status, info, duration, chapters, pane, transportInsets, ::openPane,
+                    onLock = if (fullscreen) ({
+                        controls = false
+                        pane = null
+                        fromSettings = false
+                        showUnlock = false
+                        locked = true
+                    }) else null,
                     onSeekPreview = { timelinePreview = it },
                     modifier = placement.onSizeChanged { transportHeight = it.height },
                 )
+            }
+            if (compactPictureHeight != null && pane == null && status != null && transportHeight > 0) {
+                val dockHeight = with(density) { transportHeight.toDp() }
+                Column(Modifier.fillMaxSize().padding(top = compactPictureHeight + dockHeight)
+                    .verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (!model.nativePlayback) {
+                        Surface(shape = MaterialTheme.shapes.medium, color = Panel) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Picture framing", style = MaterialTheme.typography.titleMedium)
+                                Text("Default · ${model.defaultPictureFraming.label}", color = Muted,
+                                    style = MaterialTheme.typography.bodySmall)
+                                FramingChips(model, status.options.framing)
+                                Text(when (status.options.framing) {
+                                    PictureFraming.FIT -> "Show the full frame at its original aspect ratio"
+                                    PictureFraming.FILL -> "Crop the picture to fill the player"
+                                    PictureFraming.CROP_BARS -> "Remove detected top and bottom bars"
+                                }, style = MaterialTheme.typography.bodySmall, color = Secondary)
+                            }
+                        }
+                    }
+                    SettingRow("Speed", speedLabel(status.options.speed)) { openPane(PlayerPane.SPEED) }
+                    if (model.playbackTracks.audio.isNotEmpty())
+                        SettingRow("Audio", status.audioLabel ?: "Default") { openPane(PlayerPane.AUDIO) }
+                    info?.next?.let { next ->
+                        Text("Up next", style = MaterialTheme.typography.titleLarge)
+                        SettingRow(next.name, next.runtimeSeconds?.let(::runtimeLabel), model::playNext)
+                    }
+                }
             }
             pane?.let { shown ->
                 val options = status?.options
@@ -466,6 +503,7 @@ private fun TransportBar(
     pane: PlayerPane?,
     contentInsets: WindowInsets,
     open: (PlayerPane) -> Unit,
+    onLock: (() -> Unit)?,
     onSeekPreview: (SeekPreview?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -479,7 +517,7 @@ private fun TransportBar(
     val hasChapters = info?.seekable == true && chapters.isNotEmpty()
     val hasEpisodes = model.playingTitle?.kind == "Episode"
     val hasQueue = hasEpisodes || status?.queue?.isNotEmpty() == true
-    val toolsWidth = (48 * (1 + listOf(hasAudioChoices, hasCaptions, hasChapters, hasQueue).count { it })).dp
+    val toolsWidth = (48 * (1 + (if (onLock != null) 1 else 0) + listOf(hasAudioChoices, hasCaptions, hasChapters, hasQueue).count { it })).dp
 
     Column(
         modifier.fillMaxWidth()
@@ -515,6 +553,7 @@ private fun TransportBar(
                 }
             }
             val tools: @Composable () -> Unit = {
+                if (onLock != null) PlayerAction(Icons.Outlined.Lock, "Lock controls", ready, onClick = onLock)
                 if (hasAudioChoices) {
                     PlayerAction(PlaybackIcons.Audio, "Audio: ${status?.audioLabel ?: "Default"}", ready,
                         selected = pane == PlayerPane.AUDIO) { open(PlayerPane.AUDIO) }
@@ -594,10 +633,10 @@ private fun PlaybackSheet(
     val settingsScroll = rememberScrollState()
     val sheetTitle = if (pane == PlayerPane.EPISODES && title.kind != "Episode") "Queue" else pane.title
     Surface(
-        modifier.semantics { paneTitle = sheetTitle }, shape = RoundedCornerShape(16.dp),
-        color = PlayerColors.drawer,
+        modifier.semantics { paneTitle = sheetTitle }, shape = RoundedCornerShape(12.dp),
+        color = Panel.copy(alpha = 0.97f),
         border = BorderStroke(1.dp, PlayerColors.edge),
-        shadowElevation = 12.dp,
+        shadowElevation = 0.dp,
     ) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
@@ -611,6 +650,9 @@ private fun PlaybackSheet(
                 Column(Modifier.weight(1f).verticalScroll(scroll)) {
                     when (pane) {
                         PlayerPane.SETTINGS -> if (options != null) {
+                            if (!model.nativePlayback) Box(Modifier.padding(horizontal = 16.dp)) {
+                                FramingChips(model, options.framing)
+                            }
                             SettingRow(PlayerPane.SPEED.title, speedLabel(options.speed)) { open(PlayerPane.SPEED) }
                             if (!model.nativePlayback) {
                                 val framing = options.framing.label
@@ -868,6 +910,16 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
         Switch(checked = checked, onCheckedChange = null)
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+}
+
+@Composable
+private fun FramingChips(model: PhoneModel, current: PictureFraming) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PictureFraming.entries.forEach { mode ->
+            FilterChip(selected = mode == current, onClick = { model.choosePictureFraming(mode) },
+                label = { Text(mode.label) })
+        }
+    }
 }
 
 @Composable

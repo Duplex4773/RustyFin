@@ -331,6 +331,12 @@ impl Client {
         )
     }
 
+    pub fn set_watched(&self, key: TitleKey, enabled: bool) -> Result<(), BridgeError> {
+        let owner = self.owner(Some(&key.origin))?;
+        action(owner.set_user_flag(&key.id, false, enabled), "Could not save watched state.")
+            .map(|_| ())
+    }
+
     pub fn set_favourite(&self, key: TitleKey, enabled: bool) -> Result<(), BridgeError> {
         let owner = self.owner(Some(&key.origin))?;
         action(

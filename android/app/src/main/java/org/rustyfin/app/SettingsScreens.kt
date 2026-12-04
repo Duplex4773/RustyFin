@@ -122,7 +122,7 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
         key(page, service) {
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 when (page) {
                     SettingsPage.MAIN -> {
@@ -130,7 +130,7 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
                             Text("Settings for ${it.name}", style = MaterialTheme.typography.bodyMedium, color = Secondary)
                         }
                         SettingsGroup("Playback and appearance") {
-                            SettingsLink("Video playback", "Picture framing, decoder and subtitles") {
+                            SettingsLink("Video playback", "Default ${model.defaultPictureFraming.label} framing, decoder and subtitles") {
                                 page = SettingsPage.PLAYBACK
                             }
                             SettingsLink("Customize Home", "Featured titles, recommendations and shelves") {
@@ -153,7 +153,7 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
                         }
                         SettingsGroup("Offline") {
                             SettingsLink("Downloads", "Manage saved titles and sync offline progress", action = model::openDownloads)
-                            SettingsLink("Download destination", "Choose storage for new downloads") {
+                            SettingsLink("Download destination", if (prefs?.downloadDestination == null) "App storage" else "Shared device storage") {
                                 page = SettingsPage.DOWNLOADS
                             }
                         }
@@ -533,8 +533,8 @@ private fun ServiceKind.label(): String = when (this) {
 @Composable
 private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, color = PrimaryText, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 4.dp))
-        Surface(color = Panel, shape = MaterialTheme.shapes.large) { Column(content = content) }
+        Text(title, color = PrimaryText, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp))
+        Surface(color = Panel, border = androidx.compose.foundation.BorderStroke(1.dp, Raised), shape = MaterialTheme.shapes.large) { Column(content = content) }
     }
 }
 

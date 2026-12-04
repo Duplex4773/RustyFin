@@ -488,11 +488,16 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         client.downloadedArtwork(download.key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
 
-    fun open(title: Title) = request {
+    suspend fun seasonPreview(key: TitleKey, offline: Boolean): Details =
+        withContext(if (offline) localDownloads else io) { client.details(key, offline, null) }
+
+    fun open(title: Title) = open(title.key)
+
+    fun open(key: TitleKey) = request {
         if (destination == BrowserDestination.SEARCH) destinations.rememberQuery()
-        val offline = title.key.origin in offlineAccounts
-        val next = withContext(if (offline) localDownloads else io) { client.details(title.key, offline, null) }
-        markOffline(title.key.origin, next.offline)
+        val offline = key.origin in offlineAccounts
+        val next = withContext(if (offline) localDownloads else io) { client.details(key, offline, null) }
+        markOffline(key.origin, next.offline)
         details?.let(detailParents::addLast)
         showDetails(next)
     }
@@ -659,6 +664,17 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                 offline = localTitle != null, queue = queue)
             pollPlayback()
         }
+    }
+
+    fun toggleWatched(title: Title) = request {
+        val choice = selection
+        val updated = withContext(io) {
+            client.setWatched(title.key, !title.watched)
+            client.details(title.key, false, choice)
+        }
+        if (details?.title?.key == title.key) details = updated
+        titles = titles.map { if (it.key == title.key) updated.title else it }
+        destinations.loadDiscover(force = true)
     }
 
     fun favourite(title: Title) = request {

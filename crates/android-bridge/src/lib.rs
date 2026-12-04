@@ -286,6 +286,7 @@ pub struct Edition {
     pub name: String,
     pub native_hdr: Option<NativeHdrFormat>,
     pub tracks: Vec<Track>,
+    pub video_labels: Vec<String>,
 }
 
 fn native_hdr_format(source: &rustyfin_core::jellyfin::Source) -> Option<NativeHdrFormat> {
@@ -321,7 +322,16 @@ fn native_hdr_requires_explicit_hevc_hdr10_or_hdr10_plus() {
 }
 
 #[derive(uniffi::Record)]
+pub struct DetailCredit {
+    pub key: TitleKey,
+    pub name: String,
+    pub role: Option<String>,
+}
+
+#[derive(uniffi::Record)]
 pub struct Details {
+    pub credits: Vec<DetailCredit>,
+    pub community_rating: Option<f64>,
     pub title: Title,
     pub backdrop: Option<Title>,
     pub overview: Option<String>,
@@ -750,6 +760,12 @@ impl Client {
             .map(|source| Edition {
                 id: source.id.clone(),
                 native_hdr: native_hdr_format(source),
+                video_labels: source.media_streams.iter().flatten().find(|s| s.kind == "Video")
+                    .map(|s| [
+                        s.height.map(|height| format!("{height}{}", if s.is_interlaced == Some(true) { "i" } else { "p" })),
+                        s.codec.as_ref().map(|codec| codec.to_uppercase()),
+                        s.video_range_type.clone().filter(|range| !range.eq_ignore_ascii_case("unknown")),
+                    ].into_iter().flatten().collect()).unwrap_or_default(),
                 name: source
                     .name
                     .clone()
@@ -791,6 +807,12 @@ impl Client {
             item.position()
         };
         Ok(Details {
+            credits: item.people.iter().flatten().filter(|person| !person.id.is_empty()).map(|person| DetailCredit {
+                key: TitleKey { origin: key.origin.clone(), id: person.id.clone() },
+                name: person.name.clone(),
+                role: person.role.clone().or_else(|| person.kind.clone()),
+            }).collect(),
+            community_rating: item.community_rating,
             series_downloads: (item.kind == "Series")
                 .then(|| offline::SeriesDownloads::load(&profile, &item.id).unwrap_or_default()),
             backdrop: details_backdrop(&item, &children, next_episode.as_ref())

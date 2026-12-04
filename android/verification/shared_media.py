@@ -195,7 +195,7 @@ def exercise(phone, fixture, output):
         flow.wait_for(lambda: delivery in fixture.deliveries, f"No {delivery} transfer for the chosen edition")
         phone.wait("Resume offline at", contains=True)
         if delivery == "720p":
-            phone.click("‹ Back")
+            phone.click("Back")
             phone.wait("Library · Password Fixture")
             phone.click(flow.TITLE)
     both = lambda: len([node for node in phone.ui() if node.get("text", "").startswith("Resume offline at")]) == 2

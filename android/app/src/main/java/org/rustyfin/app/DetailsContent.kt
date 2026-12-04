@@ -2,6 +2,12 @@ package org.rustyfin.app
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -77,42 +83,52 @@ internal fun DetailsHeader(model: PhoneModel, details: Details) {
     }
     val theme = model.detailBackdropGeneration.takeUnless { details.offline || model.cast.routeSelected }
     val image = backdrop
-    if (theme != null || image != null) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val frame = Modifier.fillMaxWidth().height((maxWidth * (9f / 16f)).coerceAtMost(192.dp))
-            if (theme != null) {
-                DetailThemeBackdrop(model, theme, frame)
-            } else if (image != null) {
-                Image(
-                    image.asImageBitmap(), null, frame.clip(RoundedCornerShape(12.dp)),
-                    contentScale = ContentScale.Crop,
-                )
-            }
+    val copy = details.downloads.firstOrNull { it.ready } ?: model.downloadedCopy(title)
+    val largeText = LocalDensity.current.fontScale >= 1.5f
+    val artworkHero = (largeText || title.kind in listOf("Movie", "BoxSet", "Episode")) && image != null
+    val metadata: @Composable () -> Unit = {
+        Text(title.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+        Text(details.metadata().joinToString(" · "), color = Secondary, style = MaterialTheme.typography.bodyMedium)
+        if (details.offlineEpisodes > 0u) {
+            Text("${details.offlineEpisodes} episode${if (details.offlineEpisodes == 1u) "" else "s"} offline",
+                color = Available, style = MaterialTheme.typography.labelMedium)
+        } else if (title.kind != "Person" && (copy != null || title.kind != "BoxSet")) AvailabilityTag(copy != null)
+        if (model.profiles.size > 1) model.profiles.firstOrNull { it.key == title.key.origin }?.let {
+            Text("Library · ${it.name}", style = MaterialTheme.typography.labelMedium, color = Secondary)
         }
     }
-    val copy = details.downloads.firstOrNull { it.ready }
-    val cover = when {
-        title.hasArtwork || copy != null -> title
-        title.kind in listOf("BoxSet", "Season") -> details.children.firstOrNull { it.hasArtwork }
-        else -> null
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        val ownCoverWithMemberArt = image != null && art?.key != title.key && title.hasArtwork
-        if (theme == null && cover != null && (image == null || ownCoverWithMemberArt)) {
-            Poster(
-                model, cover, modifier = Modifier.width(72.dp).aspectRatio(2f / 3f),
-                download = copy, localOnly = details.offline,
-            )
+    if (artworkHero || theme != null) {
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).heightIn(min = 232.dp)) {
+            if (theme != null) DetailThemeBackdrop(model, theme, Modifier.matchParentSize())
+            else image?.let { Image(it.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
+            Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                0f to Color.Transparent, .48f to Canvas.copy(alpha = .45f), 1f to Canvas.copy(alpha = .98f))))
+            Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 16.dp, top = 68.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) { metadata() }
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title.name, Modifier.semantics { heading() },
-                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            Text(details.metadata().joinToString(" · "),
-                color = Secondary, style = MaterialTheme.typography.bodyMedium)
-            if (details.offline) Text("Offline", color = Secondary, style = MaterialTheme.typography.labelMedium)
-            if (model.profiles.size > 1) {
-                model.profiles.firstOrNull { it.key == title.key.origin }?.let {
-                    Text("Library · ${it.name}", style = MaterialTheme.typography.labelMedium, color = Secondary)
+    } else {
+        val cover = title.takeIf { it.hasArtwork || copy != null } ?: details.children.firstOrNull { it.hasArtwork }
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (cover != null) Poster(model, cover, modifier = Modifier.width(
+                if (LocalDensity.current.fontScale > 1.4f) 64.dp else 96.dp).aspectRatio(2f / 3f),
+                download = copy, localOnly = details.offline)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) { metadata() }
+        }
+    }
+}
+
+@Composable
+internal fun CreditsRow(model: PhoneModel, details: Details) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Cast & crew", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(details.credits) { credit ->
+                Surface(onClick = { model.open(credit.key) }, enabled = !model.busy, color = Panel,
+                    shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.widthIn(min = 96.dp, max = 180.dp).padding(12.dp)) {
+                        Text(credit.name, style = MaterialTheme.typography.titleSmall)
+                        credit.role?.let { Text(it, color = Secondary, style = MaterialTheme.typography.bodySmall) }
+                    }
                 }
             }
         }
@@ -148,31 +164,38 @@ internal fun DetailsChildRow(
         color = Panel, shape = RoundedCornerShape(8.dp), onClick = { model.open(child) },
         enabled = !model.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
-        Row(
-            Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        val stacked = LocalDensity.current.fontScale >= 1.5f
+        val wide = child.hasBackdrop && (child.kind == "Episode" || !child.hasArtwork)
+        val artwork: @Composable () -> Unit = {
             if (child.hasArtwork || child.hasBackdrop || download != null) {
-                val wide = child.hasBackdrop && (child.kind == "Episode" || !child.hasArtwork)
-                Poster(
-                    model, child, wide = wide,
-                    modifier = if (wide) Modifier.size(78.dp, 44.dp) else Modifier.size(40.dp, 60.dp),
-                    download = download.takeUnless { wide || (child.kind == "Season" && child.hasArtwork) },
-                    localOnly = offline,
-                )
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(child.name, style = MaterialTheme.typography.titleSmall)
-                val metadata = listOfNotNull(
-                    child.indexNumber?.takeIf { child.kind == "Episode" }?.let { "Episode $it" },
-                    child.year?.takeIf { child.kind == "Movie" }?.toString(),
-                    child.runtimeSeconds?.takeIf { child.kind != "Season" }?.let(::runtimeLabel),
-                    availability,
-                )
-                if (metadata.isNotEmpty()) {
-                    Text(metadata.joinToString(" · "), color = Secondary, style = MaterialTheme.typography.bodySmall)
+                val bounds = when {
+                    stacked && wide -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    wide -> Modifier.size(96.dp, 54.dp)
+                    else -> Modifier.size(48.dp, 72.dp)
                 }
+                Poster(model, child, wide = wide, modifier = bounds,
+                    download = download.takeUnless { wide || (child.kind == "Season" && child.hasArtwork) },
+                    localOnly = offline)
             }
+        }
+        val caption: @Composable () -> Unit = {
+            Text(child.name, style = MaterialTheme.typography.titleMedium)
+            val metadata = listOfNotNull(
+                child.indexNumber?.takeIf { child.kind == "Episode" }?.let { "Episode $it" },
+                child.year?.takeIf { child.kind == "Movie" }?.toString(),
+                child.runtimeSeconds?.takeIf { child.kind != "Season" }?.let(::runtimeLabel),
+                child.resumeSeconds.takeIf { it > 0 }?.let { "${clock(it)} watched" },
+            )
+            if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), color = Secondary, style = MaterialTheme.typography.bodySmall)
+            if (availability != null || download != null) AvailabilityTag(download != null)
+        }
+        if (stacked) Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            artwork()
+            caption()
+        } else Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            artwork()
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { caption() }
         }
     }
 }

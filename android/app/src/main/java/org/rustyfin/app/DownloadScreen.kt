@@ -2,24 +2,17 @@ package org.rustyfin.app
 
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import org.rustyfin.bridge.GridSize
 import org.rustyfin.bridge.SavedDownload
 import org.rustyfin.bridge.SeriesDownloads
 
@@ -76,35 +69,35 @@ internal fun DownloadScreen(model: PhoneModel) {
             ) {
                 DownloadCategory.entries.forEach { option ->
                     FilterChip(selected = category == option, onClick = { category = option },
-                        label = { Text(option.label) })
+                        label = { Text(if (option == DownloadCategory.ALL) "All (${model.savedDownloads.filter { it.ready }.distinctBy { it.groupId() }.size})" else option.label) })
                 }
             }
-            if (groups.isEmpty()) {
-                Text("No saved downloads", Modifier.padding(16.dp), color = Secondary)
-            } else {
-                val columns = when (model.destinations.settings?.gridSize) {
-                    GridSize.SMALL -> 4
-                    GridSize.LARGE -> 2
-                    else -> 3
+            val active = model.transferActivity?.key?.let { key -> model.savedDownloads.firstOrNull { it.key == key } }
+            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (active != null) item("in-progress") {
+                    Text("In progress", style = MaterialTheme.typography.titleLarge)
+                    DownloadRow(model, active) { remove = active }
                 }
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    items(groups, key = { it.key }) { (id, copies) ->
-                        val representative = copies.first()
-                        val count = copies.distinctBy { it.title.key }.size
-                        Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { group = id }) {
-                            Poster(model, representative.title, download = representative, localOnly = true)
-                            Spacer(Modifier.height(5.dp))
-                            Text(representative.groupName(), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleSmall)
-                            if (representative.seriesId != null) {
-                                Text(if (count == 1) "1 episode" else "$count episodes", color = Secondary,
-                                    style = MaterialTheme.typography.labelMedium)
+                item("available") {
+                    Text(if (groups.isEmpty()) "No saved downloads" else "Available offline",
+                        style = MaterialTheme.typography.titleLarge)
+                }
+                items(groups, key = { it.key }) { (id, copies) ->
+                    val first = copies.first()
+                    val count = copies.distinctBy { it.title.key }.size
+                    Surface(onClick = { group = id }, color = Panel, shape = MaterialTheme.shapes.medium) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Poster(model, first.title, modifier = Modifier.size(48.dp, 72.dp), download = first, localOnly = true)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(first.groupName(), style = MaterialTheme.typography.titleMedium)
+                                val caption = if (first.seriesId != null) {
+                                    if (count == 1) "1 episode" else "$count episodes"
+                                } else first.description()
+                                if (caption.isNotBlank()) Text(caption, color = Secondary, style = MaterialTheme.typography.bodySmall)
+                                Text("Downloaded", color = Available, style = MaterialTheme.typography.labelSmall)
                             }
+                            Text("›", color = Muted)
                         }
                     }
                 }
@@ -153,12 +146,12 @@ internal fun DownloadScreen(model: PhoneModel) {
 private fun DownloadRow(model: PhoneModel, download: SavedDownload, onRemove: () -> Unit) {
     val context = LocalContext.current
     val transfer = model.transferActivity?.takeIf { it.key == download.key }
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().background(Panel, MaterialTheme.shapes.medium).padding(14.dp)) {
         Text(download.title.name, style = MaterialTheme.typography.titleSmall)
         Text(download.description(), style = MaterialTheme.typography.labelMedium, color = Secondary)
         when {
-            !download.destinationAvailable -> Text("Storage unavailable", color = Secondary)
-            download.damaged -> Text("File incomplete", color = Secondary)
+            !download.destinationAvailable -> Text("Storage unavailable", color = Warning)
+            download.damaged -> Text("File incomplete", color = MaterialTheme.colorScheme.error)
             transfer != null -> {
                 val total = transfer.total
                 if (total == null) {
@@ -177,7 +170,7 @@ private fun DownloadRow(model: PhoneModel, download: SavedDownload, onRemove: ()
                 Text(listOfNotNull(bytes, speed).joinToString(" · "), color = Secondary,
                     style = MaterialTheme.typography.labelMedium)
             }
-            download.ready -> Text("Downloaded", color = Secondary, style = MaterialTheme.typography.labelMedium)
+            download.ready -> Text("Downloaded", color = Available, style = MaterialTheme.typography.labelMedium)
             download.paused -> Text("Paused", color = Secondary, style = MaterialTheme.typography.labelMedium)
             else -> Text("Queued", color = Secondary, style = MaterialTheme.typography.labelMedium)
         }

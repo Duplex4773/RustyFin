@@ -159,7 +159,8 @@ private fun BrowserHeader(model: PhoneModel) {
                 overflow = TextOverflow.Ellipsis)
             var open by remember { mutableStateOf(false) }
             Box {
-                TextButton(onClick = { open = true }, enabled = !model.busy) {
+                FilledTonalButton(onClick = { open = true }, enabled = !model.busy,
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = Panel)) {
                     Text("Library · ${model.libraryProfile?.name.orEmpty()}", maxLines = 1)
                     Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp))
                 }
@@ -216,7 +217,7 @@ internal fun DiscoverScreen(model: PhoneModel) {
     }
     LazyColumn(
         Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
         if (featured.isNotEmpty()) item("featured") {
             FeaturedCarousel(model, featured)
@@ -253,6 +254,9 @@ private fun FeaturedCarousel(model: PhoneModel, cards: List<HomeCard>) {
                     0f to Canvas.copy(alpha = 0.10f), 0.38f to Canvas.copy(alpha = 0.30f),
                     0.76f to Canvas.copy(alpha = 0.93f), 1f to Canvas,
                 )))
+                if (model.downloadedCopy(card.title) != null) {
+                    AvailabilityTag(true, Modifier.align(Alignment.TopEnd).padding(16.dp))
+                }
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     card.reason?.let { Text(it, color = Secondary, style = MaterialTheme.typography.labelLarge) }
@@ -317,7 +321,9 @@ private fun HomeShelf(model: PhoneModel, row: HomeRow) {
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(row.cards, key = { it.title.stableKey() }) { card ->
-                ShelfTile(model, card, row.landscape, Modifier.width(if (row.landscape) 218.dp else 112.dp))
+                val width = LocalConfiguration.current.screenWidthDp.dp
+                ShelfTile(model, card, row.landscape,
+                    Modifier.width(if (row.landscape) (width - 48.dp).coerceAtMost(400.dp) else (width * .34f).coerceIn(112.dp, 174.dp)))
             }
         }
     }
@@ -325,27 +331,35 @@ private fun HomeShelf(model: PhoneModel, row: HomeRow) {
 
 @Composable
 private fun ShelfTile(model: PhoneModel, card: HomeCard, landscape: Boolean, modifier: Modifier = Modifier) {
-    Column(modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !model.busy, role = Role.Button) {
+    val action = modifier.clip(MaterialTheme.shapes.medium).clickable(enabled = !model.busy, role = Role.Button) {
         if (landscape && card.title.canResume()) model.resumeFromDiscover(card.title) else model.open(card.title)
-    }, verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    }
+    val caption = if (landscape && card.resumeSeconds > 0) card.remainingSeconds?.let {
+        if (it >= 60) "${(it / 60).toInt()} min left" else "${it.toInt()} s left"
+    } else card.title.year?.toString()
+    val copy: @Composable () -> Unit = {
+        Text(card.title.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        val metadata = listOfNotNull(caption, model.cardAccount(card.title)).joinToString(" · ")
+        if (metadata.isNotEmpty()) Text(metadata, style = MaterialTheme.typography.bodySmall, color = Secondary)
+        card.reason?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelSmall) }
+        if (model.downloadedCopy(card.title) != null) AvailabilityTag(true)
+    }
+    val art: @Composable () -> Unit = {
         Box {
             Poster(model, card.title, landscape)
-            if (landscape && card.progress > 0f) {
-                LinearProgressIndicator(progress = { card.progress }, modifier = Modifier.align(Alignment.BottomCenter)
-                    .fillMaxWidth().height(3.dp))
-            }
+            if (landscape && card.progress > 0) LinearProgressIndicator(progress = { card.progress },
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp))
         }
-        Text(card.title.name, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
-            style = MaterialTheme.typography.titleSmall)
-        val caption = if (landscape && card.resumeSeconds > 0.0) {
-            card.remainingSeconds?.let { if (it >= 60) "${(it / 60).toInt()} min left" else "${it.toInt()} s left" }
-        } else card.title.year?.toString()
-        val metadata = listOfNotNull(caption, model.cardAccount(card.title)).joinToString(" · ")
-        if (metadata.isNotEmpty()) Text(metadata, color = Secondary, style = MaterialTheme.typography.labelMedium)
-        card.reason?.let {
-            Text(it, color = Secondary, style = MaterialTheme.typography.labelSmall,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    if (landscape && LocalDensity.current.fontScale <= 1.5f) {
+        Row(action.background(Panel).padding(10.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.width(120.dp)) { art() }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { copy() }
         }
+    } else Column(action, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        art()
+        copy()
     }
 }
 
@@ -360,7 +374,7 @@ internal fun ShelfScreen(model: PhoneModel) {
                 items(row.cards, key = { it.title.stableKey() }) { ShelfTile(model, it, true, Modifier.fillMaxWidth()) }
             }
         } else {
-            LazyVerticalGrid(GridCells.Fixed(3), contentPadding = PaddingValues(16.dp),
+            LazyVerticalGrid(GridCells.Fixed(posterColumns(3)), contentPadding = PaddingValues(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 items(row.cards, key = { it.title.stableKey() }) { ShelfTile(model, it, false) }
             }
@@ -373,7 +387,7 @@ internal fun DestinationHeader(title: String, back: () -> Unit, trailing: @Compo
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
         Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            fontWeight = FontWeight.Bold)
         trailing()
     }
     HorizontalDivider(color = Raised)
@@ -390,6 +404,9 @@ internal fun SearchScreen(model: PhoneModel) {
             value = state.query,
             onValueChange = state::changeQuery,
             label = { Text("Search titles") }, singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Panel, focusedContainerColor = Panel,
+                unfocusedBorderColor = Selected),
             leadingIcon = { Icon(Icons.Outlined.Search, null) },
             trailingIcon = {
                 if (state.query.isNotEmpty()) IconButton(onClick = { state.changeQuery("") }) {
@@ -449,7 +466,13 @@ internal fun SearchScreen(model: PhoneModel) {
                             Box(Modifier.width(48.dp)) { Poster(model, title) }
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(title.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(listOfNotNull(title.kind, title.year?.toString()).joinToString(" · "), color = Secondary)
+                                Text(listOfNotNull(title.kind, title.year?.toString(), title.runtimeSeconds?.let(::runtimeLabel))
+                                    .joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = Secondary)
+                                if (title.kind != "Person" && title.key.origin == model.libraryProfile?.key)
+                                    AvailabilityTag(model.downloadedCopy(title) != null)
+                            }
+                            if (LocalDensity.current.fontScale <= 1.3f) {
+                                Text("›", color = Muted, style = MaterialTheme.typography.headlineSmall)
                             }
                         }
                     }
@@ -493,7 +516,7 @@ internal fun LibraryQueryBar(model: PhoneModel) {
         QueryMenu("Sort", mapOf(LibrarySort.TITLE to "Title", LibrarySort.RECENTLY_ADDED to "Recently added",
             LibrarySort.RELEASE_YEAR to "Release year")) { model.chooseLibraryQuery(sort = it) }
         if (settings != null) {
-            QueryMenu("Grid", mapOf(GridSize.SMALL to "Small posters", GridSize.MEDIUM to "Medium posters",
+            QueryMenu("${posterColumns(settings.gridSize)}× Grid", mapOf(GridSize.SMALL to "Small posters", GridSize.MEDIUM to "Medium posters",
                 GridSize.LARGE to "Large posters")) { model.destinations.save(SettingsChange.PosterGrid(it)) }
         }
     }
@@ -504,7 +527,7 @@ internal fun LibraryQueryBar(model: PhoneModel) {
 private fun <T> QueryMenu(label: String, options: Map<T, String>, select: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }, shape = RoundedCornerShape(12.dp),
+        FilledTonalButton(onClick = { open = true }, colors = ButtonDefaults.filledTonalButtonColors(containerColor = Panel),
             contentPadding = PaddingValues(horizontal = 10.dp)) {
             Text(label, maxLines = 1)
             Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp))

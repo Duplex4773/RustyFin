@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -65,7 +66,6 @@ import kotlinx.coroutines.CancellationException
 import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadOption
 import org.rustyfin.bridge.BrowseLibrary
-import org.rustyfin.bridge.GridSize
 import org.rustyfin.bridge.NativeHdrFormat
 import org.rustyfin.bridge.SavedDownload
 import org.rustyfin.bridge.Selection
@@ -84,7 +84,7 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
-            MaterialTheme(colorScheme = RustyFinColorScheme) {
+            MaterialTheme(colorScheme = RustyFinColorScheme, typography = CinemaType, shapes = CinemaShapes) {
                 val movieGrid = rememberLazyGridState()
                 val showGrid = rememberLazyGridState()
                 val collectionGrid = rememberLazyGridState()
@@ -217,14 +217,15 @@ private fun SignInScreen(model: PhoneModel) {
     }
     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
         Column(
-            Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)
+                .background(Panel, MaterialTheme.shapes.large).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             RustyFinWordmark(Modifier.width(168.dp).height(44.dp))
             if (model.addingAccount) {
                 TextButton(onClick = { model.addAccount(false) }) { Text("‹ Back") }
             }
-            Text("Connect to Jellyfin", style = MaterialTheme.typography.titleLarge)
+            Text("Connect to Jellyfin", style = MaterialTheme.typography.headlineMedium)
             OutlinedTextField(
                 address, { address = it }, label = { Text("Server address") },
                 placeholder = { Text("https://jellyfin.example.com") }, singleLine = true,
@@ -295,9 +296,7 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(when (model.destinations.settings?.gridSize) {
-                    GridSize.SMALL -> 4; GridSize.LARGE -> 2; else -> 3
-                }), state = grid, modifier = Modifier.weight(1f),
+                columns = GridCells.Fixed(posterColumns(model.destinations.settings?.gridSize)), state = grid, modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
@@ -309,21 +308,22 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
                     }) {
                         Box(Modifier.alpha(if (offlineLabel == "Unavailable offline") 0.64f else 1f)) {
                             Poster(model, title, download = download, localOnly = model.libraryOffline)
-                            if (download != null && offlineLabel == null) {
-                                Surface(
-                                    color = Canvas, shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp),
-                                ) {
-                                    Icon(painterResource(R.drawable.ic_download), "Downloaded",
-                                        Modifier.padding(5.dp).size(16.dp))
+                            if (title.kind != "BoxSet" && !model.libraryOffline) {
+                                val saved = download != null
+                                Surface(color = Panel.copy(alpha = .9f), shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+                                    if (saved) Icon(painterResource(R.drawable.ic_download), "Downloaded",
+                                        Modifier.padding(4.dp).size(16.dp), tint = Available)
+                                    else Icon(painterResource(R.drawable.ic_cloud_off), "Unavailable offline",
+                                        Modifier.padding(4.dp).size(16.dp), tint = Secondary)
                                 }
                             }
                         }
                         Spacer(Modifier.height(5.dp))
                         Text(title.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleSmall)
-                        title.year?.let {
-                            Text(it.toString(), color = Secondary, style = MaterialTheme.typography.labelMedium)
+                        listOfNotNull(title.year?.toString(), title.runtimeSeconds?.let(::runtimeLabel)).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
+                            Text(it, color = Secondary, style = MaterialTheme.typography.labelMedium)
                         }
                         offlineLabel?.let {
                             Text(it, color = Secondary, style = MaterialTheme.typography.labelSmall)
@@ -398,11 +398,30 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     if (!details.offline && !model.cast.routeSelected) {
         LaunchedEffect(model, title.key) { model.showDetailTheme(title.key) }
     }
-    val displayed = if (title.kind == "BoxSet") details.children.take(visibleCollectionTitles) else details.children
+    val seasons = details.children.filter { title.kind == "Series" && it.kind == "Season" }
+    var selectedSeason by rememberSaveable(title.key) { mutableStateOf(seasons.firstOrNull()?.key?.id) }
+    val season = seasons.firstOrNull { it.key.id == selectedSeason } ?: seasons.firstOrNull()
+    var preview by remember(season?.key, details.offline) { mutableStateOf<Details?>(null) }
+    var previewFailed by remember(season?.key, details.offline) { mutableStateOf(false) }
+    LaunchedEffect(season?.key, details.offline) {
+        if (season != null) try {
+            preview = model.seasonPreview(season.key, details.offline)
+        } catch (e: org.rustyfin.bridge.BridgeException) {
+            previewFailed = true
+        }
+    }
+    val displayed = when {
+        title.kind == "BoxSet" -> details.children.take(visibleCollectionTitles)
+        season != null -> preview?.children.orEmpty()
+        else -> details.children
+    }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = model::closeDetails, enabled = !model.busy) { Text("‹ Back") }
-            Spacer(Modifier.weight(1f))
+        DestinationHeader(when (title.kind) {
+            "BoxSet" -> "Collections"
+            "Series", "Season", "Episode" -> "Shows"
+            "Movie" -> "Movies"
+            else -> "Details"
+        }, model::closeDetails) {
             if (!details.offline) CastRouteButton(model.cast)
         }
         if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -415,10 +434,6 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     DetailsHeader(model, details)
                     if (details.offline) {
-                        if (details.offlineEpisodes > 0u) {
-                            Text(if (details.offlineEpisodes == 1u) "1 downloaded episode"
-                                else "${details.offlineEpisodes} downloaded episodes", color = Secondary)
-                        }
                         if (details.canPlayOffline && details.nextEpisode == null) {
                             val resume = details.resumeSeconds > 0.0
                             LightButton(if (resume) "Resume offline at ${clock(details.resumeSeconds)}" else "Play offline",
@@ -480,33 +495,50 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     }
                 }
             }
-            details.overview?.trim()?.takeIf(String::isNotEmpty)?.let { overview ->
-                item("synopsis") { DetailsSynopsis(overview) }
-            }
             if (!details.offline || !singleVideo) item("options") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!details.offline) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (singleVideo || title.kind == "Series") {
+                                FilterChip(selected = title.watched, enabled = !model.busy,
+                                    onClick = { model.toggleWatched(title) }, label = { Text("Watched") })
+                            }
                             if (singleVideo || title.kind == "Series" || title.kind == "BoxSet") {
-                                TextButton(onClick = { model.favourite(title) }, enabled = !model.busy) {
+                                OutlinedButton(onClick = { model.favourite(title) }, enabled = !model.busy) {
                                     Text(if (title.favourite) "Remove favourite" else "Favourite")
                                 }
                             }
                             if (singleVideo) {
-                                TextButton(onClick = { downloadQualityOpen = true }, enabled = !model.busy) { Text("Save offline") }
+                                OutlinedButton(onClick = { downloadQualityOpen = true }, enabled = !model.busy) { Text("Save offline") }
                             } else if (title.kind != "Person") {
-                                TextButton(onClick = { model.queueDownload() }, enabled = !model.busy) { Text("Save all offline") }
+                                OutlinedButton(onClick = { model.queueDownload() }, enabled = !model.busy) { Text("Save all offline") }
                             }
                             if (details.seriesDownloads != null) {
-                                TextButton(onClick = { automaticDownloadsOpen = true }, enabled = !model.busy) {
+                                OutlinedButton(onClick = { automaticDownloadsOpen = true }, enabled = !model.busy) {
                                     Text("Automatic downloads")
                                 }
                             }
                         }
                     }
+                    val labels = buildList {
+                        addAll(edition?.videoLabels.orEmpty())
+                        details.communityRating?.let { add(String.format(Locale.ROOT, "★ %.1f", it)) }
+                    }
+                    if (labels.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        labels.forEach { label ->
+                            Surface(shape = RoundedCornerShape(4.dp), color = Raised) {
+                                Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = technical))
+                            }
+                        }
+                    }
+                    details.overview?.takeIf { it.isNotBlank() }?.let { DetailsSynopsis(it) }
                     if (singleVideo && !details.offline) {
                         val audio = edition?.tracks.orEmpty().filter { it.kind == "Audio" }
                         val subtitles = edition?.tracks.orEmpty().filter { it.kind == "Subtitle" }
+                        if (details.editions.size > 1 || audio.isNotEmpty() || subtitles.isNotEmpty())
+                            Text("Playback tracks", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
                         if (edition != null && details.editions.size > 1) {
                             Choice("Edition", edition.name, details.editions.map { it.name }, !model.busy) { selected ->
                                 model.choose(Selection(details.editions[selected].id, null, null))
@@ -536,14 +568,34 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     }
                 }
             }
+            if (details.offline && singleVideo) details.overview?.takeIf { it.isNotBlank() }?.let {
+                item("synopsis") { DetailsSynopsis(it) }
+            }
+            if (details.credits.isNotEmpty() && !details.offline) item("credits") { CreditsRow(model, details) }
+            if (season != null) item("season-picker") {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(seasons.size) { index ->
+                        val entry = seasons[index]
+                        FilterChip(selected = entry.key == season.key, onClick = { selectedSeason = entry.key.id },
+                            label = { Text(entry.name) })
+                    }
+                }
+                TextButton(onClick = { model.open(season) }, enabled = !model.busy) { Text("Season details") }
+                when {
+                    previewFailed -> Text("Episodes unavailable", color = Secondary)
+                    preview == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    displayed.isEmpty() -> Text("No episodes", color = Secondary)
+                }
+            }
             if (!singleVideo) {
                 items(displayed.size) { index ->
                     val child = displayed[index]
-                    val download = if (details.offline) model.downloadedCopy(child) else null
-                    DetailsChildRow(model, child, download, details.offline,
-                        offlinePlaybackLabel(child, download, details.offline))
+                    val download = model.downloadedCopy(child)
+                    val localOnly = preview?.offline ?: details.offline
+                    DetailsChildRow(model, child, download, localOnly,
+                        offlinePlaybackLabel(child, download, localOnly))
                 }
-                if (displayed.size < details.children.size) {
+                if (title.kind == "BoxSet" && displayed.size < details.children.size) {
                     item("more") {
                         TextButton(onClick = { visibleCollectionTitles += 36 }, enabled = !model.busy) { Text("Load more") }
                     }
@@ -614,17 +666,28 @@ private fun LightButton(text: String, enabled: Boolean, click: () -> Unit) {
     Button(
         onClick = click, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Canvas),
-    ) { Text(text, fontWeight = FontWeight.SemiBold) }
+    ) {
+        if (text.startsWith("Play") || text.startsWith("Resume") || text.endsWith("collection")) {
+            Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow, null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(text, fontWeight = FontWeight.SemiBold)
+    }
 }
 
 @Composable
 private fun Choice(label: String, selected: String, options: List<String>, enabled: Boolean, choose: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }, enabled = enabled,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
-            Text(selected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Surface(onClick = { open = true }, enabled = enabled, color = Panel,
+            shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.heightIn(min = 52.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)
+                    Text(selected, style = MaterialTheme.typography.titleSmall)
+                }
+                Text("›", color = Secondary, style = MaterialTheme.typography.titleLarge)
+            }
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEachIndexed { i, option ->

@@ -20,6 +20,10 @@ Offline play and resume open a ready local copy, including Original and optimize
 
 ## Discover, Search, Collections and Settings
 
+The Android Cinema Dark theme pairs the desktop palette with locally bundled Red Hat Text, Instrument Sans and Spline Sans Mono. The variable fonts and their SIL Open Font Licenses come from [Google Fonts revision 4662aa0](https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl).
+
+On a phone, season chips show episodes inline. Movie and collection Details use library artwork, with edition metadata and cast credits when supplied by Jellyfin. Poster columns adapt to the device text size. The portrait player has direct framing controls beneath the video and the landscape player keeps its transparent transport controls.
+
 Discover shows featured artwork and shelves from the shared Home feeds, including direct resume from **Continue Watching**. Use **See all** to open a shelf. Search covers movies, shows, episodes, people and videos. **All servers** groups hits by their library, including when servers use the same item IDs. Collections shows the selected library's Jellyfin box sets and opens their member titles.
 
 Enable **Use RustyFin recommendations** under **Settings → Customize Home** to use the shared ranking engine. Discover cards show a recommendation reason when the engine supplies one.
