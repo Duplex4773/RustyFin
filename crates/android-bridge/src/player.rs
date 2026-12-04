@@ -175,6 +175,10 @@ impl VideoOutput {
     fn is_native(self) -> bool {
         matches!(self, Self::Native)
     }
+
+    fn requires_hardware(self) -> bool {
+        matches!(self, Self::Gpu { hardware: true })
+    }
 }
 
 // Android serializes all renderer entry points and explicit teardown on one executor.
@@ -227,9 +231,14 @@ impl Renderer {
             options.push(("android-osd-wid".into(), window_id(overlay)));
             options.push(("vd-lavc-software-fallback".into(), "no".into()));
         }
+        let initialize = if output.requires_hardware() {
+            Mpv::initialize_hardware_video
+        } else {
+            Mpv::initialize
+        };
         // The JNI refs outlive the renderer. Both packaged libraries use libmpv's v2 ABI.
         unsafe {
-            Ok(Self(Mpv::initialize(
+            Ok(Self(initialize(
                 Library::new("libmpv.so")?,
                 request,
                 &MpvSettings {
@@ -538,9 +547,16 @@ impl Session {
         }
         if frame.as_ref().is_err_and(|error| {
             error.is::<VideoDecoderUnavailable>() || error.is::<HardwareVideoDecoderUnavailable>()
-        }) && self.retry_decoder()? {
-            self.rendered = false;
-            return Ok(None);
+        }) {
+            if self.retry_decoder()? {
+                self.rendered = false;
+                return Ok(None);
+            }
+            if self.offline.is_some() && self.output.requires_hardware() {
+                return Err(failure(
+                    "Hardware decoding could not open this saved video. Use Software only in Video playback settings.",
+                ));
+            }
         }
         action(
             frame.map(Some),
