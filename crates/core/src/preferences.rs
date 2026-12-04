@@ -576,13 +576,17 @@ pub struct StorageRoots {
 
 impl StorageRoots {
     pub fn account_path(&self, server: &str, user: &str) -> PathBuf {
-        self.data.join(item_key(&format!("{server}\0{user}")))
+        self.data.join(account_key(server, user))
     }
 
     pub fn artwork_cache_path(&self) -> PathBuf {
         self.cache.join("artwork-cache-v1")
     }
 }
+pub(crate) fn account_key(server: &str, user: &str) -> String {
+    item_key(&format!("{server}\0{user}"))
+}
+
 pub fn item_key(id: &str) -> String {
     format!("{:x}", Sha256::digest(id.as_bytes()))
 }

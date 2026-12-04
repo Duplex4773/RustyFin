@@ -1,4 +1,4 @@
-use std::{collections::HashMap, num::NonZeroU32, time::Duration};
+use std::{borrow::Cow, collections::HashMap, num::NonZeroU32, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::blocking::{Client, RequestBuilder, Response};
@@ -108,11 +108,29 @@ impl Account {
     }
 
     pub fn profile(&self) -> AccountProfile {
+        self.profile_for(self.profile_address().into_owned())
+    }
+
+    /// The canonical account identity used for catalog and download ownership.
+    pub fn key(&self) -> String {
+        crate::preferences::account_key(&self.profile_address(), &self.user)
+    }
+
+    fn profile_address(&self) -> Cow<'_, str> {
+        // Keep the address in the vault record as received so vault targets stay stable.
+        // A malformed address can still be displayed or removed, but restore rejects it.
+        match server_base(&self.server) {
+            Ok(base) => Cow::Owned(base.into()),
+            Err(_) => Cow::Borrowed(&self.server),
+        }
+    }
+
+    fn profile_for(&self, server: String) -> AccountProfile {
         AccountProfile {
-            server: self.server.clone(),
+            key: crate::preferences::account_key(&server, &self.user),
+            server,
             user: self.user.clone(),
             username: self.username.clone(),
-            key: self.key(),
         }
     }
 }
@@ -473,6 +491,34 @@ impl PlaybackReporter {
     }
 }
 
+fn server_base(address: &str) -> Result<Url> {
+    let mut base = Url::parse(address.trim())
+        .context("Enter a full server address, including http:// or https://.")?;
+    ensure!(
+        matches!(base.scheme(), "http" | "https")
+            && base.host().is_some()
+            && base.username().is_empty()
+            && base.password().is_none()
+            && base.query().is_none(),
+        "Enter an HTTP or HTTPS server address with an optional base path."
+    );
+    // Accept the Jellyfin web client address people commonly copy from a
+    // browser, including the optional reverse-proxy prefix.
+    if base.path().ends_with("/web/index.html") {
+        base.path_segments_mut().unwrap().pop().pop();
+        base.set_fragment(None);
+    } else if base.path().ends_with("/web/") && base.fragment().is_some() {
+        base.path_segments_mut().unwrap().pop_if_empty().pop();
+        base.set_fragment(None);
+    }
+    ensure!(
+        base.fragment().is_none(),
+        "Enter the Jellyfin server address without a URL fragment."
+    );
+    base.path_segments_mut().unwrap().pop_if_empty().push("");
+    Ok(base)
+}
+
 impl Server {
     pub fn new(address: &str, config: ClientConfig) -> Result<Self> {
         ensure!(
@@ -487,30 +533,7 @@ impl Server {
                     .all(|b| (32..127).contains(&b) && b != b'"' && b != 92)),
             "Invalid Jellyfin client identity."
         );
-        let mut base = Url::parse(address.trim())
-            .context("Enter a full server address, including http:// or https://.")?;
-        ensure!(
-            matches!(base.scheme(), "http" | "https")
-                && base.host().is_some()
-                && base.username().is_empty()
-                && base.password().is_none()
-                && base.query().is_none(),
-            "Enter an HTTP or HTTPS server address with an optional base path."
-        );
-        // Accept the Jellyfin web client address people commonly copy from a
-        // browser, including the optional reverse-proxy prefix.
-        if base.path().ends_with("/web/index.html") {
-            base.path_segments_mut().unwrap().pop().pop();
-            base.set_fragment(None);
-        } else if base.path().ends_with("/web/") && base.fragment().is_some() {
-            base.path_segments_mut().unwrap().pop_if_empty().pop();
-            base.set_fragment(None);
-        }
-        ensure!(
-            base.fragment().is_none(),
-            "Enter the Jellyfin server address without a URL fragment."
-        );
-        base.path_segments_mut().unwrap().pop_if_empty().push("");
+        let base = server_base(address)?;
         let http = Client::builder()
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -538,7 +561,7 @@ impl Server {
     }
     pub fn restore(account: Account, config: ClientConfig) -> Result<Self> {
         let mut server = Self::new(&account.server, config)?;
-        server.profile = Some(account.profile());
+        server.profile = Some(account.profile_for(server.base.to_string()));
         server.account = Some(account);
         Ok(server)
     }

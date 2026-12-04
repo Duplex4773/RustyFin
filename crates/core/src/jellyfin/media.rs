@@ -272,11 +272,8 @@ pub struct Lyric {
 }
 impl Server {
     pub fn profile_path(&self) -> Result<PathBuf> {
-        let a = self.account.as_ref().context("Sign in first.")?;
-        Ok(self
-            .config
-            .storage
-            .account_path(self.base.as_str(), &a.user))
+        let profile = self.identity().context("Sign in first.")?;
+        Ok(self.config.storage.data.join(&profile.key))
     }
     pub fn item(&self, id: &str) -> Result<Item> {
         let mut item = read(
