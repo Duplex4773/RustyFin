@@ -19,6 +19,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -46,6 +47,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -375,6 +378,11 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     var automaticDownloadsOpen by rememberSaveable { mutableStateOf(false) }
     var visibleCollectionTitles by rememberSaveable { mutableIntStateOf(36) }
     val allowNative = BuildConfig.NATIVE_HDR_PROTOTYPE && model.videoDecodeMode == VideoDecodeMode.HARDWARE
+    val singleVideo = title.kind in listOf("Movie", "Episode", "Video", "MusicVideo")
+    if (!details.offline && !model.cast.routeSelected) {
+        LaunchedEffect(model, title.key) { model.showDetailTheme(title.key) }
+    }
+    val displayed = if (title.kind == "BoxSet") details.children.take(visibleCollectionTitles) else details.children
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = model::closeDetails, enabled = !model.busy) { Text("‹ Back") }
@@ -382,149 +390,144 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
             if (!details.offline) CastRouteButton(model.cast)
         }
         if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (!details.offline) DetailTheme(model, title.key)
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(104.dp)) {
-                    Poster(model, title, download = details.downloads.firstOrNull(), localOnly = details.offline)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(title.name, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(listOfNotNull(if (title.kind == "BoxSet") "Collection" else title.kind,
-                        title.year?.toString()).joinToString(" · "), color = Secondary)
-                    if (details.offline) Text("Offline", color = Secondary, style = MaterialTheme.typography.labelMedium)
-                    if (model.profiles.size > 1) {
-                        model.profiles.firstOrNull { it.key == title.key.origin }?.let {
-                            Text("Library · ${it.name}", style = MaterialTheme.typography.labelMedium, color = Secondary)
+            item("header") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DetailsHeader(model, details)
+                    if (details.offline) {
+                        if (details.offlineEpisodes > 0u) {
+                            Text(if (details.offlineEpisodes == 1u) "1 downloaded episode"
+                                else "${details.offlineEpisodes} downloaded episodes", color = Secondary)
+                        }
+                        if (details.canPlayOffline && details.nextEpisode == null) {
+                            val resume = details.resumeSeconds > 0.0
+                            LightButton(if (resume) "Resume offline at ${clock(details.resumeSeconds)}" else "Play offline",
+                                enabled = !model.busy) { model.play(false) }
+                            if (resume) {
+                                OutlinedButton(onClick = { model.play(true) }, enabled = !model.busy) { Text("Play from beginning") }
+                            }
+                        } else if (singleVideo && details.downloads.isEmpty()) {
+                            Text("Unavailable offline", color = Secondary)
+                        }
+                    }
+                    details.nextEpisode?.let { next ->
+                        Text(next.name, style = MaterialTheme.typography.titleMedium)
+                        next.runtimeSeconds?.let { Text(runtimeLabel(it), color = Secondary) }
+                        val label = when {
+                            details.offline && next.resumeSeconds > 0 -> "Resume offline at ${clock(next.resumeSeconds)}"
+                            details.offline -> "Play offline"
+                            next.resumeSeconds > 0 -> "Resume episode at ${clock(next.resumeSeconds)}"
+                            else -> "Play next episode"
+                        }
+                        LightButton(label, enabled = !model.busy) { model.playSeriesEpisode(next) }
+                    }
+                    if (title.kind == "BoxSet") {
+                        val films = details.children.filter { it.kind == "Movie" }
+                        val remaining = films.mapNotNull { film ->
+                            if (details.offline) model.downloadedCopy(film)?.title else film
+                        }.filterNot { it.watched }
+                        val next = remaining.firstOrNull()
+                        if (next != null) {
+                            val continuing = next.resumeSeconds > 0 || films.any { it.watched }
+                            Text("Next unwatched · ${next.name}", style = MaterialTheme.typography.titleMedium)
+                            LightButton(if (continuing) "Continue collection" else "Start collection",
+                                enabled = !model.busy) { model.playCollection(remaining) }
+                        }
+                    }
+                    if (singleVideo && !details.offline) {
+                        val resume = details.resumeSeconds > 0.0
+                        if (allowNative) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Native MediaCodec", Modifier.weight(1f))
+                                Switch(checked = native, onCheckedChange = { native = it }, enabled = !model.busy)
+                            }
+                        }
+                        LightButton(if (resume) "Resume at ${clock(details.resumeSeconds)}" else "Play",
+                            enabled = !model.busy) { model.play(false, native && allowNative) }
+                        if (resume) OutlinedButton(onClick = { model.play(true, native && allowNative) }, enabled = !model.busy) {
+                            Text("Play from beginning")
                         }
                     }
                 }
             }
-            if (!details.offline && title.kind in listOf("Movie", "Series", "Episode", "Video", "MusicVideo", "BoxSet")) {
-                TextButton(onClick = { model.favourite(title) }, enabled = !model.busy) {
-                    Text(if (title.favourite) "Remove favourite" else "Favourite")
-                }
+            details.overview?.trim()?.takeIf(String::isNotEmpty)?.let { overview ->
+                item("synopsis") { DetailsSynopsis(overview) }
             }
-            details.overview?.takeIf(String::isNotBlank)?.let { Text(it, color = Secondary) }
-            val singleVideo = title.kind in listOf("Movie", "Episode", "Video", "MusicVideo")
-            if (details.offline) {
-                if (details.offlineEpisodes > 0u) {
-                    Text(if (details.offlineEpisodes == 1u) "1 downloaded episode"
-                        else "${details.offlineEpisodes} downloaded episodes", color = Secondary)
-                }
-                if (details.canPlayOffline && details.nextEpisode == null) {
-                    val resume = details.resumeSeconds > 0.0
-                    LightButton(if (resume) "Resume offline at ${clock(details.resumeSeconds)}" else "Play offline",
-                        enabled = !model.busy) { model.play(false) }
-                    if (resume) {
-                        OutlinedButton(onClick = { model.play(true) }, enabled = !model.busy) { Text("Play from beginning") }
-                    }
-                } else if (singleVideo && details.downloads.isEmpty()) {
-                    Text("Unavailable offline", color = Secondary)
-                }
-            }
-            details.nextEpisode?.let { next ->
-                Text(next.name, style = MaterialTheme.typography.titleMedium)
-                val label = when {
-                    details.offline && next.resumeSeconds > 0 -> "Resume offline at ${clock(next.resumeSeconds)}"
-                    details.offline -> "Play offline"
-                    next.resumeSeconds > 0 -> "Resume episode at ${clock(next.resumeSeconds)}"
-                    else -> "Play next episode"
-                }
-                LightButton(label, enabled = !model.busy) { model.playSeriesEpisode(next) }
-            }
-            if (title.kind == "BoxSet") {
-                val films = details.children.filter { it.kind == "Movie" }
-                val remaining = films.mapNotNull { film ->
-                    if (details.offline) model.downloadedCopy(film)?.title else film
-                }.filterNot { it.watched }
-                val next = remaining.firstOrNull()
-                if (next != null) {
-                    val continuing = next.resumeSeconds > 0 || films.any { it.watched }
-                    Text("Next unwatched · ${next.name}", style = MaterialTheme.typography.titleMedium)
-                    LightButton(if (continuing) "Continue collection" else "Start collection",
-                        enabled = !model.busy) { model.playCollection(remaining) }
-                }
-            }
-            if (singleVideo && !details.offline) {
-                val chosen = model.selection
-                val edition = details.editions.firstOrNull { it.id == chosen.edition } ?: details.editions.firstOrNull()
-                val audio = edition?.tracks.orEmpty().filter { it.kind == "Audio" }
-                val subtitles = edition?.tracks.orEmpty().filter { it.kind == "Subtitle" }
-                val resume = details.resumeSeconds > 0.0
-                if (allowNative) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Native MediaCodec", Modifier.weight(1f))
-                        Switch(checked = native, onCheckedChange = { native = it }, enabled = !model.busy)
-                    }
-                }
-                LightButton(if (resume) "Resume at ${clock(details.resumeSeconds)}" else "Play",
-                    enabled = !model.busy) { model.play(false, native && allowNative) }
-                if (resume) OutlinedButton(onClick = { model.play(true, native && allowNative) }, enabled = !model.busy) {
-                    Text("Play from beginning")
-                }
-                if (edition != null && details.editions.size > 1) {
-                    Choice("Edition", edition.name, details.editions.map { it.name }, !model.busy) { selected ->
-                        model.choose(Selection(details.editions[selected].id, null, null))
-                    }
-                }
-                if (audio.isNotEmpty()) {
-                    Choice("Audio", audio.firstOrNull { it.index == chosen.audio }?.name ?: "Server default",
-                        listOf("Server default") + audio.map { it.name }, !model.busy) { selected ->
-                        model.choose(chosen.copy(audio = audio.getOrNull(selected - 1)?.index))
-                    }
-                }
-                if (subtitles.isNotEmpty()) {
-                    val selectedName = if (chosen.subtitle == -1) "Off"
-                    else subtitles.firstOrNull { it.index == chosen.subtitle }?.name ?: "Server default"
-                    Choice("Subtitles", selectedName, listOf("Server default", "Off") + subtitles.map { it.name },
-                        !model.busy) { selected ->
-                        model.choose(chosen.copy(subtitle = if (selected == 1) -1 else subtitles.getOrNull(selected - 2)?.index))
-                    }
-                }
-                TextButton(onClick = { downloadQualityOpen = true }, enabled = !model.busy) { Text("Save offline") }
-            } else if (!singleVideo) {
-                if (!details.offline && title.kind != "Person") {
-                    TextButton(onClick = { model.queueDownload() }, enabled = !model.busy) { Text("Save all offline") }
-                }
-                if (!details.offline && details.seriesDownloads != null) {
-                    TextButton(onClick = { automaticDownloadsOpen = true }, enabled = !model.busy) {
-                        Text("Automatic downloads")
-                    }
-                }
-                Text(when {
-                    title.kind in listOf("BoxSet", "Person") -> "Titles"
-                    details.children.firstOrNull()?.kind == "Season" -> "Seasons"
-                    else -> "Episodes"
-                },
-                    style = MaterialTheme.typography.titleLarge)
-                if (details.children.isEmpty()) Text("No titles to show", color = Secondary)
-                val displayed = if (title.kind == "BoxSet") details.children.take(visibleCollectionTitles)
-                    else details.children
-                for (child in displayed) {
-                    val download = if (details.offline) model.downloadedCopy(child) else null
-                    val offlineLabel = offlinePlaybackLabel(child, download, details.offline)
-                    Surface(
-                        color = Panel, shape = RoundedCornerShape(8.dp), onClick = { model.open(child) },
-                        enabled = !model.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) {
-                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(child.name, Modifier.weight(1f))
-                            if (offlineLabel != null) {
-                                Text(offlineLabel, color = Secondary, style = MaterialTheme.typography.labelSmall)
+            if (!details.offline || !singleVideo) item("options") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!details.offline) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (singleVideo || title.kind == "Series" || title.kind == "BoxSet") {
+                                TextButton(onClick = { model.favourite(title) }, enabled = !model.busy) {
+                                    Text(if (title.favourite) "Remove favourite" else "Favourite")
+                                }
+                            }
+                            if (singleVideo) {
+                                TextButton(onClick = { downloadQualityOpen = true }, enabled = !model.busy) { Text("Save offline") }
+                            } else if (title.kind != "Person") {
+                                TextButton(onClick = { model.queueDownload() }, enabled = !model.busy) { Text("Save all offline") }
+                            }
+                            if (details.seriesDownloads != null) {
+                                TextButton(onClick = { automaticDownloadsOpen = true }, enabled = !model.busy) {
+                                    Text("Automatic downloads")
+                                }
                             }
                         }
                     }
+                    if (singleVideo && !details.offline) {
+                        val chosen = model.selection
+                        val edition = details.editions.firstOrNull { it.id == chosen.edition } ?: details.editions.firstOrNull()
+                        val audio = edition?.tracks.orEmpty().filter { it.kind == "Audio" }
+                        val subtitles = edition?.tracks.orEmpty().filter { it.kind == "Subtitle" }
+                        if (edition != null && details.editions.size > 1) {
+                            Choice("Edition", edition.name, details.editions.map { it.name }, !model.busy) { selected ->
+                                model.choose(Selection(details.editions[selected].id, null, null))
+                            }
+                        }
+                        if (audio.isNotEmpty()) {
+                            Choice("Audio", audio.firstOrNull { it.index == chosen.audio }?.name ?: "Server default",
+                                listOf("Server default") + audio.map { it.name }, !model.busy) { selected ->
+                                model.choose(chosen.copy(audio = audio.getOrNull(selected - 1)?.index))
+                            }
+                        }
+                        if (subtitles.isNotEmpty()) {
+                            val selectedName = if (chosen.subtitle == -1) "Off"
+                            else subtitles.firstOrNull { it.index == chosen.subtitle }?.name ?: "Server default"
+                            Choice("Subtitles", selectedName, listOf("Server default", "Off") + subtitles.map { it.name },
+                                !model.busy) { selected ->
+                                model.choose(chosen.copy(subtitle = if (selected == 1) -1 else subtitles.getOrNull(selected - 2)?.index))
+                            }
+                        }
+                    } else if (!singleVideo) {
+                        Text(when {
+                            title.kind in listOf("BoxSet", "Person") -> "Titles"
+                            details.children.firstOrNull()?.kind == "Season" -> "Seasons"
+                            else -> "Episodes"
+                        }, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                        if (details.children.isEmpty()) Text("No titles to show", color = Secondary)
+                    }
+                }
+            }
+            if (!singleVideo) {
+                items(displayed.size) { index ->
+                    val child = displayed[index]
+                    val download = if (details.offline) model.downloadedCopy(child) else null
+                    DetailsChildRow(model, child, download, details.offline,
+                        offlinePlaybackLabel(child, download, details.offline))
                 }
                 if (displayed.size < details.children.size) {
-                    TextButton(onClick = { visibleCollectionTitles += 36 }, enabled = !model.busy) { Text("Load more") }
+                    item("more") {
+                        TextButton(onClick = { visibleCollectionTitles += 36 }, enabled = !model.busy) { Text("Load more") }
+                    }
                 }
             }
             if (!details.offline || !details.canPlayOffline || details.downloads.size > 1) {
-                for (copy in details.downloads) {
+                items(details.downloads.size) { index ->
+                    val copy = details.downloads[index]
                     OutlinedButton(onClick = { model.playDownload(copy) }, enabled = !model.busy) {
                         Text("${copy.playLabel()} · ${listOfNotNull(copy.edition, copy.quality).joinToString(" · ")}")
                     }
