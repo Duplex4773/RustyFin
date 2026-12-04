@@ -3,6 +3,18 @@ use crate::library_recency::LibraryRecency;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
+use crate::PickReason;
+
+struct ScoreParts {
+    quality: f64,
+    timing: f64,
+    taste_weight: f64,
+    genre: f64,
+    year: f64,
+    details: f64,
+    prior: f64,
+}
+
 const TASTE_WITHOUT_VOTES: f64 = 0.24;
 
 #[derive(Clone, Copy, Default)]
@@ -108,7 +120,7 @@ impl<'a> CatalogRanker<'a> {
         }
     }
 
-    pub(crate) fn score(&self, profile: &Profile, t: &Title, policy: QualityPolicy) -> f64 {
+    fn parts(&self, profile: &Profile, t: &Title, policy: QualityPolicy) -> ScoreParts {
         let prior = match t.kind {
             MediaKind::Movie => 7.2,
             MediaKind::Series => 6.8,
@@ -141,8 +153,57 @@ impl<'a> CatalogRanker<'a> {
         // Preserve credit, tag and country matches when the server supplies them.
         let details = profile.detail_similarity(t).clamp(-2.0, 2.0);
         let timing = self.recency.adjustment(t.library_added_at);
-        quality / 10.0
-            + timing
-            + taste_weight * (genre_lift / f64::from(n.max(1)) + year_lift + 0.5 * details)
+        ScoreParts {
+            quality,
+            timing,
+            taste_weight,
+            genre: genre_lift / f64::from(n.max(1)),
+            year: year_lift,
+            details: 0.5 * details,
+            prior,
+        }
+    }
+
+    pub(crate) fn score(&self, profile: &Profile, t: &Title, policy: QualityPolicy) -> f64 {
+        let p = self.parts(profile, t, policy);
+        p.quality / 10.0 + p.timing + p.taste_weight * (p.genre + p.year + p.details)
+    }
+
+    pub(crate) fn reason(
+        &self,
+        profile: &Profile,
+        t: &Title,
+        policy: QualityPolicy,
+    ) -> Option<PickReason> {
+        let p = self.parts(profile, t, policy);
+        // Compare the rating with the media-kind prior so a missing rating never
+        // earns a quality explanation. All five contributions are in score units.
+        let values = [
+            p.timing,
+            (p.quality - p.prior) / 10.0,
+            p.taste_weight * p.genre,
+            p.taste_weight * p.year,
+            p.taste_weight * p.details,
+        ];
+        let (axis, _) = values
+            .into_iter()
+            .enumerate()
+            .filter(|(_, value)| *value > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some(match axis {
+            0 => PickReason::LibraryTiming,
+            1 => PickReason::CommunityRating,
+            2 => PickReason::Genre(
+                t.features
+                    .genres
+                    .iter()
+                    .filter_map(|g| Some((g, self.genres.get(g.as_str())?)))
+                    .max_by(|a, b| a.1.total_cmp(b.1))?
+                    .0
+                    .clone(),
+            ),
+            3 => PickReason::ReleasePeriod(t.features.year?),
+            _ => PickReason::MetadataAffinity,
+        })
     }
 }

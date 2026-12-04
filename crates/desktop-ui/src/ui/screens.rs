@@ -672,6 +672,10 @@ impl Library {
                 )
             },
         );
+        let card = card.when_some(item.recommendation_reason.as_ref(), |card, reason| {
+            let caption = reason.caption();
+            card.tooltip(move |w, cx| Tooltip::new(caption.clone()).build(w, cx))
+        });
         card.on_click(cx.listener(move |s, _, w, cx| {
             if let Some(CoverOrigin::Discover(row, index)) = origin {
                 s.state.shelf = Some(row);

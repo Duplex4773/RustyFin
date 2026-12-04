@@ -94,7 +94,7 @@ impl Profile {
     ) {
         let fresh = items
             .into_iter()
-            .filter(|(i, t)| self.accepts(i, t))
+            .filter(|(i, t)| self.accepts(i, t) && i.evidence(now) != 0.0)
             .collect::<Vec<_>>();
         if fresh.is_empty() {
             return;
@@ -123,8 +123,11 @@ impl Profile {
         if !self.accepts(item, title) {
             return None;
         }
-        self.processed.insert(item.id.clone());
         let w = item.evidence(now);
+        if w == 0.0 {
+            return None;
+        }
+        self.processed.insert(item.id.clone());
         let mut add = |axis: Axis, key: &str, position: f64| {
             if key.is_empty() {
                 return;

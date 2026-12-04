@@ -69,6 +69,17 @@ impl Interaction {
         }
     }
 
+    /// Explicit positive intent with no indication that playback has started.
+    pub fn is_unwatched_intent(&self) -> bool {
+        (self.signal == Signal::Added && self.played != Some(true)
+            || self.signal.rated() && self.played == Some(false))
+            && !self.marked_watched
+            && self.play_count == 0
+            && self.watched_seconds == 0
+            && self.total_watched_seconds == 0
+            && self.last_watched.is_none()
+    }
+
     fn completion(&self) -> f64 {
         let played = self.marked_watched || self.play_count > 0;
         if self.duration_seconds == 0 {
@@ -111,7 +122,7 @@ impl Interaction {
             + if self.saved { 8.0 } else { 0.0 }
     }
 
-    /// Signed training evidence. Neutral completion can fall through to legacy buckets.
+    /// Signed training evidence. Explicit preferences take priority over inferred playback.
     pub fn evidence(&self, now: i64) -> f64 {
         let base = match self.signal {
             Signal::Removed => return 0.0,
@@ -121,13 +132,18 @@ impl Interaction {
             _ => {
                 let timed = self.duration_seconds > 0 && self.watched_seconds > 0;
                 let fraction = self.completion();
-                if timed && self.watched_seconds < 900 {
+                let finished =
+                    self.played == Some(true) || self.marked_watched || self.play_count > 0;
+                if !finished
+                    && (self.signal == Signal::InProgress && !timed
+                        || timed && self.watched_seconds < 900)
+                {
                     return 0.0;
                 }
-                if fraction >= 0.7 {
+                if finished || fraction >= 0.7 {
                     1.0
                 } else if timed && fraction < 0.3 {
-                    -0.2
+                    return 0.0;
                 } else if fraction < 0.4 && self.saved {
                     0.3
                 } else {

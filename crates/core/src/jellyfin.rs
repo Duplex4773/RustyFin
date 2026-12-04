@@ -163,6 +163,8 @@ pub struct Item {
     #[serde(skip)]
     pub featured_reason: Option<featured::Reason>,
     #[serde(skip)]
+    pub recommendation_reason: Option<recommendations::PickReason>,
+    #[serde(skip)]
     pub showcase_source: Option<String>,
     pub id: String,
     pub name: String,

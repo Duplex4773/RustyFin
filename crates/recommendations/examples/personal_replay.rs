@@ -6,16 +6,23 @@ use std::{
     fs,
     path::Path,
 };
+#[path = "personal_replay/mixed.rs"]
+mod mixed;
+#[path = "support/recent_match.rs"]
+mod recent_match;
+#[path = "personal_replay/text_similarity.rs"]
+mod text_similarity;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const DAY: i64 = 86400;
 struct Record {
     t: Title,
-    added: Option<i64>,
+    available_at: Option<i64>,
 }
 struct Event {
     id: String,
     time: i64,
     signal: Signal,
+    confirmed_unplayed: bool,
 }
 fn parse_kind(s: &str) -> Result<MediaKind> {
     match s {
@@ -30,7 +37,21 @@ fn keys(s: &str) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
-fn titles(dir: &Path) -> Result<Vec<Record>> {
+fn titles(dir: &Path, snapshot_ratings: bool) -> Result<Vec<Record>> {
+    let mut first_playable = HashMap::new();
+    match fs::read_to_string(dir.join("availability.tsv")) {
+        Ok(rows) => {
+            for line in rows.lines() {
+                let fields: Vec<_> = line.split('\t').collect();
+                let [kind, id, date] = fields.as_slice() else {
+                    return Err("expected kind, ID and playable arrival".into());
+                };
+                first_playable.insert((parse_kind(kind)?, id.to_string()), date.parse::<i64>()?);
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     let mut result = vec![];
     for row in fs::read_to_string(dir.join("titles.tsv"))?.lines() {
         let fields: Vec<_> = row.split('\t').collect();
@@ -53,7 +74,9 @@ fn titles(dir: &Path) -> Result<Vec<Record>> {
         let mut t = Title::new(*id, parse_kind(kind)?);
         t.features.year = year.parse::<u16>().ok().filter(|v| *v > 0);
         t.features.minutes = runtime.parse::<u32>().ok().filter(|v| *v > 0);
-        t.rating = rating.parse().ok();
+        if snapshot_ratings {
+            t.rating = rating.parse().ok();
+        }
         t.features.genres = keys(genres);
         t.features.keywords = keys(tags);
         t.features.cast = keys(cast);
@@ -61,7 +84,14 @@ fn titles(dir: &Path) -> Result<Vec<Record>> {
         t.features.countries = keys(countries);
         let added = added.parse::<i64>().ok().filter(|s| *s > 0);
         t.library_added_at = added;
-        result.push(Record { t, added });
+        let available_at = added.map(|time| {
+            first_playable
+                .get(&(t.kind, t.id.clone()))
+                .copied()
+                .unwrap_or(time)
+                .max(time)
+        });
+        result.push(Record { t, available_at });
     }
     Ok(result)
 }
@@ -75,15 +105,18 @@ fn events(dir: &Path, kind: MediaKind) -> Result<Vec<Event>> {
         if parse_kind(f[0])? != kind {
             continue;
         }
-        let signal = match f.get(3).copied().unwrap_or("watched") {
+        let action = f.get(3).copied().unwrap_or("watched");
+        let signal = match action {
             "watched" => Signal::Watched,
-            "favourite" => Signal::Loved,
+            "favourite" | "unwatched-favourite" => Signal::Loved,
+            "saved" => Signal::Added,
             _ => return Err("unknown event".into()),
         };
         result.push(Event {
             id: f[1].to_owned(),
             time: f[2].parse()?,
             signal,
+            confirmed_unplayed: action == "unwatched-favourite",
         });
     }
     result.sort_by_key(|e| e.time);
@@ -101,11 +134,44 @@ fn metrics(row: &[&Title], truth: &HashSet<&str>, k: usize) -> (usize, f64) {
     }
     (hits, dcg / (0..k.min(truth.len())).map(gain).sum::<f64>())
 }
+
+fn history(log: &[Event], kind: MediaKind, cutoff: i64) -> Vec<Interaction> {
+    let mut items = BTreeMap::new();
+    for e in log.iter().take_while(|e| e.time < cutoff) {
+        let h = items
+            .entry(e.id.as_str())
+            .or_insert_with(|| Interaction::new(&e.id, kind, e.signal));
+        match e.signal {
+            Signal::Watched => {
+                if h.signal == Signal::Added {
+                    h.signal = Signal::Watched;
+                }
+                h.played = Some(true);
+                h.play_count = 1;
+                h.last_watched = Some(e.time);
+            }
+            Signal::Loved => {
+                h.signal = Signal::Loved;
+                if e.confirmed_unplayed && h.last_watched.is_none() {
+                    h.played = Some(false);
+                }
+            }
+            Signal::Added => h.saved = true,
+            _ => unreachable!("unsupported replay event"),
+        }
+    }
+    items.into_values().collect()
+}
 fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if !(2..=3).contains(&args.len()) {
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let snapshot_ratings = args.last().is_some_and(|s| s == "--snapshot-ratings");
+    if snapshot_ratings {
+        args.pop();
+    }
+    if !(2..=4).contains(&args.len()) {
         return Err(
-            "usage: personal_replay <directory> <validation|test> [midnight|at-play]".into(),
+            "usage: personal_replay <directory> <validation|test> [midnight|at-play] [mixed] [--snapshot-ratings]"
+                .into(),
         );
     }
     let part = args[1].to_str().ok_or("invalid split")?;
@@ -121,7 +187,13 @@ fn main() -> Result<()> {
         return Err("unknown timing".into());
     }
     let dir = Path::new(&args[0]);
-    let all = titles(dir)?;
+    if let Some(mode) = args.get(3) {
+        if mode != "mixed" {
+            return Err("unknown shelf".into());
+        }
+        return mixed::run(dir, part, timing, snapshot_ratings);
+    }
+    let all = titles(dir, snapshot_ratings)?;
     println!(
         "kind,split,query,model,previous_titles,candidates,targets,hits10,ndcg10,hits24,ndcg24,retained_ranker_hits24"
     );
@@ -129,7 +201,7 @@ fn main() -> Result<()> {
         let log = events(dir, kind)?;
         let mut visited = HashSet::new();
         let mut cutoffs: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
-        for e in &log {
+        for e in log.iter().filter(|e| e.signal == Signal::Watched) {
             if visited.insert(e.id.as_str()) {
                 let cutoff = if timing == "at-play" {
                     e.time
@@ -142,7 +214,7 @@ fn main() -> Result<()> {
         let added: HashMap<_, _> = all
             .iter()
             .filter(|r| r.t.kind == kind)
-            .map(|r| (r.t.id.as_str(), r.added))
+            .map(|r| (r.t.id.as_str(), r.available_at))
             .collect();
         let mut queries = vec![];
         for (cutoff, targets) in cutoffs {
@@ -163,42 +235,44 @@ fn main() -> Result<()> {
             if (index < boundary) != (part == "validation") {
                 continue;
             }
-            let mut hist: BTreeMap<&str, Interaction> = BTreeMap::new();
-            for e in log.iter().take_while(|e| e.time < cutoff) {
-                let h = hist
-                    .entry(&e.id)
-                    .or_insert_with(|| Interaction::new(&e.id, kind, e.signal));
-                if e.signal == Signal::Loved {
-                    h.signal = Signal::Loved;
-                } else {
-                    h.played = Some(true);
-                    h.play_count = 1;
-                    h.last_watched = Some(e.time);
-                }
-            }
+            let h = history(&log, kind, cutoff);
+            let excluded: HashSet<_> = h
+                .iter()
+                .filter(|i| !i.is_unwatched_intent())
+                .map(|i| i.id.as_str())
+                .collect();
             let titles: Vec<_> = all
                 .iter()
-                .filter(|r| r.t.kind == kind && r.added.is_some_and(|s| s < cutoff))
+                .filter(|r| r.t.kind == kind && r.available_at.is_some_and(|s| s < cutoff))
                 .map(|r| r.t.clone())
                 .collect();
             let mut newest: Vec<_> = titles
                 .iter()
-                .filter(|t| !hist.contains_key(t.id.as_str()))
+                .filter(|t| !excluded.contains(t.id.as_str()))
                 .collect();
-            newest.sort_by_key(|t| std::cmp::Reverse(added[t.id.as_str()]));
+            newest.sort_by_key(|t| std::cmp::Reverse(t.library_added_at));
             let previous = titles.len() - newest.len();
-            let h: Vec<_> = hist.into_values().collect();
             let c = Catalog::new(kind, &titles, &h, cutoff, Default::default());
             let related = Neighbours::new();
             let ranked = c.top_picks(&related, 24);
             let blend = c.top_picks_for_personal_additions(&related, 24);
+            let mut recent_ranker = ranked.clone();
+            let mut recent_blend = blend.clone();
+            recent_match::rerank_recent_match(&mut recent_ranker, &titles, &h, 24);
+            recent_match::rerank_recent_match(&mut recent_blend, &titles, &h, 24);
             let original_hits: HashSet<_> = ranked
                 .iter()
                 .take(24)
                 .map(|t| t.id.as_str())
                 .filter(|id| truth.contains(id))
                 .collect();
-            for (name, row) in [("ranker", &ranked), ("newest", &newest), ("blend", &blend)] {
+            for (name, row) in [
+                ("ranker", &ranked),
+                ("newest", &newest),
+                ("blend", &blend),
+                ("ranker_recent_match", &recent_ranker),
+                ("blend_recent_match", &recent_blend),
+            ] {
                 let (a, b) = metrics(row, &truth, 10);
                 let (d, e) = metrics(row, &truth, 24);
                 let retained = row
@@ -215,4 +289,42 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_replay_drops_undated_ratings_and_waits_for_playability() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "personal-replay-schema-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let input = dir.join("titles.tsv");
+        let availability = dir.join("availability.tsv");
+        fs::write(
+            &input,
+            [
+                "Series", "one", "100", "2000", "9.5", "40", "genre", "", "", "", "",
+            ]
+            .join("\t"),
+        )
+        .unwrap();
+        fs::write(&availability, "Series\tone\t150\n").unwrap();
+        let strict = titles(&dir, false).unwrap();
+        let sensitivity = titles(&dir, true).unwrap();
+        fs::remove_file(input).unwrap();
+        fs::remove_file(availability).unwrap();
+        fs::remove_dir(dir).unwrap();
+        assert_eq!(strict[0].t.rating, None);
+        assert_eq!(sensitivity[0].t.rating, Some(9.5));
+        assert_eq!(strict[0].t.library_added_at, Some(100));
+        assert_eq!(strict[0].available_at, Some(150));
+    }
 }

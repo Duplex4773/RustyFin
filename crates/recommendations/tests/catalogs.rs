@@ -176,9 +176,15 @@ fn source_order_profile_reranking_and_exclusions() {
         .to_vec(),
     )]
     .into();
-    assert_eq!(ids(&c.because(&history[0], &related, 10)), ["b", "a"]);
-    assert_eq!(ids(&c.from_rated(Signal::Loved, &related, 10)), ["a", "b"]);
-    assert_eq!(ids(&c.top_picks(&related, 10)), ["a", "b"]);
+    assert_eq!(
+        ids(&c.because(&history[0], &related, 10)),
+        ["b", "a", "saved"]
+    );
+    assert_eq!(
+        ids(&c.from_rated(Signal::Loved, &related, 10)),
+        ["saved", "a", "b"]
+    );
+    assert_eq!(ids(&c.top_picks(&related, 10)), ["saved", "a", "b"]);
     assert!(c.from_rated(Signal::Liked, &related, 10).is_empty());
     assert!(c.because(&history[3], &related, 10).is_empty());
 }
@@ -344,7 +350,7 @@ fn an_unplayed_favourite_can_seed_discovery_but_cannot_be_a_rewatch() {
         ..Interaction::new("saved", MOVIE, Signal::Loved)
     }];
     let c = Catalog::new(MOVIE, &titles, &history, NOW, Default::default());
-    assert_eq!(ids(&c.top_picks(&Neighbours::new(), 10)), ["new"]);
+    assert_eq!(ids(&c.top_picks(&Neighbours::new(), 10)), ["saved", "new"]);
     assert!(c.rewatch(10, &mut StdRng::seed_from_u64(4)).is_empty());
 }
 
@@ -432,4 +438,93 @@ fn an_explicit_dislike_cannot_seed_recommendations_themes_or_rewatches() {
     assert!(c.top_picks(&related, 10).is_empty());
     assert!(c.profile.themes(&mut rng).is_empty());
     assert!(c.rewatch(10, &mut rng).is_empty());
+}
+
+#[test]
+fn explanations_follow_the_actual_mode_and_only_claim_positive_evidence() {
+    use rustyfin_recommendations::PickReason;
+    let mut titles = vec![title("seed", "crime", 7.2), title("rare", "crime", 7.2)];
+    for i in 0..14 {
+        let mut other = title(&i.to_string(), "comedy", 6.0);
+        other.library_added_at = Some(NOW - i);
+        titles.push(other);
+    }
+    let history = [Interaction::new("seed", MOVIE, Signal::Loved)];
+    let catalog = Catalog::new(MOVIE, &titles, &history, NOW, Default::default());
+    let related = Neighbours::new();
+    let picks = catalog.explained_top_picks(&related, 24, false);
+    assert_eq!(picks[0].reason, Some(PickReason::Genre("crime".into())));
+    let blended = catalog.explained_top_picks(&related, 24, true);
+    assert!(
+        blended[..3]
+            .iter()
+            .all(|p| p.reason == Some(PickReason::NewLibraryAddition))
+    );
+    assert_eq!(blended[3].reason, picks[0].reason);
+    assert_eq!(
+        blended
+            .iter()
+            .map(|p| p.title.id.as_str())
+            .collect::<Vec<_>>(),
+        ids(&catalog.top_picks_for_personal_additions(&related, 24))
+    );
+}
+
+#[test]
+fn interrupted_only_profile_uses_cold_start_and_keeps_resume_separate() {
+    let mut interrupted = title("resume", "crime", 7.0);
+    interrupted.library_added_at = Some(NOW);
+    let mut unwatched = title("next", "comedy", 7.0);
+    unwatched.library_added_at = Some(NOW - 1);
+    let titles = [interrupted, unwatched];
+    let history = [Interaction {
+        watched_seconds: 1200,
+        duration_seconds: 6000,
+        played: Some(false),
+        ..Interaction::new("resume", MOVIE, Signal::InProgress)
+    }];
+    let catalog = Catalog::new(MOVIE, &titles, &history, NOW, Default::default());
+    assert!(catalog.top_seeds().is_empty());
+    assert_eq!(catalog.profile.processed_count(), 0);
+    assert_eq!(
+        ids(&catalog.top_picks_for_personal_additions(&Neighbours::new(), 24)),
+        ["next"]
+    );
+}
+
+#[test]
+fn a_finished_short_film_survives_a_more_recent_interruption_and_profile_cap() {
+    let titles = [
+        title("short", "animation", 7.0),
+        title("resume", "crime", 7.0),
+        title("new", "animation", 7.0),
+    ];
+    let history = [
+        Interaction {
+            played: Some(true),
+            duration_seconds: 480,
+            watched_seconds: 480,
+            last_watched: Some(NOW - 86_400),
+            ..Interaction::new("short", MOVIE, Signal::Watched)
+        },
+        Interaction {
+            played: Some(false),
+            duration_seconds: 6000,
+            watched_seconds: 480,
+            last_watched: Some(NOW),
+            ..Interaction::new("resume", MOVIE, Signal::InProgress)
+        },
+    ];
+    let catalog = Catalog::new(
+        MOVIE,
+        &titles,
+        &history,
+        NOW,
+        Options {
+            profile_limit: Some(1),
+            ..Default::default()
+        },
+    );
+    assert_eq!(catalog.top_seeds()[0].id, "short");
+    assert_eq!(ids(&catalog.top_picks(&Neighbours::new(), 24)), ["new"]);
 }

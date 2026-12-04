@@ -1,8 +1,8 @@
 use super::{Item, Page, Server, Shelf, ShelfKind, federation::copies, read};
 use crate::preferences::{HomePreferences, RecommendationMode};
 use anyhow::{Context, Result, ensure};
-pub use rustyfin_recommendations::MediaKind;
 use rustyfin_recommendations::{Features, Interaction, Signal, Title};
+pub use rustyfin_recommendations::{MediaKind, PickReason};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -96,12 +96,23 @@ fn minutes(ticks: Option<u64>) -> Option<u32> {
 struct Evidence {
     favourite: bool,
     rating: Option<f64>,
+    episode_rating: Option<f64>,
     played: bool,
     count: u32,
     position: u64,
     duration: u64,
     title_played: Option<bool>,
     latest: Option<i64>,
+}
+
+// Jellyfin provides no per-edition rating timestamp. An explicit dislike
+// dominates conflicting aliases. For other votes retain the strongest approval.
+fn combined_rating(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) if a.min(b) <= 4.0 => Some(a.min(b)),
+        (Some(a), Some(b)) => Some(a.max(b)),
+        _ => a.or(b),
+    }
 }
 
 impl Evidence {
@@ -114,7 +125,12 @@ impl Evidence {
             (Some(false), None) => Some(1.0),
             (_, numeric) => numeric.map(|r| r.max(1.0)),
         };
-        self.rating = self.rating.or(rating);
+        let target = if episode {
+            &mut self.episode_rating
+        } else {
+            &mut self.rating
+        };
+        *target = combined_rating(*target, rating);
         let count = data.play_count.unwrap_or(0);
         let played = data.played.unwrap_or(count > 0);
         if !episode && let Some(completed) = data.played {
@@ -136,7 +152,8 @@ impl Evidence {
 
     fn merge(&mut self, other: &Self) {
         self.favourite |= other.favourite;
-        self.rating = self.rating.or(other.rating);
+        self.rating = combined_rating(self.rating, other.rating);
+        self.episode_rating = combined_rating(self.episode_rating, other.episode_rating);
         self.played |= other.played;
         if let Some(played) = other.title_played {
             self.title_played = Some(self.title_played.unwrap_or(false) || played);
@@ -152,6 +169,7 @@ impl Evidence {
     fn interaction(&self, title: &Title, liked: bool) -> Option<Interaction> {
         let rating = self
             .rating
+            .or(self.episode_rating)
             .map(|r| Signal::from_history(Some(r), self.count));
         let signal = if rating == Some(Signal::Disliked) {
             Signal::Disliked
@@ -195,6 +213,7 @@ struct Snapshot {
     index: HashMap<String, usize>,
     evidence: Vec<Evidence>,
     denied: HashSet<String>,
+    watch_later: std::collections::BTreeSet<String>,
     episode_runtime: Vec<Option<u64>>,
     episode_count: Vec<u32>,
 }
@@ -246,6 +265,7 @@ impl Snapshot {
             index,
             evidence,
             denied,
+            watch_later: Default::default(),
             episode_runtime: vec![None; len],
             episode_count: vec![0; len],
         }
@@ -269,6 +289,11 @@ impl Snapshot {
     }
 
     fn history(&self, prefs: &HomePreferences, origin: &str) -> Vec<Interaction> {
+        let saved: HashSet<_> = self
+            .watch_later
+            .iter()
+            .filter_map(|id| self.index.get(id))
+            .collect();
         let liked: HashSet<_> = prefs
             .featured
             .more_like
@@ -281,23 +306,32 @@ impl Snapshot {
             .iter()
             .zip(&self.evidence)
             .enumerate()
-            .filter_map(|(i, (t, e))| e.interaction(t, liked.contains(&i)))
+            .filter_map(|(i, (t, e))| {
+                let saved = saved.contains(&i);
+                let mut interaction = e
+                    .interaction(t, liked.contains(&i))
+                    .or_else(|| saved.then(|| Interaction::new(&t.id, t.kind, Signal::Added)))?;
+                interaction.saved |= saved;
+                Some(interaction)
+            })
             .collect()
     }
 
     fn resolve(&self, ranked: Vec<&Title>) -> Vec<Item> {
         ranked
             .into_iter()
-            .filter_map(|t| {
-                let group = &self.groups[*self.index.get(&t.id)?];
-                let mut editions = std::iter::once(group)
-                    .chain(&group.copies)
-                    .filter(|i| available(i));
-                let mut primary = editions.next()?.clone();
-                primary.copies = editions.cloned().collect();
-                Some(primary)
-            })
+            .filter_map(|t| self.playable(t))
             .collect()
+    }
+
+    fn playable(&self, t: &Title) -> Option<Item> {
+        let group = &self.groups[*self.index.get(&t.id)?];
+        let mut editions = std::iter::once(group)
+            .chain(&group.copies)
+            .filter(|i| available(i));
+        let mut primary = editions.next()?.clone();
+        primary.copies = editions.cloned().collect();
+        Some(primary)
     }
 
     // Similar is also user-scoped. A newly arrived title or an alternate provider
@@ -322,6 +356,7 @@ impl Snapshot {
         let mut all = self.groups.clone();
         all.extend(extra);
         let mut extended = Self::new(self.kind, all);
+        extended.watch_later.clone_from(&self.watch_later);
         for (old, title) in self.titles.iter().enumerate() {
             if self.episode_count[old] == 0 {
                 continue;
@@ -395,6 +430,7 @@ impl Server {
         let mut items = Vec::new();
         self.recommendation_pages(jellyfin_type(kind), FIELDS, cancelled, |i| items.push(i))?;
         let mut snapshot = Snapshot::new(kind, items);
+        snapshot.watch_later = self.watch_later().unwrap_or_default();
         if kind == MediaKind::Series {
             self.recommendation_pages("Episode", "", cancelled, |i| snapshot.episode(i))?;
         }

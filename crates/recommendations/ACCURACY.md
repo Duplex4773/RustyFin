@@ -1,5 +1,38 @@
 # Predicting which movies a viewer will like
 
+## December 2026 decision
+
+Keep the current personal-additions order for a viewer who intentionally adds titles to watch. On this single account the incumbent was the strongest of the personalised, global newest-first and validation-selected age-weighted methods below. Predictions used a shared shelf size, withheld the future movie/series label, and omitted both vote counts and present-day community ratings. The snapshot cannot establish what the community rating was at a past cutoff. Hits count the held-out targets present in the shelf. NDCG rewards earlier positions.
+
+| Mixed shelf, immediately before the recorded play | Hits@10 of 16 | Hits@24 of 16 | NDCG@10 | NDCG@24 |
+| --- | ---: | ---: | ---: | ---: |
+| Personalised, alternating kinds | 6 | 7 | .226 | .241 |
+| Global newest eligible additions | 5 | 7 | .218 | .246 |
+| Current personal-additions blend, alternating kinds | **7** | **8** | **.263** | **.278** |
+| Validation-selected age-weighted blend | 6 | 8 | .239 | .268 |
+
+At midnight UTC, 11 held-out targets were already available. The current blend recovered 6 at ten and 6 at 24, versus 3 and 5 for newest-first. The age-weighted method recovered 4 and 6, and lowered NDCG@10 from .289 to .184. The age rule was frozen on the original validation snapshot and also led the fixed-membership variants when validation was repeated without undated ratings. The paired daily-bootstrap 95% intervals for the change in NDCG@10 were [−.094, +.054] at play and [−.197, −.029] at midnight. These timing modes overlap. Only one eligible discovery in the refreshed history occurred after the previous evaluation period. A gain on these windows cannot establish future lift.
+
+| Frozen recent-title similarity challenger | Evaluated users | Incumbent NDCG@10, no votes | Challenger | Paired difference, 95% interval |
+| --- | ---: | ---: | ---: | --- |
+| MovieLens 100K | 94 | .0438 | .0518 | +.00806 [+.00299, +.01441] |
+| MovieLens 1M transfer | 1,114 | .0600 | .0590 | −.00097 [−.00293, +.00096] |
+
+The same rule improved 100K with votes and gave an inconclusive result on 1M with votes. It preserved top-24 membership by construction. Applying it within each kind on the personal at-play replay retained seven top-ten hits in aggregate, gained one and lost one, and lowered mixed NDCG@10 from .263 to .208. In the strict at-play validation, the incumbent reached .352 NDCG@10, plot TF-IDF .319, and tag TF-IDF .348. Almost every current title had a synopsis. Text coverage alone did not improve this last-watch reranker. None became the default. These experiments used local data and added no inference dependencies.
+
+Two production changes have different evidence. An unstarted positive title with no matching metadata was previously unretrievable. A regression fixture now verifies that its eligible playable copy appears with the right reason and disappears after playback starts. The refreshed account had no unplayed favourite with a timestamped later outcome for estimating accuracy lift from this fix. Separately, bounded selection cut isolated median refresh time at 50,000 titles from 48.42 ms to 23.45 ms with identical order for all tested warm and cold reserves. Interleaved runs on the final tree confirmed 24.41–25.90 ms against 50.33–51.06 ms at baseline.
+
+- [MovieLens baselines, retrieval, signal ablations and transfer](MOVIELENS.md)
+- [Personal mixed-shelf replay](PERSONAL_REPLAY.md)
+- [Synthetic stress tests, CPU and peak working set](RESEARCH.md)
+- [Engine audit and research priorities](AUDIT.md)
+- [Proposed opt-in exposure experiment](LOCAL_EVALUATION.md)
+
+## Earlier evaluation protocol
+
+The figures below reproduce the earlier protocol. Its 632-user evaluation and the stricter global chronological benchmark above use different populations and evaluation windows.
+
+
 The standalone crate ranks Top Picks and recommendations from loved or liked seeds using the viewer's history relative to the accessible library. If drama describes most of the library, watching dramas provides little evidence of a preference. A viewer who repeatedly chooses mysteries from a library with few mysteries provides a stronger signal. Release years contribute similarly, with nearby years sharing evidence across decade boundaries.
 
 The ranker smooths each feature with eight library-equivalent observations. Release-year weights fall linearly to zero at a distance of eight years. When vote counts are available, community scores are averaged with a 20-vote prior. The taste weight interpolates from 0.24 to 0.05 as vote-count coverage increases. Credits, tags and countries still contribute when the server supplies them. Explicit ratings of 1–4 on a ten-point scale map to `Disliked`, carry negative profile evidence, and are ineligible as positive seeds.
@@ -31,7 +64,7 @@ The research comparison included content-based nearest neighbours using genre an
 2. Run the example from the RustyFin checkout, supplying the extracted directory. It writes one CSV row per viewer and signal configuration.
 
 ```powershell
-cargo run --release --locked --manifest-path crates/recommendations/Cargo.toml --example accuracy_replay -- C:/data/ml-100k > scores.csv
+cargo run --release --locked --manifest-path crates/recommendations/Cargo.toml --example accuracy_replay -- target/recommendation-evaluation/movielens/ml-100k > scores.csv
 ```
 
 3. To reproduce the table, average each metric per configuration over evaluation viewers. Hash the decimal user ID as UTF-8 with SHA-256 and interpret its first four bytes as a little-endian unsigned integer. A remainder of zero modulo three assigns a viewer to model selection (279 viewers). The other two remainders assign evaluation viewers (632). The example also runs against the earlier crate API for a paired comparison.
@@ -52,8 +85,8 @@ The `personal_replay` example accepts local, headerless, UTF-8 TSV files. Opaque
 - `events.tsv` has media kind, canonical title ID, UTC Unix seconds, and an optional `watched` or `favourite` event type. `watched` is the default. Collapse episodes to the series ID and coalesce alternate editions by provider identity. Include a favourite event only when the time of that action is known. A snapshot's favourite flag alone cannot establish that it preceded a historical cutoff.
 
 ```powershell
-cargo run --locked --release --manifest-path crates/recommendations/Cargo.toml --example personal_replay -- C:/data/private-replay validation
-cargo run --locked --release --manifest-path crates/recommendations/Cargo.toml --example personal_replay -- C:/data/private-replay test
+cargo run --locked --release --manifest-path crates/recommendations/Cargo.toml --example personal_replay -- target/recommendation-evaluation/personal validation --snapshot-ratings
+cargo run --locked --release --manifest-path crates/recommendations/Cargo.toml --example personal_replay -- target/recommendation-evaluation/personal test --snapshot-ratings
 ```
 
 By default each query ranks titles present before midnight UTC, excluding the viewer's earlier known interactions. Its targets are newly observed titles that day. Passing `at-play` after `test` or `validation` instead takes the snapshot immediately before the recorded event, so the library can include same-day additions. Events with identical timestamps share a cutoff. Availability and training both require timestamps strictly earlier than the cutoff. Four earlier catalog titles with interactions are required. In each timing mode the earliest 60% of eligible cutoffs, rounded down separately for movies and series, form the selection set. The remaining cutoffs form the evaluation set. The program reports hits and NDCG at 10 and 24 for all three methods, plus the number of original personalised top-24 hits each method retained. All methods share the same snapshot, cutoff, watch exclusions and empty provider-neighbour map.

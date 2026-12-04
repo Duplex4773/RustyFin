@@ -42,7 +42,10 @@ mod profile;
 mod ranker;
 mod theme;
 
-pub use catalog::{Catalog, DiscoveryStyle, Neighbours, Options, QualityPolicy, interleave};
+pub use catalog::{
+    Catalog, DiscoveryStyle, ExplainedPick, Neighbours, Options, PickReason, QualityPolicy,
+    interleave,
+};
 pub use history::{Interaction, Signal, sample};
 pub use profile::{Axis, Profile};
 pub use theme::{Constraint, Theme};

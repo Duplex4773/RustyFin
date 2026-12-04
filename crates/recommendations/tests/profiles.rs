@@ -15,12 +15,12 @@ fn close(actual: f64, expected: f64) {
 }
 
 // Golden outputs from the reference Python methods, using UTC midnight on 2025-01-01.
-// Includes a repeat watch, an undated like, an abandonment, and a producer/director match.
+// Includes a repeat watch, an undated like, an interrupted film, and a producer/director match.
 #[test]
 fn numeric_reference_fixture() {
     for (kind, expected_final) in [
-        (MediaKind::Movie, 2.5848111624189616),
-        (MediaKind::Series, 2.5804111624189616),
+        (MediaKind::Movie, 2.6818031152758146),
+        (MediaKind::Series, 2.677403115275815),
     ] {
         let history = [
             Interaction {
@@ -47,7 +47,7 @@ fn numeric_reference_fixture() {
         let vals = [
             (88.195919791379, 0.9196986029286058),
             (40.5, 0.75),
-            (32.0, -0.2),
+            (32.0, 0.0),
         ];
         for (i, (interest, evidence)) in history.iter().zip(vals) {
             close(i.interest(NOW), interest);
@@ -98,15 +98,15 @@ fn numeric_reference_fixture() {
         for (axis, key, expected) in [
             (Axis::Genre, "1", 1.462532474808622),
             (Axis::Genre, "2", 1.4298694563345042),
-            (Axis::Genre, "3", 0.25007461427911337),
+            (Axis::Genre, "3", 0.4138643713178726),
             (Axis::Genre, "4", 0.0),
-            (Axis::Genre, "5", -0.144),
+            (Axis::Genre, "5", 0.),
             (Axis::Keyword, "9", 1.2498033035803628),
             (Axis::Cast, "7", 1.3413592036286657),
-            (Axis::Director, "12", 1.46804534775916),
-            (Axis::Country, "US", 0.21590958087858175),
-            (Axis::Era, "1990s", 0.4318191617571635),
-            (Axis::Runtime, "short", 0.2308752926027686),
+            (Axis::Director, "12", 1.6068899617461812),
+            (Axis::Country, "US", 0.27590958087858175),
+            (Axis::Era, "1990s", 0.5518191617571635),
+            (Axis::Runtime, "short", 0.27590958087858175),
         ] {
             close(p.raw(axis, key), expected);
         }
@@ -125,7 +125,7 @@ fn numeric_reference_fixture() {
             popularity: Some(50.0),
             ..Title::new("x", kind)
         };
-        close(p.similarity(&t), 3.025469042102548);
+        close(p.similarity(&t), 3.1514326172413183);
         close(
             QualityPolicy::VoteBand(DiscoveryStyle::Balanced).score(&p, &t),
             expected_final,
@@ -142,8 +142,8 @@ fn partial_progress_boundaries_missing_dates_and_manual_watches() {
     };
     for (seconds, weight) in [
         (899, 0.0),
-        (900, -0.2),
-        (1799, -0.2),
+        (900, 0.0),
+        (1799, 0.0),
         (1800, 0.5),
         (4199, 0.5),
         (4200, 1.0),
@@ -230,10 +230,10 @@ fn all_negative_feature_values_keep_their_magnitude_and_strong_scores_cap() {
         duration_seconds: 6000,
         watched_seconds: 1000,
         last_watched: Some(NOW),
-        ..Interaction::new("x", k, Signal::InProgress)
+        ..Interaction::new("x", k, Signal::Disliked)
     };
     let p = Profile::build(k, [(&i, &t)], NOW);
-    close(p.similarity(&t), -0.2 * 0.9 * 0.9);
+    close(p.similarity(&t), -0.9 * 0.9);
     let pairs: Vec<_> = (0..100)
         .map(|n| {
             let mut title = t.clone();

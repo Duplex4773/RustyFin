@@ -16,6 +16,8 @@ Windows x64 exposes **Check for updates** under **Settings → App updates**. Af
 
 ## Discover and Details appearance
 
+On desktop, hovering over a Top Pick shows the shared ranking reason when available. Changing Watch Later refreshes the owning profile's movie or series picks. [Shared recommendation API](../recommendations/ORCHESTRATOR.md)
+
 **Settings → Appearance → Featured background** applies to Discover and the banners on movie, TV show and collection Details. It is saved per profile and included in settings backups. **OLED Black** is the default. **Artwork Halo** adds local colour while keeping a black perimeter. **Artwork Wash** blends colours across the banner. Each banner uses its own artwork. Both colour modes fall back to black when there is no usable artwork colour.
 
 **Artwork colour intensity** adjusts Halo and Wash with **Subtle**, **Vivid** or **Bold** and is saved with the same profile. **Reduce motion** disables poster transitions, featured motion, season slides and playback menu motion.

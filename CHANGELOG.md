@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.90 - 2026-12-04
+
+- Discover can recommend an unwatched favourite or Watch Later title, including an alternate playable edition. Short, interrupted playback no longer counts against similar titles.
+- Hover over a Top Pick to see the evidence behind it when available. Personal additions mode also finds the newest eligible titles with less work on large libraries.
+
 ## 0.1.89 - 2026-12-04
 
 - Detect an offline Jellyfin server when the connection closes before the library probe receives a response.

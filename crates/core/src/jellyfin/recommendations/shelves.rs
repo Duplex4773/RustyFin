@@ -120,6 +120,72 @@ impl Snapshot {
             history.iter().find(|h| &h.id == canonical)
         });
         let mut rows = Vec::new();
+        if picks {
+            let ranked = catalog.explained_top_picks(
+                &related,
+                24,
+                prefs.recommendations == RecommendationMode::PersonalAdditions,
+            );
+            let mut heading = None;
+            let mut items: Vec<_> = ranked
+                .into_iter()
+                .filter_map(|pick| {
+                    let mut item = source.playable(pick.title)?;
+                    item.recommendation_reason = pick.reason;
+                    Some(item)
+                })
+                .collect();
+            if items.is_empty() {
+                let mut titles: Vec<_> = source
+                    .titles
+                    .iter()
+                    .zip(&source.groups)
+                    .filter(|(_, group)| {
+                        std::iter::once(*group).chain(&group.copies).any(available)
+                    })
+                    .map(|(title, _)| title)
+                    .collect();
+                titles.sort_by_key(|t| std::cmp::Reverse(t.library_added_at));
+                let fallback = catalog.fallback(
+                    &titles.into_iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+                    LIMIT * 3,
+                );
+                heading = Some("Unwatched in Your Library".to_owned());
+                items = source.resolve(fallback);
+                for item in &mut items {
+                    item.recommendation_reason = Some(PickReason::UnwatchedLibraryFallback);
+                }
+            }
+            // Per-kind and mixed views consume the same ranked reserve.
+            if !items.is_empty() {
+                let kind = per_kind(self.kind);
+                if enabled(kind) {
+                    if enabled(TopPicks) {
+                        rows.push(Shelf {
+                            kind: TopPicks,
+                            custom_heading: heading.clone(),
+                            items: items.clone(),
+                        });
+                    }
+                    let media = if self.kind == MediaKind::Movie {
+                        "Movies"
+                    } else {
+                        "Shows"
+                    };
+                    rows.push(Shelf {
+                        kind,
+                        custom_heading: heading.map(|_| format!("Unwatched {media}")),
+                        items,
+                    });
+                } else {
+                    rows.push(Shelf {
+                        kind: TopPicks,
+                        custom_heading: heading,
+                        items,
+                    });
+                }
+            }
+        }
         let mut push = |kind, custom_heading, ranked| {
             let items = source.resolve(ranked);
             if !items.is_empty() {
@@ -130,43 +196,6 @@ impl Snapshot {
                 });
             }
         };
-        if picks {
-            let mut ranked = if prefs.recommendations == RecommendationMode::PersonalAdditions {
-                catalog.top_picks_for_personal_additions(&related, 24)
-            } else {
-                catalog.top_picks(&related, 24)
-            };
-            let mut heading = None;
-            if ranked.is_empty() {
-                let mut titles: Vec<_> = source.titles.iter().collect();
-                titles.sort_by_key(|t| std::cmp::Reverse(t.library_added_at));
-                ranked = catalog.fallback(
-                    &titles.into_iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
-                    LIMIT * 3,
-                );
-                heading = Some("Unwatched in Your Library".to_owned());
-            }
-            // Per-kind and mixed views consume the same ranked reserve.
-            if enabled(TopPicks) {
-                push(TopPicks, heading.clone(), ranked.clone());
-            }
-            if enabled(per_kind(self.kind)) {
-                push(
-                    per_kind(self.kind),
-                    heading.map(|_| {
-                        format!(
-                            "Unwatched {}",
-                            if self.kind == MediaKind::Movie {
-                                "Movies"
-                            } else {
-                                "Shows"
-                            }
-                        )
-                    }),
-                    ranked,
-                );
-            }
-        }
         if let Some(seed) = because {
             let item = &source.groups[source.index[&seed.id]];
             let verb = if seed.signal == Signal::Loved {

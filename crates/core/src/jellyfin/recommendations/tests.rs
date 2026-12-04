@@ -414,3 +414,95 @@ fn neighbour_editions_use_provider_order_and_late_arrivals_join_the_snapshot() {
             .all(|r| r.items.iter().all(|i| i.id != "denied"))
     );
 }
+
+#[test]
+fn saved_editions_are_eligible_and_explained_until_playback_starts() {
+    let mut seed = item(json!({"Id":"main","Name":"Film","Type":"Movie",
+        "LocationType":"Virtual","ProviderIds":{"Tmdb":"1"}}));
+    seed.origin = Some("a".into());
+    let mut local =
+        item(json!({"Id":"local","Name":"Film","Type":"Movie","ProviderIds":{"Tmdb":"1"}}));
+    local.origin = Some("a".into());
+    let mut snapshot = Snapshot::new(MediaKind::Movie, vec![seed, local]);
+    snapshot.watch_later.insert("local".into());
+    let p = prefs(&[ShelfKind::TopPicks]);
+    let get = |snapshot: &Snapshot| {
+        snapshot
+            .rows(
+                &p,
+                "a",
+                NOW,
+                |_| Ok(vec![]),
+                |_, _| unreachable!(),
+                &AtomicBool::default(),
+            )
+            .unwrap()
+    };
+    let rows = get(&snapshot);
+    let shown = &rows[0].items[0];
+    assert_eq!(shown.id, "local");
+    assert_eq!(shown.origin.as_deref(), Some("a"));
+    assert_eq!(
+        shown.recommendation_reason,
+        Some(PickReason::PositiveIntent)
+    );
+    assert!(
+        serde_json::to_string(shown)
+            .unwrap()
+            .find("PositiveIntent")
+            .is_none()
+    );
+    snapshot.evidence[0].position = 120;
+    assert!(get(&snapshot).is_empty());
+}
+
+#[test]
+fn virtual_only_intent_cannot_suppress_the_playable_fallback() {
+    let mut snapshot = Snapshot::new(
+        MediaKind::Movie,
+        vec![
+            item(json!({"Id":"saved","Name":"Saved","Type":"Movie","LocationType":"Virtual"})),
+            item(json!({"Id":"playable","Name":"Playable","Type":"Movie"})),
+        ],
+    );
+    snapshot.watch_later.insert("saved".into());
+    let mut prefs = prefs(&[ShelfKind::TopPicks]);
+    prefs.recommendations = RecommendationMode::Personalised;
+    let rows = snapshot
+        .rows(
+            &prefs,
+            "a",
+            NOW,
+            |_| Ok(vec![]),
+            |_, _| unreachable!(),
+            &AtomicBool::default(),
+        )
+        .unwrap();
+    assert_eq!(rows[0].items[0].id, "playable");
+    assert_eq!(
+        rows[0].items[0].recommendation_reason,
+        Some(PickReason::UnwatchedLibraryFallback)
+    );
+}
+
+#[test]
+fn an_explicit_downvote_survives_alternate_edition_order_and_late_arrivals() {
+    let edition = |id: &str, likes: bool| {
+        item(json!({"Id":id,"Name":"Film","Type":"Movie",
+        "ProviderIds":{"Tmdb":"1"},"UserData":{"Likes":likes,"Played":false}}))
+    };
+    for first in [true, false] {
+        let up = edition("a", first);
+        let down = edition("b", !first);
+        let initial = Snapshot::new(MediaKind::Movie, vec![up.clone()]);
+        let extended = initial
+            .with_new_neighbours(&[("a".into(), vec![down.clone()])])
+            .unwrap();
+        for snapshot in [extended, Snapshot::new(MediaKind::Movie, vec![up, down])] {
+            let history = snapshot.history(&HomePreferences::default(), "owner");
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].signal, Signal::Disliked);
+            assert!(!history[0].is_unwatched_intent());
+        }
+    }
+}

@@ -1,6 +1,6 @@
 use super::{Catalog, Neighbours, QualityPolicy, Title};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 impl<'a> Catalog<'a> {
     /// Top Picks for a viewer who adds titles with the intention of watching them.
@@ -26,22 +26,11 @@ impl<'a> Catalog<'a> {
             .enumerate()
             .map(|(i, t)| (t.id.as_str(), i))
             .collect();
-        let mut newest: Vec<_> = self
-            .titles
-            .values()
-            .copied()
-            .filter(|t| self.eligible_with(t, policy))
-            .filter_map(|t| Some((t, t.library_added_at.filter(|&s| s <= self.now)?)))
-            .collect();
-        // For a batch import use taste order first, then stable catalog order.
-        newest.sort_by_key(|(t, date)| {
-            (
-                Reverse(*date),
-                positions.get(t.id.as_str()).copied().unwrap_or(usize::MAX),
-            )
-        });
-        if self.profile.processed_count() == 0 {
-            return newest.into_iter().take(capacity).map(|(t, _)| t).collect();
+        let cold = self.profile.processed_count() == 0;
+        let slots = if cold { capacity } else { 3.min(limit) };
+        let newest = self.newest_eligible(&positions, slots);
+        if cold {
+            return newest;
         }
 
         let visible = ranked.len().min(limit);
@@ -49,11 +38,43 @@ impl<'a> Catalog<'a> {
         let mut seen = HashSet::new();
         newest
             .into_iter()
-            .take(3.min(limit))
-            .map(|(t, _)| t)
             .chain(ranked)
             .filter(|t| seen.insert(t.id.as_str()))
             .take(capacity)
+            .collect()
+    }
+
+    fn newest_eligible(&self, positions: &HashMap<&str, usize>, slots: usize) -> Vec<&'a Title> {
+        // The largest key is the worst retained title. Break date ties by taste
+        // and then catalog position to reproduce the stable order of a full sort.
+        let mut best = BinaryHeap::<(Reverse<i64>, usize, usize)>::with_capacity(slots);
+        for (index, &title) in self.titles.values().enumerate() {
+            let Some(date) = title.library_added_at.filter(|&s| s <= self.now) else {
+                continue;
+            };
+            let date = Reverse(date);
+            if best.len() == slots && best.peek().is_some_and(|worst| date > worst.0) {
+                continue;
+            }
+            if !self.eligible_with(title, QualityPolicy::LibraryWithoutVotes) {
+                continue;
+            }
+            let rank = positions
+                .get(title.id.as_str())
+                .copied()
+                .unwrap_or(usize::MAX);
+            let key = (date, rank, index);
+            if best.len() < slots {
+                best.push(key);
+            } else if let Some(mut worst) = best.peek_mut()
+                && key < *worst
+            {
+                *worst = key;
+            }
+        }
+        best.into_sorted_vec()
+            .into_iter()
+            .map(|(_, _, index)| self.titles[index])
             .collect()
     }
 }
@@ -82,6 +103,56 @@ fn blend_dated_ranks(row: &mut [&Title], now: i64) {
 mod tests {
     use super::*;
     use crate::MediaKind;
+
+    #[test]
+    fn bounded_newest_selection_matches_stable_sort_at_each_capacity() {
+        let mut titles: Vec<_> = (0..173)
+            .map(|i| Title {
+                library_added_at: (i % 9 != 0).then_some((i * 29) % 18),
+                ..Title::new(i.to_string(), MediaKind::Movie)
+            })
+            .collect();
+        titles.push(titles[10].clone());
+        let options = crate::Options {
+            hidden_ids: ["19".to_owned(), "72".to_owned()].into(),
+            ..Default::default()
+        };
+        let history = [crate::Interaction::new(
+            "49",
+            MediaKind::Movie,
+            crate::Signal::Watched,
+        )];
+        let catalog = Catalog::new(MediaKind::Movie, &titles, &history, 11, options);
+        let positions: HashMap<_, _> = titles
+            .iter()
+            .take(60)
+            .rev()
+            .enumerate()
+            .map(|(p, t)| (t.id.as_str(), p))
+            .collect();
+        let mut expected: Vec<_> = catalog
+            .titles
+            .values()
+            .copied()
+            .filter(|t| catalog.eligible_with(t, QualityPolicy::LibraryWithoutVotes))
+            .filter(|t| t.library_added_at.is_some_and(|d| d <= 11))
+            .collect();
+        expected.sort_by_key(|t| {
+            (
+                Reverse(t.library_added_at),
+                positions.get(t.id.as_str()).copied().unwrap_or(usize::MAX),
+            )
+        });
+        for count in [1, 2, 3, 24, 72, 100] {
+            let actual = catalog.newest_eligible(&positions, count);
+            assert!(
+                actual
+                    .iter()
+                    .map(|t| &t.id)
+                    .eq(expected.iter().take(count).map(|t| &t.id))
+            );
+        }
+    }
 
     #[test]
     fn rank_sum_keeps_undated_slots_and_breaks_ties_by_taste() {

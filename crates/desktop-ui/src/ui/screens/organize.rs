@@ -103,12 +103,16 @@ impl Library {
         };
         let item = panel.item.clone();
         let add = !panel.later;
+        let changed = item.clone();
         self.retryable_work(
             w,
             cx,
             move || server.set_title_watch_later(&item, add),
             move |s, _, w, cx| {
                 s.state.organizer = None;
+                if s.prefs.home.use_rustyfin() {
+                    s.refresh_rated_title(&changed, w, cx);
+                }
                 for state in std::iter::once(&mut s.state).chain(s.history.iter_mut()) {
                     if matches!(&state.screen,Screen::Library(_,q) if q.filters.watch_later) {
                         state.wall.invalidate();

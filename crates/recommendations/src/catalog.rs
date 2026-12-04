@@ -7,6 +7,42 @@ use std::collections::{HashMap, HashSet};
 
 mod personal_additions;
 
+/// A positive ranking signal or a rule that admitted a Top Pick.
+/// Mixed rows retain each card's per-kind explanation after interleaving.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PickReason {
+    NewLibraryAddition,
+    PositiveIntent,
+    Genre(String),
+    ReleasePeriod(u16),
+    MetadataAffinity,
+    LibraryTiming,
+    CommunityRating,
+    UnwatchedLibraryFallback,
+}
+
+impl PickReason {
+    pub fn caption(&self) -> String {
+        match self {
+            Self::NewLibraryAddition => "Among the newest additions to your library".into(),
+            Self::PositiveIntent => "You saved or liked this unwatched title".into(),
+            Self::Genre(g) => format!("Matches your interest in {g}"),
+            Self::ReleasePeriod(y) => format!("You favour titles released around {y}"),
+            Self::MetadataAffinity => {
+                "Shares credits, tags or production countries with titles you enjoy".into()
+            }
+            Self::LibraryTiming => "Its time in your library matches your viewing pattern".into(),
+            Self::CommunityRating => "Its community rating helped its rank".into(),
+            Self::UnwatchedLibraryFallback => "Unwatched in your library".into(),
+        }
+    }
+}
+
+pub struct ExplainedPick<'a> {
+    pub title: &'a Title,
+    pub reason: Option<PickReason>,
+}
+
 /// Provider-ranked similar-title IDs, keyed by seed ID within the current account and kind.
 pub type Neighbours = HashMap<String, Vec<String>>;
 
@@ -122,7 +158,7 @@ impl Default for Options {
 pub struct Catalog<'a> {
     pub(crate) titles: IndexMap<&'a str, &'a Title>,
     history: Vec<&'a Interaction>,
-    history_ids: HashSet<&'a str>,
+    excluded_history_ids: HashSet<&'a str>,
     pub profile: Profile,
     ranker: CatalogRanker<'a>,
     pub(crate) options: Options,
@@ -147,9 +183,19 @@ impl<'a> Catalog<'a> {
             .filter(|h| h.kind == kind && !h.id.is_empty())
             .collect();
         history.sort_by_key(|i| i.signal);
-        let mut history_ids = HashSet::new();
-        history.retain(|i| history_ids.insert(i.id.as_str()));
-        let sampled = sample(&history, options.profile_limit.unwrap_or(usize::MAX), now);
+        let excluded_history_ids = history
+            .iter()
+            .filter(|i| !i.is_unwatched_intent())
+            .map(|i| i.id.as_str())
+            .collect();
+        let mut seen = HashSet::new();
+        history.retain(|i| seen.insert(i.id.as_str()));
+        let evidence: Vec<_> = history
+            .iter()
+            .copied()
+            .filter(|i| i.evidence(now) != 0.0)
+            .collect();
+        let sampled = sample(&evidence, options.profile_limit.unwrap_or(usize::MAX), now);
         let ranker = CatalogRanker::new(&titles, &sampled, now);
         let enriched = sampled
             .into_iter()
@@ -158,7 +204,7 @@ impl<'a> Catalog<'a> {
         Self {
             titles,
             history,
-            history_ids,
+            excluded_history_ids,
             profile,
             ranker,
             options,
@@ -181,7 +227,7 @@ impl<'a> Catalog<'a> {
 
     fn eligible_with(&self, t: &Title, quality: QualityPolicy) -> bool {
         self.visible(t)
-            && !self.history_ids.contains(t.id.as_str())
+            && !self.excluded_history_ids.contains(t.id.as_str())
             && t.features.year.is_none_or(|y| {
                 self.options.min_year.is_none_or(|n| y >= n)
                     && self.options.max_year.is_none_or(|n| y <= n)
@@ -194,7 +240,7 @@ impl<'a> Catalog<'a> {
             .history
             .iter()
             .copied()
-            .filter(|i| i.signal != Signal::Disliked)
+            .filter(|i| i.evidence(self.now) > 0.0)
             .collect();
         sample(&seeds, 15, self.now)
     }
@@ -233,8 +279,13 @@ impl<'a> Catalog<'a> {
     ) -> IndexMap<&'a str, &'a Title> {
         seeds
             .iter()
-            .filter_map(|seed| related.get(&seed.id))
-            .flatten()
+            .flat_map(|seed| {
+                related
+                    .get(&seed.id)
+                    .into_iter()
+                    .flatten()
+                    .filter(move |id| *id != &seed.id)
+            })
             .filter_map(|id| self.titles.get(id.as_str()).copied())
             .filter(|t| self.eligible_with(t, quality))
             .map(|t| (t.id.as_str(), t))
@@ -255,7 +306,6 @@ impl<'a> Catalog<'a> {
         }
         self.neighbours(&[seed], related, self.options.quality)
             .into_values()
-            .filter(|t| t.id != seed.id)
             .take(limit)
             .collect()
     }
@@ -304,6 +354,47 @@ impl<'a> Catalog<'a> {
         self.ranked_top_picks(related, limit, self.options.quality)
     }
 
+    /// Same reserve and order as the selected Top Picks mode. Explanations are
+    /// computed only for returned cards. A score with no positive signal has no caption.
+    pub fn explained_top_picks(
+        &self,
+        related: &Neighbours,
+        limit: usize,
+        personal_additions: bool,
+    ) -> Vec<ExplainedPick<'a>> {
+        let (ranked, policy) = if personal_additions {
+            (
+                self.top_picks_for_personal_additions(related, limit),
+                QualityPolicy::LibraryWithoutVotes,
+            )
+        } else {
+            (self.top_picks(related, limit), self.options.quality)
+        };
+        let intents: HashSet<_> = self
+            .history
+            .iter()
+            .filter(|i| i.is_unwatched_intent())
+            .map(|i| i.id.as_str())
+            .collect();
+        ranked
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| {
+                let reason = if personal_additions
+                    && (i < limit.min(3) || self.profile.processed_count() == 0)
+                    && title.library_added_at.is_some_and(|time| time <= self.now)
+                {
+                    Some(PickReason::NewLibraryAddition)
+                } else if intents.contains(title.id.as_str()) {
+                    Some(PickReason::PositiveIntent)
+                } else {
+                    self.ranker.reason(&self.profile, title, policy)
+                };
+                ExplainedPick { title, reason }
+            })
+            .collect()
+    }
+
     fn ranked_top_picks(
         &self,
         related: &Neighbours,
@@ -314,6 +405,13 @@ impl<'a> Catalog<'a> {
             return vec![];
         }
         let mut candidates = self.neighbours(&self.top_seeds(), related, quality);
+        for i in self.history.iter().filter(|i| i.is_unwatched_intent()) {
+            if let Some(&title) = self.titles.get(i.id.as_str())
+                && self.eligible_with(title, quality)
+            {
+                candidates.insert(&title.id, title);
+            }
+        }
         let genres = self.profile.top(Axis::Genre, 5);
         let keywords = self.profile.top(Axis::Keyword, 5);
         let directors = self.profile.top(Axis::Director, 3);
