@@ -10,6 +10,10 @@ For finite video on a connection Jellyfin confirms is remote, Android can lower 
 
 Use **Save offline** on a video to pick Original, 1080p or 720p for the selected edition. The quality picker shows estimated sizes when Jellyfin provides enough information. Optimized downloads use HEVC. Each rendition has its own queue entry, and renditions of an edition share offline watch progress. Series and season downloads still queue original files. Android schedules transfers and offline progress reconciliation in the foreground. **Sync offline progress** flushes the selected library's pending checkpoints on demand.
 
+Use **More → Downloaded library** to browse saved movies and episodes grouped by series. The download icon opens **Download activity**, including live progress and transfer speed. **Clear completed** clears activity entries while keeping the saved files. **Settings → Download destination** lets each profile select app storage or another available Android app-specific storage volume for future downloads. The app shows when a copy's storage is unavailable.
+
+When Jellyfin is unreachable, RustyFin restores the remembered account, keeps saved videos playable, and shows recently browsed pages and Details for that account. Download icons identify playable copies, and streaming-only titles remain readable. Play or resume uses the saved edition when one is available and saves progress locally until Jellyfin returns.
+
 ## Discover, Search, Collections and Settings
 
 Discover shows featured artwork and shelves from the shared Home feeds, including direct resume from **Continue Watching**. Use **See all** to open a shelf. Search covers movies, shows, episodes, people and videos. **All servers** groups hits by their library, including when servers use the same item IDs. Collections shows the selected library's Jellyfin box sets and opens their member titles.
@@ -59,7 +63,7 @@ The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` fo
 
 In the standard app, open **Settings → App updates → Check for updates**. The [shared updater API](../crates/core/README.md#github-releases-updater) selects the newest stable `android-v<version>` release with a matching APK, including Android hotfix releases. Select **Download and install** to download and verify the package in private storage. If Android asks for permission to install apps from RustyFin, use the system settings link, then return to the update. **Open Android installer** shows the system confirmation. An in-place update requires the same application ID and signing certificate as the installed copy and a higher version code. Android preserves the app's files and account data during the upgrade.
 
-The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `d843b8030b10052658415e4d03d454d870570859`. Android uses the shared playback limits and keeps control of its decoder and video output. [Published 0.1.55 baseline](https://github.com/Duplex4773/RustyFin/commit/d843b8030b10052658415e4d03d454d870570859) · [Cross-platform workflow](../CONTRIBUTING.md)
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `6ed1199066f6312b0459c452767b1c9fb9647dc7`. Android uses the shared playback limits and keeps control of its decoder and video output. [Published 0.1.88 baseline](https://github.com/Duplex4773/RustyFin/commit/6ed1199066f6312b0459c452767b1c9fb9647dc7) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 

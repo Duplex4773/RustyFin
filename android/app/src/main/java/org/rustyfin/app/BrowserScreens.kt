@@ -111,7 +111,8 @@ internal fun BrowserHome(model: PhoneModel, body: @Composable (Modifier) -> Unit
         ModalBottomSheet(onDismissRequest = { more = false }, containerColor = Panel) {
             listOf(
                 "Search" to model::openSearch,
-                "Downloads" to model::openDownloads,
+                "Downloaded library" to model::openDownloadedLibrary,
+                "Download activity" to model::openDownloads,
                 "Settings" to model::openSettings,
             ).forEach { (name, action) ->
                 ListItem(
@@ -145,7 +146,9 @@ private fun BrowserHeader(model: PhoneModel) {
             CastRouteButton(model.cast)
             IconButton(onClick = model::openSearch) { Icon(Icons.Outlined.Search, "Search") }
             IconButton(onClick = model::openDownloads) {
-                Icon(painterResource(R.drawable.ic_download), "Downloads", Modifier.size(22.dp))
+                BadgedBox(badge = { if (model.transferActivity != null) Badge() }) {
+                    Icon(painterResource(R.drawable.ic_download), "Downloads", Modifier.size(22.dp))
+                }
             }
             IconButton(onClick = model::openSettings) { Icon(Icons.Outlined.Settings, "Settings") }
         }
@@ -172,8 +175,31 @@ private fun BrowserHeader(model: PhoneModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun OfflineLibraryBanner(model: PhoneModel) {
+    Surface(color = Panel, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(8.dp)) {
+        FlowRow(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("Offline", Modifier.align(Alignment.CenterVertically), color = PrimaryText)
+            TextButton(onClick = model::openDownloadedLibrary) {
+                Icon(painterResource(R.drawable.ic_download), null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Downloaded library")
+            }
+        }
+    }
+}
+
 @Composable
 internal fun DiscoverScreen(model: PhoneModel) {
+    if (model.libraryOffline) {
+        OfflineLibraryBanner(model)
+        return
+    }
     val state = model.destinations
     val snapshot = state.discover
     val rows = snapshot?.rows.orEmpty()

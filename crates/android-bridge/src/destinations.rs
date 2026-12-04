@@ -340,9 +340,13 @@ impl Client {
             })(),
             "Could not load more collection titles.",
         )?;
+        if let Ok(profile) = owner.profile_path() {
+            super::catalog_cache::remember_more_children(&profile, &key.id, &page.items);
+        }
         Ok(CatalogPage {
             titles: self.titles(page.items),
             total: page.total_record_count as u32,
+            offline: false,
         })
     }
 
@@ -411,6 +415,7 @@ pub struct PhoneSettings {
     pub detail_theme_songs: bool,
     pub detail_theme_backdrops: bool,
     pub subtitle_size: u32,
+    pub download_destination: Option<String>,
     pub grid_size: GridSize,
     pub rustyfin_recommendations: bool,
     pub shelves: Vec<ShelfOption>,
@@ -426,6 +431,7 @@ impl From<Preferences> for PhoneSettings {
             detail_theme_songs: prefs.detail_theme_songs,
             detail_theme_backdrops: prefs.detail_theme_backdrops,
             subtitle_size: prefs.subtitle_size.clamp(16, 72),
+            download_destination: prefs.download_destination.as_ref().map(|path| path.to_string_lossy().into_owned()),
             grid_size: match prefs.poster_size {
                 PosterSize::Small => GridSize::Small,
                 PosterSize::Medium => GridSize::Medium,
@@ -460,6 +466,7 @@ pub enum SettingsChange {
     DetailThemeSongs { enabled: bool },
     DetailThemeBackdrops { enabled: bool },
     SubtitleSize { points: u32 },
+    DownloadDestination { directory: Option<String> },
     PosterGrid { size: GridSize },
     Recommendations { rustyfin: bool },
     Shelf { id: u32, visible: bool },
@@ -513,6 +520,13 @@ impl Client {
                     SettingsChange::DetailThemeSongs { enabled } => prefs.detail_theme_songs = enabled,
                     SettingsChange::DetailThemeBackdrops { enabled } => prefs.detail_theme_backdrops = enabled,
                     SettingsChange::SubtitleSize { points } => prefs.subtitle_size = points,
+                    SettingsChange::DownloadDestination { directory } => {
+                        let directory = directory.map(std::path::PathBuf::from);
+                        if let Some(directory) = directory.as_deref() {
+                            rustyfin_core::jellyfin::offline::prepare_download_destination(&profile, directory)?;
+                        }
+                        prefs.download_destination = directory;
+                    }
                     SettingsChange::PosterGrid { size } => {
                         prefs.poster_size = match size {
                             GridSize::Small => PosterSize::Small,
