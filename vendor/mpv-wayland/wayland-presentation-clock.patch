@@ -1,0 +1,133 @@
+diff --git a/player/core.h b/player/core.h
+index f0124c7..83abf68 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -356,6 +356,7 @@ typedef struct MPContext {
+     bool display_sync_active;
+     double audio_drift_compensation;
+     double avd_filtered;
++    int64_t last_display_phase_at;
+     // Timing error (in seconds) due to rounding on vsync boundaries
+     double display_sync_error;
+     // Number of mistimed frames.
+diff --git a/player/video.c b/player/video.c
+index 9345887..b02f78d 100644
+--- a/player/video.c
++++ b/player/video.c
+@@ -919,18 +919,38 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
+     // controller a phase reference. The queued picture can be several refreshes ahead.
+     bool use_presentation = vo->reports_presented_pts && mode == VS_DISP_RESAMPLE &&
+                             fabs(frame_duration - vsync) < 0.002;
+-    double displayed = MP_NOPTS_VALUE;
+-    if (use_presentation)
+-        displayed = vo_get_presented_pts(vo, mpctx->video_speed);
+-    bool observed_display = displayed != MP_NOPTS_VALUE &&
+-                            fabs(displayed - mpctx->video_pts) < 0.3;
+-    // Let the resampler absorb individual late refreshes. A phase estimate
+-    // from before the first presentation after a seek can cause repeated drops.
+-    if (use_presentation)
+-        av_diff = observed_display ? mpctx->avd_filtered : 0;
++    bool fresh_phase = false;
++    double phase = 0;
++    if (use_presentation) {
++        int64_t presented_at;
++        double presented_pts = vo_get_presented_pts(vo, &presented_at);
++        if (presented_at > mpctx->last_display_phase_at &&
++            mpctx->audio_status == STATUS_PLAYING &&
++            mpctx->video_status == STATUS_PLAYING) {
++            double audio = playing_audio_pts(mpctx);
++            double age = (mp_time_ns() - presented_at) / 1e9;
++            double displayed = presented_pts + age * mpctx->video_speed;
++            // Compare the audio clock to the pictured PTS projected to the
++            // time of the audio sample. Stop projecting across missed refreshes.
++            if (audio != MP_NOPTS_VALUE && age >= 0 && age <= 2 * vsync &&
++                fabs(displayed - mpctx->video_pts) < 0.3) {
++                fresh_phase = true;
++                phase = audio - displayed + opts->audio_delay;
++                mpctx->last_display_phase_at = presented_at;
++            }
++        }
++        av_diff = mpctx->avd_filtered;
++    }
+     double correction_threshold = use_presentation ? 0.120 : 0.020;
+-    if (drop && fabs(av_diff) >= correction_threshold && fabs(av_diff) / vsync >= 1)
++    // The filter can still point at a phase error that has already subsided.
++    // Apply a single refresh correction only while a new sample confirms it.
++    bool correct = !use_presentation || (fresh_phase &&
++                   fabs(phase) >= correction_threshold && phase * av_diff > 0);
++    if (drop && correct && fabs(av_diff) >= correction_threshold &&
++        fabs(av_diff) / vsync >= 1)
+         drop_repeat = -av_diff / vsync; // round towards 0
++    if (use_presentation)
++        drop_repeat = MPCLAMP(drop_repeat, -1, 1);
+
+     // We can only drop all frames at most. We can repeat much more frames,
+     // but we still limit it to 10 times the original frames to avoid that
+@@ -965,22 +985,19 @@ static void handle_display_sync_frame(struct MPContext *mpctx,
+     }
+
+     mpctx->total_avsync_change = 0;
+-    update_av_diff(mpctx, time_left * opts->playback_speed);
+-    if (use_presentation && !observed_display)
+-        mpctx->last_av_difference = 0;
+-    if (observed_display && mpctx->audio_status == STATUS_PLAYING &&
+-        mpctx->video_status == STATUS_PLAYING) {
+-        double audio = playing_audio_pts(mpctx);
+-        if (audio != MP_NOPTS_VALUE)
+-            mpctx->last_av_difference = audio - displayed + opts->audio_delay;
+-    }
++    if (fresh_phase)
++        mpctx->last_av_difference = phase;
++    if (!use_presentation)
++        update_av_diff(mpctx, time_left * opts->playback_speed);
+
+     mpctx->past_frames[0].num_vsyncs = num_vsyncs;
+-
+-    if (resample || mode == VS_DISP_ADROP || mode == VS_DISP_TEMPO) {
+-        adjust_audio_drift_compensation(mpctx, vsync, observed_display);
+-    } else {
++    if (!resample && mode != VS_DISP_ADROP && mode != VS_DISP_TEMPO) {
+         mpctx->speed_factor_a = 1.0;
++    } else if (!use_presentation || fresh_phase || mpctx->audio_status != STATUS_PLAYING) {
++        adjust_audio_drift_compensation(mpctx, vsync, fresh_phase);
++    } else {
++        // Preserve the previous correction until another picture is presented.
++        mpctx->speed_factor_a = (1.0 + mpctx->audio_drift_compensation) * mpctx->speed_factor_v;
+     }
+
+     // A bad guess, only needed when reverting to audio sync.
+diff --git a/video/out/vo.c b/video/out/vo.c
+index 200ad0f..7e5ac58 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -891,14 +891,12 @@ void vo_record_presented_pts(struct vo *vo, uint64_t frame_id, double pts, int64
+     mp_mutex_unlock(&in->lock);
+ }
+
+-double vo_get_presented_pts(struct vo *vo, double playback_speed)
++double vo_get_presented_pts(struct vo *vo, int64_t *presented_at)
+ {
+     struct vo_internal *in = vo->in;
+     mp_mutex_lock(&in->lock);
+-    int64_t age = mp_time_ns() - in->presented_at;
+-    double pts = MP_NOPTS_VALUE;
+-    if (in->presented_at && age >= 0 && age < MP_TIME_MS_TO_NS(100))
+-        pts = in->presented_pts + age / 1e9 * playback_speed;
++    *presented_at = in->presented_at;
++    double pts = in->presented_pts;
+     mp_mutex_unlock(&in->lock);
+     return pts;
+ }
+diff --git a/video/out/vo.h b/video/out/vo.h
+index 70db814..7d5de83 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -537,7 +537,7 @@ void vo_control_async(struct vo *vo, int request, void *data);
+ bool vo_is_ready_for_frame(struct vo *vo, int64_t next_pts);
+ bool vo_is_visible(struct vo *vo);
+ void vo_record_presented_pts(struct vo *vo, uint64_t frame_id, double pts, int64_t when);
+-double vo_get_presented_pts(struct vo *vo, double playback_speed);
++double vo_get_presented_pts(struct vo *vo, int64_t *presented_at);
+ void vo_queue_frame(struct vo *vo, struct vo_frame *frame);
+ void vo_wait_frame(struct vo *vo);
+ void vo_wait_on_vo(struct vo *vo, bool wait);

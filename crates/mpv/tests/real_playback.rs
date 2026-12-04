@@ -8,8 +8,8 @@ use rustyfin_jellyfin_fixture::{Fixture, playback as fixture_media};
 use rustyfin_mpv::{Mpv, OutputOptions};
 use std::time::{Duration, Instant};
 
-// Read the two identifying properties without recording their values in assertion output.
-fn expect_property(player: &Mpv, property: &std::ffi::CStr, expected: &[u8]) -> Result<()> {
+// Keep libmpv property values out of assertion output.
+fn property_bytes(player: &Mpv, property: &std::ffi::CStr) -> Result<Vec<u8>> {
     use std::ffi::{CStr, c_char, c_void};
     let (handle, library) = player.render_context_inputs();
     unsafe {
@@ -19,10 +19,17 @@ fn expect_property(player: &Mpv, property: &std::ffi::CStr, expected: &[u8]) -> 
         let free = library.get::<unsafe extern "C" fn(*mut c_void)>(b"mpv_free\0")?;
         let value = get(handle, property.as_ptr());
         ensure!(!value.is_null(), "Expected a libmpv property");
-        let safe = CStr::from_ptr(value).to_bytes() == expected;
+        let bytes = CStr::from_ptr(value).to_bytes().to_vec();
         free(value.cast());
-        ensure!(safe, "Unexpected libmpv property value");
+        Ok(bytes)
     }
+}
+
+fn expect_property(player: &Mpv, property: &std::ffi::CStr, expected: &[u8]) -> Result<()> {
+    ensure!(
+        property_bytes(player, property)? == expected,
+        "Unexpected libmpv property value"
+    );
     Ok(())
 }
 
@@ -116,6 +123,103 @@ fn cached_seeks_keep_read_ahead_and_move_by_ten_seconds() -> Result<()> {
         reads,
         "Cached seeks should not reopen the original file"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "set RUSTYFIN_TEST_MPV to a trusted libmpv v2 library"]
+fn high_bitrate_prefill_applies_only_to_eligible_linux_originals() -> Result<()> {
+    let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::start()?;
+    let config = ClientConfig {
+        device_name: "Cache prefill test".into(),
+        installation_id: "fixture-prefill".into(),
+        app_version: "1".into(),
+        storage: StorageRoots {
+            data: root.path().join("data"),
+            cache: root.path().join("cache"),
+        },
+    };
+    let server = Server::new(&fixture.url("west"), config.clone())?;
+    let server = Server::restore(
+        server.authenticate_by_name("west", "fixture-password")?,
+        config,
+    )?;
+    let mut original = server
+        .prepare_original(
+            server.item("episode-1")?,
+            Some(42.),
+            Some(rustyfin_core::jellyfin::MediaChoice {
+                audio: Some(fixture_media::SPANISH_AUDIO),
+                subtitle: Some(-1),
+                ..Default::default()
+            }),
+        )?
+        .request;
+    original.source.bitrate = Some(50_000_000);
+    let mut low_bitrate = original.clone();
+    low_bitrate.source.bitrate = Some(49_999_999);
+    let mut unknown_bitrate = original.clone();
+    unknown_bitrate.source.bitrate = None;
+    let mut local = original.clone();
+    local.url = local.url.join("file:///rustyfin-cache-prefill-test.mkv")?;
+    let mut streaming = original.clone();
+    streaming.seekable = false;
+    let mut requires_opening = original.clone();
+    requires_opening.source.requires_opening = true;
+    let mut audio = original.clone();
+    audio.audio_only = true;
+    let mut transcode = original.request_server_sdr()?.into_renderer_input();
+    transcode.source.bitrate = original.source.bitrate;
+
+    for (request, read_ahead, linux_prefill) in [
+        (&original, None, 8),
+        (&original, Some(3), 3),
+        (&low_bitrate, None, 0),
+        (&unknown_bitrate, None, 0),
+        (&local, None, 0),
+        (&streaming, None, 0),
+        (&requires_opening, None, 0),
+        (&audio, None, 0),
+        (&transcode, None, 0),
+    ] {
+        let player = unsafe {
+            Mpv::initialize(
+                libloading::Library::new(&library)?,
+                request,
+                &MpvSettings::default(),
+                OutputOptions {
+                    renderer_options: vec![
+                        ("vo".into(), "null".into()),
+                        ("ao".into(), "null".into()),
+                    ],
+                    shader_directory: root.path().into(),
+                    audio_device: "auto".into(),
+                    buffer_seconds: read_ahead,
+                    allow_passthrough: false,
+                    start_paused: true,
+                    subtitle_size: 40,
+                    profile7_fel: None,
+                },
+            )?
+        };
+        let prefill = if cfg!(target_os = "linux") {
+            linux_prefill
+        } else {
+            0
+        };
+        expect_property(
+            &player,
+            c"options/cache-pause-initial",
+            if prefill > 0 { b"yes" } else { b"no" },
+        )?;
+        let wait = property_bytes(&player, c"options/cache-pause-wait")?;
+        assert_eq!(
+            std::str::from_utf8(&wait)?.parse::<f64>()?,
+            f64::from(prefill.max(1))
+        );
+    }
     Ok(())
 }
 

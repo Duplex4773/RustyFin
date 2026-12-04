@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.90.2 - 2026-12-04 (Linux)
+
+- Use each fresh KWin presentation once for high-frame-rate A/V correction and limit corrections to one refresh.
+- Prefill high-bitrate original HTTP streams within the configured cache limit and show when playback is buffering.
+
 ## 0.1.90 - 2026-12-04
 
 - Discover can recommend an unwatched favourite or Watch Later title, including an alternate playable edition. Short, interrupted playback no longer counts against similar titles.

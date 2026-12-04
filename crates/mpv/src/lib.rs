@@ -494,14 +494,26 @@ impl Mpv {
                     source: request.clone(),
                 }),
             };
-            // The demuxer uses the larger of the local and network read-ahead targets.
-            // Keep either target independent of initial playback and underrun recovery.
             let budget = MpvBufferBudget::new(
                 buffer_seconds,
                 request.url.scheme() == "file",
                 request.seekable,
                 request.source.bitrate,
             );
+            // Give demanding original streams enough data to ride out short gaps in delivery.
+            // mpv uses the same bounded target after a seek and after an underrun.
+            let prefill = if cfg!(target_os = "linux")
+                && matches!(request.url.scheme(), "http" | "https")
+                && request.seekable
+                && !request.audio_only
+                && !request.source.requires_opening
+                && !server_sdr
+                && request.source.bitrate.is_some_and(|bps| bps >= 50_000_000)
+            {
+                budget.seconds.min(8)
+            } else {
+                0
+            };
             let ahead = budget.seconds.to_string();
             for (key, value) in [
                 (
@@ -520,8 +532,11 @@ impl Mpv {
                     "cache-on-disk",
                     if budget.disk_cache { "yes" } else { "no" }.into(),
                 ),
-                ("cache-pause-initial", "no".into()),
-                ("cache-pause-wait", "1".into()),
+                (
+                    "cache-pause-initial",
+                    if prefill > 0 { "yes" } else { "no" }.into(),
+                ),
+                ("cache-pause-wait", prefill.max(1).to_string()),
                 ("vid", if request.audio_only { "no" } else { "auto" }.into()),
                 ("audio-device", output.audio_device),
                 (
