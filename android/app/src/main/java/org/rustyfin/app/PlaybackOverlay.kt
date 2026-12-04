@@ -11,6 +11,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,7 +79,7 @@ import kotlin.math.roundToInt
 private enum class PlayerPane(val title: String) {
     SETTINGS("Playback Settings"),
     SPEED("Playback Speed"),
-    ZOOM("Zoom"),
+    FRAMING("Picture framing"),
     SHADERS("Shaders"),
     QUALITY("Quality"),
     SLEEP("Sleep Timer"),
@@ -609,8 +611,9 @@ private fun PlaybackSheet(
                             SettingRow(PlayerPane.SPEED.title, speedLabel(options.speed)) { open(PlayerPane.SPEED) }
                             if (!model.nativePlayback) {
                                 val framing = if (options.fill) "Fill" else "Fit"
-                                SettingRow(PlayerPane.ZOOM.title, "${percent(options.zoom)} · $framing") {
-                                    open(PlayerPane.ZOOM)
+                                val value = if (options.zoom == 1.0) framing else "$framing · ${percent(options.zoom)}"
+                                SettingRow(PlayerPane.FRAMING.title, value) {
+                                    open(PlayerPane.FRAMING)
                                 }
                                 SettingRow(PlayerPane.SHADERS.title, shaderLabel(options.shader)) { open(PlayerPane.SHADERS) }
                             }
@@ -651,10 +654,23 @@ private fun PlaybackSheet(
                                 close()
                             }
                         }
-                        PlayerPane.ZOOM -> if (options != null) {
-                            SettingSwitch("Fill screen", options.fill) { fill ->
-                                model.playbackOptions { it.copy(fill = fill) }
+                        PlayerPane.FRAMING -> if (options != null) {
+                            Column(Modifier.selectableGroup()) {
+                                FramingOption("Fit", "Show the full frame at its original aspect ratio", !options.fill) {
+                                    model.playbackOptions { it.copy(fill = false, zoom = 1.0) }
+                                    close()
+                                }
+                                FramingOption("Fill", "Crop the picture to fill the player", options.fill) {
+                                    model.playbackOptions { it.copy(fill = true, zoom = 1.0) }
+                                    close()
+                                }
                             }
+                            HorizontalDivider()
+                            Text(
+                                "Zoom",
+                                Modifier.padding(start = 16.dp, top = 12.dp).semantics { heading() },
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                             for (zoom in listOf(1.0, 1.1, 1.25, 1.5, 2.0)) {
                                 OptionRow(percent(zoom), options.zoom == zoom) {
                                     model.playbackOptions { it.copy(zoom = zoom) }
@@ -842,6 +858,23 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
         Switch(checked = checked, onCheckedChange = null)
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+}
+
+@Composable
+private fun FramingOption(label: String, description: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RadioButton(selected, onClick = null)
+        Column {
+            Text(label)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
