@@ -3,6 +3,7 @@ use crate::jellyfin::{ArtKind, featured::Reason};
 #[cfg(test)]
 use crate::preferences::Preferences;
 use crate::preferences::{DismissedTitle, FeaturedMedia, FeaturedMode, FeaturedPreferences};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const FEATURED_LIMIT: usize = 6;
@@ -72,8 +73,8 @@ impl DismissedTitle {
 
 fn allowed(i: &Item, prefs: &FeaturedPreferences) -> bool {
     let media = match i.kind.as_str() {
-        "Movie" | "Video" => prefs.media != FeaturedMedia::Shows,
-        "Series" | "Episode" => prefs.media != FeaturedMedia::Movies,
+        "Movie" => prefs.media != FeaturedMedia::Shows,
+        "Series" => prefs.media != FeaturedMedia::Movies,
         _ => false,
     };
     media && !prefs.hidden.iter().any(|t| t.matches_feature(i))
@@ -86,6 +87,21 @@ struct Pick<'a> {
     disc: Option<&'a str>,
     art: u8,
     daily: u64,
+}
+
+// A continuation can influence a Featured pick, but its playable item, media
+// source IDs and progress belong to the episode on the owning account.
+fn featured_title<'a>(
+    item: &'a Item,
+    parents: &HashMap<(&str, &str), &'a Item>,
+) -> Option<&'a Item> {
+    match item.kind.as_str() {
+        "Movie" | "Series" => Some(item),
+        "Episode" => parents
+            .get(&(item.origin.as_deref()?, item.series_id.as_deref()?))
+            .copied(),
+        _ => None,
+    }
 }
 
 pub fn lineup<'a>(
@@ -108,39 +124,48 @@ pub fn lineup<'a>(
     let tv = row(ShelfKind::RecentTv);
     let watching = row(ShelfKind::Continue);
     let personal: Vec<_> = personal.collect();
-    // Episode provider IDs identify an episode, not its series. Resolve a
-    // series record when available before comparing two servers' episodes.
-    let mut parents = std::collections::HashMap::new();
-    for series in personal
+    let mut parents = HashMap::new();
+    for item in personal
         .iter()
         .copied()
-        .chain(tv)
-        .filter(|i| i.kind == "Series")
+        .chain(shelves.iter().flat_map(|s| &s.items))
     {
-        for copy in std::iter::once(series).chain(&series.copies) {
-            parents.insert((copy.origin.as_deref(), copy.id.as_str()), series);
+        for series in std::iter::once(item)
+            .chain(&item.copies)
+            .filter(|i| i.kind == "Series")
+        {
+            if let Some(origin) = series.origin.as_deref() {
+                parents
+                    .entry((origin, series.id.as_str()))
+                    .or_insert(series);
+            }
         }
     }
-    let same = |a: &Item, b: &Item| {
-        let parent_a = parents.get(&(a.origin.as_deref(), title_id(a)));
-        let parent_b = parents.get(&(b.origin.as_deref(), title_id(b)));
-        same_title(
-            parent_a.copied().unwrap_or(a),
-            parent_b.copied().unwrap_or(b),
-        )
+    let continuations: Vec<_> = watching
+        .iter()
+        .filter_map(|item| Some((item, featured_title(item, &parents)?)))
+        .collect();
+    let continuation = |title: &Item| {
+        continuations
+            .iter()
+            .map(|&(_, parent)| parent)
+            .find(|parent| same_title(title, parent))
     };
-    let continuation = |i: &Item| watching.iter().find(|ep| same(i, ep));
-    let eligible = |i: &Item| {
-        allowed(i, prefs)
-            && (prefs.include_continue || (i.position() == 0 && continuation(i).is_none()))
+    let eligible = |title: &Item| {
+        allowed(title, prefs)
+            && (prefs.include_continue || (title.position() == 0 && continuation(title).is_none()))
     };
     let personalised = if prefs.modes.contains(&FeaturedMode::ForYou) {
         personal_lineup(
-            personal.iter().copied().chain(movies).chain(tv),
-            watching,
+            personal
+                .iter()
+                .copied()
+                .chain(movies)
+                .chain(tv)
+                .filter_map(|item| featured_title(item, &parents)),
+            &continuations,
             prefs,
             day,
-            same,
             eligible,
         )
     } else {
@@ -174,13 +199,17 @@ pub fn lineup<'a>(
             });
         }
         let mut result = Vec::new();
-        for i in entries.into_iter().filter(|i| eligible(i)) {
+        for i in entries
+            .into_iter()
+            .filter_map(|item| featured_title(item, &parents))
+            .filter(|i| eligible(i))
+        {
             let target = if i.kind == "Series" && prefs.include_continue {
                 continuation(i).unwrap_or(i)
             } else {
                 i
             };
-            if allowed(target, prefs) && !result.iter().any(|r| same(r, target)) {
+            if allowed(target, prefs) && !result.iter().any(|r| same_title(r, target)) {
                 // An exact item match can carry a personal reason and its selected edition.
                 // Media source IDs belong to one server and one playable item.
                 let pick = personalised
@@ -207,7 +236,8 @@ pub fn lineup<'a>(
     'rounds: loop {
         let before = result.len();
         for source in &mut sources {
-            if let Some(item) = source.find(|item| !result.iter().any(|chosen| same(chosen, item)))
+            if let Some(item) =
+                source.find(|item| !result.iter().any(|chosen| same_title(chosen, item)))
             {
                 result.push(item);
                 if result.len() == FEATURED_LIMIT {
@@ -219,8 +249,11 @@ pub fn lineup<'a>(
             break;
         }
     }
-    if let Some(lead) = keep_lead {
-        result.retain(|item| !same(lead, item));
+    if let Some(lead) = keep_lead
+        .and_then(|item| featured_title(item, &parents))
+        .filter(|title| eligible(title))
+    {
+        result.retain(|item| !same_title(lead, item));
         result.insert(0, lead.clone());
         result.truncate(FEATURED_LIMIT);
     }
@@ -228,39 +261,28 @@ pub fn lineup<'a>(
 }
 
 fn personal_lineup<'a>(
-    candidates: impl Iterator<Item = &'a Item> + Clone,
-    watching: &'a [Item],
+    candidates: impl Iterator<Item = &'a Item>,
+    watching: &[(&'a Item, &'a Item)],
     prefs: &FeaturedPreferences,
     day: chrono::NaiveDate,
-    same: impl Fn(&Item, &Item) -> bool,
     eligible: impl Fn(&Item) -> bool,
 ) -> Vec<Item> {
-    let favourite_shows: std::collections::HashSet<_> = candidates
-        .clone()
-        .filter(|i| {
-            i.kind == "Series"
-                && i.user_data
-                    .as_ref()
-                    .is_some_and(|u| u.is_favorite == Some(true))
-        })
-        .map(|i| (&i.origin, i.id.as_str()))
-        .collect();
     let mut picks = Vec::new();
-    for (i, is_continue) in watching
+    for (i, continuation) in watching
         .iter()
-        .map(|i| (i, true))
-        .chain(candidates.map(|i| (i, false)))
+        .map(|&(playable, title)| (title, Some(playable)))
+        .chain(candidates.map(|i| (i, None)))
     {
         if !eligible(i) {
             continue;
         }
-        if !is_continue
+        if continuation.is_none()
             && (i
                 .user_data
                 .as_ref()
                 .is_some_and(|u| u.played == Some(true) || u.played_percentage.unwrap_or(0.) > 0.)
                 || i.position() > 0
-                || watching.iter().any(|ep| same(i, ep)))
+                || watching.iter().any(|(_, title)| same_title(i, title)))
         {
             continue;
         }
@@ -268,13 +290,15 @@ fn personal_lineup<'a>(
             .genres
             .iter()
             .find(|g| i.genres.iter().flatten().any(|s| s.eq_ignore_ascii_case(g)));
-        let reason = if is_continue {
-            if i.kind == "Episode"
-                && i.position() == 0
-                && favourite_shows.contains(&(&i.origin, title_id(i)))
+        let reason = if let Some(playable) = continuation {
+            if playable.kind == "Episode"
+                && playable.position() == 0
+                && i.user_data
+                    .as_ref()
+                    .is_some_and(|u| u.is_favorite == Some(true))
             {
                 Reason::FavouriteEpisode
-            } else if i.position() > 0 {
+            } else if playable.position() > 0 {
                 Reason::Continue
             } else {
                 Reason::NextUp
@@ -334,7 +358,7 @@ fn personal_lineup<'a>(
         let mut item = best.item.clone();
         item.featured_reason = Some(best.reason.clone());
         item.showcase_source = best.disc.map(str::to_owned);
-        picks.retain(|p| !same(&item, p.item));
+        picks.retain(|p| !same_title(&item, p.item));
         result.push(item);
     }
     result
@@ -504,7 +528,7 @@ mod tests {
         ];
         assert_eq!(pick(&shelves, &[], &f)[0].id, "film");
         f.modes = [FeaturedMode::RecentlyAdded].into();
-        assert_eq!(pick(&shelves, &[], &f)[0].id, "next");
+        assert_eq!(pick(&shelves, &[], &f)[0].id, "series");
         f.include_continue = false;
         assert_eq!(pick(&shelves, &[], &f).len(), 1);
         f.media = FeaturedMedia::Shows;
@@ -542,6 +566,7 @@ mod tests {
             });
         }
         let result = pick(&rows, &personal, &f);
+        assert_eq!(result[0].id, "show");
         assert_eq!(result[0].featured_reason, Some(Reason::FavouriteEpisode));
         assert_eq!(result.len(), 4);
         assert_ne!(result[1].featured_reason, result[2].featured_reason);
@@ -608,8 +633,91 @@ mod tests {
         );
         assert_eq!(
             result.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
-            ["early"]
+            ["show"]
         );
+    }
+
+    #[test]
+    fn episode_resolves_only_to_its_owning_series_copy() {
+        let west = Item {
+            kind: "Series".into(),
+            ..movie("s")
+        };
+        let mut east = Item {
+            origin: Some("east".into()),
+            name: "East show".into(),
+            ..west.clone()
+        };
+        let ep = Item {
+            kind: "Episode".into(),
+            name: "Hades".into(),
+            series_id: Some("s".into()),
+            showcase_source: Some("episode-edition".into()),
+            ..movie("e")
+        };
+        let rows = [Shelf {
+            kind: ShelfKind::Continue,
+            items: vec![ep],
+            custom_heading: None,
+        }];
+        for mode in [FeaturedMode::CurrentMix, FeaturedMode::ForYou] {
+            let prefs = FeaturedPreferences {
+                modes: [mode].into(),
+                ..Default::default()
+            };
+            east.copies.clear();
+            let without_parent = pick(&rows, std::slice::from_ref(&east), &prefs);
+            // East remains eligible for its own reasons, never as West's continuation.
+            assert!(without_parent.iter().all(|i| i.origin == east.origin
+                && !matches!(i.featured_reason, Some(Reason::NextUp | Reason::Continue))));
+            east.copies.push(west.clone());
+            let picks = pick(&rows, std::slice::from_ref(&east), &prefs);
+            assert_eq!(picks.len(), 1);
+            assert_eq!((&picks[0].origin, &picks[0].id), (&west.origin, &west.id));
+            assert_eq!(picks[0].kind, "Series");
+            assert_eq!(picks[0].showcase_source, None);
+        }
+    }
+
+    #[test]
+    fn all_modes_fill_six_slots_after_skipping_unusable_candidates_and_stale_leads() {
+        let orphan = Item {
+            kind: "Episode".into(),
+            series_id: Some("missing".into()),
+            ..movie("orphan")
+        };
+        let clip = Item {
+            kind: "Video".into(),
+            ..movie("clip")
+        };
+        let mut items = vec![orphan.clone(), clip.clone()];
+        items.extend((0..6).map(|n| movie(&n.to_string())));
+        let rows = [Shelf {
+            kind: ShelfKind::RecentMovies,
+            items,
+            custom_heading: None,
+        }];
+        for mode in [
+            FeaturedMode::CurrentMix,
+            FeaturedMode::ForYou,
+            FeaturedMode::RecentlyAdded,
+        ] {
+            let prefs = FeaturedPreferences {
+                modes: [mode].into(),
+                ..Default::default()
+            };
+            for lead in [&orphan, &clip] {
+                let result = lineup(
+                    &rows,
+                    std::iter::empty(),
+                    &prefs,
+                    chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+                    Some(lead),
+                );
+                assert_eq!(result.len(), 6);
+                assert!(result.iter().all(|i| i.kind == "Movie"));
+            }
+        }
     }
 
     #[test]
@@ -689,10 +797,11 @@ mod tests {
             kind: ShelfKind::Continue,
             items: vec![ep],
         }];
-        assert!(pick(&rows, &[], &f).is_empty());
-        assert_eq!(
-            pick(&rows, &[], &FeaturedPreferences::default())[0].position(),
-            36000
-        );
+        let parents = [s];
+        assert!(pick(&rows, &parents, &f).is_empty());
+        let picked = pick(&rows, &parents, &FeaturedPreferences::default());
+        assert_eq!(picked[0].id, "s");
+        assert_eq!(picked[0].position(), 0);
+        assert_eq!(rows[0].items[0].position(), 36000);
     }
 }

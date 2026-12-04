@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.98 - 2026-12-04
+
+- Keep Discover Featured focused on movies and series. A Continue Watching episode can feature its owning series while the episode remains available to resume on its shelf.
+
 ## 0.1.97 - 2026-12-04
 
 - Show a brief loading screen while the first Discover artwork is prepared on desktop startup.
