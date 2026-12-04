@@ -361,6 +361,8 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     val title = details.title
     var native by rememberSaveable { mutableStateOf(false) }
     var downloadQualityOpen by rememberSaveable { mutableStateOf(false) }
+    var automaticDownloadsOpen by rememberSaveable { mutableStateOf(false) }
+    var visibleCollectionTitles by rememberSaveable { mutableIntStateOf(36) }
     val allowNative = BuildConfig.NATIVE_HDR_PROTOTYPE && model.videoDecodeMode == VideoDecodeMode.HARDWARE
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -402,7 +404,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     Text(if (details.offlineEpisodes == 1u) "1 downloaded episode"
                         else "${details.offlineEpisodes} downloaded episodes", color = Secondary)
                 }
-                if (details.canPlayOffline) {
+                if (details.canPlayOffline && details.nextEpisode == null) {
                     val resume = details.resumeSeconds > 0.0
                     LightButton(if (resume) "Resume offline at ${clock(details.resumeSeconds)}" else "Play offline",
                         enabled = !model.busy) { model.play(false) }
@@ -411,6 +413,29 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     }
                 } else if (singleVideo && details.downloads.isEmpty()) {
                     Text("A playable download is unavailable for this title.", color = Secondary)
+                }
+            }
+            details.nextEpisode?.let { next ->
+                Text(next.name, style = MaterialTheme.typography.titleMedium)
+                val label = when {
+                    details.offline && next.resumeSeconds > 0 -> "Resume offline at ${clock(next.resumeSeconds)}"
+                    details.offline -> "Play offline"
+                    next.resumeSeconds > 0 -> "Resume episode at ${clock(next.resumeSeconds)}"
+                    else -> "Play next episode"
+                }
+                LightButton(label, enabled = !model.busy) { model.playSeriesEpisode(next) }
+            }
+            if (title.kind == "BoxSet") {
+                val films = details.children.filter { it.kind == "Movie" }
+                val remaining = films.mapNotNull { film ->
+                    if (details.offline) model.downloadedCopy(film)?.title else film
+                }.filterNot { it.watched }
+                val next = remaining.firstOrNull()
+                if (next != null) {
+                    val continuing = next.resumeSeconds > 0 || films.any { it.watched }
+                    Text("Next unwatched · ${next.name}", style = MaterialTheme.typography.titleMedium)
+                    LightButton(if (continuing) "Continue collection" else "Start collection",
+                        enabled = !model.busy) { model.playCollection(remaining) }
                 }
             }
             if (singleVideo && !details.offline) {
@@ -454,14 +479,9 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                 if (!details.offline && title.kind != "Person") {
                     TextButton(onClick = { model.queueDownload() }, enabled = !model.busy) { Text("Save all offline") }
                 }
-                if (!details.offline && title.kind == "Series") {
-                    Row {
-                        TextButton(onClick = { model.setSeriesSync(2) }, enabled = !model.busy) {
-                            Text("Keep 2 unwatched episodes")
-                        }
-                        TextButton(onClick = { model.setSeriesSync(0) }, enabled = !model.busy) {
-                            Text("Turn off series sync")
-                        }
+                if (!details.offline && details.seriesDownloads != null) {
+                    TextButton(onClick = { automaticDownloadsOpen = true }, enabled = !model.busy) {
+                        Text("Automatic downloads")
                     }
                 }
                 Text(when {
@@ -471,7 +491,9 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                 },
                     style = MaterialTheme.typography.titleLarge)
                 if (details.children.isEmpty()) Text("No titles to show", color = Secondary)
-                for (child in details.children) {
+                val displayed = if (title.kind == "BoxSet") details.children.take(visibleCollectionTitles)
+                    else details.children
+                for (child in displayed) {
                     val download = if (details.offline) model.downloadedCopy(child) else null
                     Surface(
                         color = Panel, shape = RoundedCornerShape(8.dp), onClick = { model.open(child) },
@@ -485,8 +507,8 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         }
                     }
                 }
-                if (!details.offline && title.kind == "BoxSet" && details.children.size < details.childrenTotal.toInt()) {
-                    TextButton(onClick = model::moreCollectionTitles, enabled = !model.busy) { Text("Load more") }
+                if (displayed.size < details.children.size) {
+                    TextButton(onClick = { visibleCollectionTitles += 36 }, enabled = !model.busy) { Text("Load more") }
                 }
             }
             if (!details.offline || !details.canPlayOffline || details.downloads.size > 1) {
@@ -500,6 +522,9 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     }
     if (downloadQualityOpen && !details.offline) {
         DownloadQualityDialog(model, title, { downloadQualityOpen = false })
+    }
+    if (automaticDownloadsOpen && !details.offline) {
+        details.seriesDownloads?.let { AutomaticDownloadsDialog(it, model::setSeriesSync) { automaticDownloadsOpen = false } }
     }
 }
 

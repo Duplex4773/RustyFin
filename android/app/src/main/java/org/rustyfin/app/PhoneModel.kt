@@ -13,9 +13,9 @@ import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
-import android.os.Build
 import android.os.SystemClock
 import android.view.Surface
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,8 +30,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -42,7 +40,6 @@ import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadKey
 import org.rustyfin.bridge.DownloadOption
 import org.rustyfin.bridge.DownloadRendition
-import org.rustyfin.bridge.DownloadTransfer
 import org.rustyfin.bridge.HomeRow
 import org.rustyfin.bridge.LibraryFilter
 import org.rustyfin.bridge.LibrarySort
@@ -57,6 +54,8 @@ import org.rustyfin.bridge.Prepared
 import org.rustyfin.bridge.Profile
 import org.rustyfin.bridge.SavedDownload
 import org.rustyfin.bridge.Selection
+import org.rustyfin.bridge.SeriesDownloads
+import org.rustyfin.bridge.StreamPreference
 import org.rustyfin.bridge.ThemePlayback
 import org.rustyfin.bridge.Title
 import org.rustyfin.bridge.TitleKey
@@ -99,11 +98,12 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val localDownloads = Dispatchers.IO.limitedParallelism(1)
-    private val downloadMaintenance = Dispatchers.IO.limitedParallelism(1)
+    private val runtime = app as RustyFinApplication
+    private val downloadMaintenance = runtime.downloadMaintenance
     private val previews = Dispatchers.IO.limitedParallelism(1)
     private val playerIo = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private lateinit var client: Client
-    private val credentials = Credentials(app)
+    private val credentials = runtime.credentials
     private val playbackPreferences = app.getSharedPreferences("device-playback", Context.MODE_PRIVATE)
     @Volatile private var player: Player? = null
     private var output: Output? = null
@@ -132,14 +132,11 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var openedFrom: GridAnchor? = null
     private var playingOffline = false
     private var preferNativePlayback = false
-    private var downloadsWorker: Job? = null
     private var maintenanceWorker: Job? = null
     private var refreshDownloadsJob: Job? = null
     private val lastConnectionProbe = mutableMapOf<String, Long>()
     private val checkedConnections = mutableSetOf<String>()
     private var offlineAccounts by mutableStateOf(emptySet<String>())
-    private var transfer: DownloadTransfer? = null
-    private var transferKey: DownloadKey? = null
     private val mediaSession = MediaSession(app, "RustyFin").apply {
         setCallback(object : MediaSession.Callback() {
             override fun onPlay() = playerCommand { setPaused(false) }
@@ -234,16 +231,14 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     init {
         ContextCompat.registerReceiver(app, noisyOutput,
             IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
+        viewModelScope.launch { runtime.downloadWork.activity.collect { transferActivity = it } }
+        viewModelScope.launch {
+            runtime.downloadWork.changes.collect { if (::client.isInitialized) refreshDownloads() }
+        }
         viewModelScope.launch {
             try {
-                profile = withContext(io) {
-                    val model = Build.MODEL.filter { it.code in 32..126 && it != '"' && it != '\\' }
-                    client = Client(
-                        "Android ${model.trim()}".trim(), credentials.installationId(), BuildConfig.VERSION_NAME,
-                        app.noBackupFilesDir.resolve("jellyfin").path, app.cacheDir.path, credentials
-                    )
-                    client.restore()
-                }
+                client = runtime.openClient()
+                profile = withContext(io) { client.profiles().firstOrNull() }
                 if (profile != null) refreshProfiles()
             } catch (e: Exception) {
                 showError(e)
@@ -344,7 +339,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         cancelPairing()
         request {
             cast.disconnect()
-            transfer?.pauseTransfer()
+            runtime.downloadWork.active?.pauseTransfer()
+            app.stopService(Intent(app, DownloadService::class.java))
             withContext(io) { client.signOut() }
             libraryGeneration++
             profile = null
@@ -606,7 +602,20 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         playOnline(title, false, null, native = false)
     }
 
-    private suspend fun playOnline(title: Title, fromBeginning: Boolean, choice: Selection?, native: Boolean) {
+    fun playSeriesEpisode(episode: Title) = request {
+        playOnline(episode, false, null, native = false)
+    }
+
+    fun playCollection(titles: List<Title>) = request {
+        if (cast.routeSelected) throw BridgeException.Failed("Disconnect Cast to play the collection queue.")
+        val first = titles.firstOrNull() ?: return@request
+        playOnline(first, false, null, native = false, queue = titles.drop(1))
+    }
+
+    private suspend fun playOnline(
+        title: Title, fromBeginning: Boolean, choice: Selection?, native: Boolean,
+        queue: List<Title> = emptyList(),
+    ) {
         val knownOffline = title.key.origin in offlineAccounts
         if (cast.routeSelected) {
             if (knownOffline) throw BridgeException.Failed("Disconnect Cast to play a saved file on this phone.")
@@ -622,19 +631,9 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                 resolved to resolved.downloadedTitle()
             }
             if (!beforeProbe) markOffline(title.key.origin, localTitle != null)
-            startPlayer(prepared, localTitle ?: title, native && localTitle == null, offline = localTitle != null)
+            startPlayer(prepared, localTitle ?: title, native && localTitle == null,
+                offline = localTitle != null, queue = queue)
             pollPlayback()
-        }
-    }
-
-    fun moreCollectionTitles() = request {
-        val current = details ?: return@request
-        val page = withContext(io) { client.collectionTitles(current.title.key, current.children.size.toUInt()) }
-        if (details?.title?.key == current.title.key) {
-            details = current.copy(
-                children = (current.children + page.titles).distinctBy(Title::key),
-                childrenTotal = if (page.titles.isEmpty()) current.children.size.toUInt() else page.total,
-            )
         }
     }
 
@@ -651,6 +650,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private suspend fun startPlayer(
         prepared: Prepared, title: Title, native: Boolean, offline: Boolean,
         transition: PlayerStatus? = null,
+        queue: List<Title> = emptyList(),
     ) {
         stopDetailTheme()
         val expected = player
@@ -661,7 +661,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                     throw BridgeException.Failed("Android could not initialize the native media libraries.")
                 }
                 val next = prepared.player(native, hardware, transition?.options,
-                    app.cacheDir.resolve("mpv-shaders").path, transition?.queue.orEmpty())
+                    app.cacheDir.resolve("mpv-shaders").path, transition?.queue ?: queue)
                 Triple(next, next.info(), next.tracks())
             }
         } finally {
@@ -722,14 +722,20 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                         withContext(playerIo) { current.stop() }
                         if (player !== current) break
                         try {
-                            val prepared = withContext(io) {
-                                if (offline) client.prepareNextDownload(next.key) else client.prepareNext(next.key)
+                            val (prepared, localTitle) = withContext(if (offline) localDownloads else io) {
+                                val request = when {
+                                    next.kind == "Movie" -> client.prepare(next.key, false, null, offline)
+                                    offline -> client.prepareNextDownload(next.key)
+                                    else -> client.prepareNext(next.key)
+                                }
+                                request to request.downloadedTitle()
                             }
                             if (player !== current) {
                                 prepared.close()
                                 break
                             }
-                            startPlayer(prepared, next, native, offline, transition = frame)
+                            startPlayer(prepared, localTitle ?: next, native && localTitle == null,
+                                offline = localTitle != null, transition = frame)
                         } finally {
                             if (player !== current && player != null) current.close()
                         }
@@ -782,7 +788,6 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             scheduleDownloads()
         } else {
             abandonPlaybackFocus()
-            transfer?.pauseTransfer()
         }
         updatePlaybackFocus()
     }
@@ -866,6 +871,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     fun loadPlaybackEpisodes() {
         val title = playingTitle ?: return
+        if (title.kind != "Episode") return
         val offline = playingOffline
         val current = player ?: return
         if (episodeLoad?.isActive == true || playbackEpisodes != null) return
@@ -905,6 +911,13 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     fun chooseAudio(track: Track) = playerCommand { changeAudio(track.index) }
     fun chooseEmbeddedSubtitle(track: Track?) = playerCommand { changeEmbeddedSubtitle(track?.index) }
+    fun chooseQuality(preference: StreamPreference) = playerCommand { changeQuality(preference) }
+
+    fun saveSeriesTracks() = request {
+        val current = player ?: return@request
+        withContext(playerIo) { if (player === current) current.applySeriesTracks() }
+        if (player === current) Toast.makeText(app, "Tracks saved for this series", Toast.LENGTH_SHORT).show()
+    }
 
     fun stop(message: String? = null) {
         val finished = player ?: return
@@ -974,23 +987,32 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             details = null
             detailParents.clear()
             openDownloads()
-            scheduleDownloads()
+            startQueuedDownloads()
         }
     }
 
-    fun setSeriesSync(limit: Int) {
-        val title = details?.title ?: return
+    fun setSeriesSync(settings: SeriesDownloads) {
+        val detail = details ?: return
         request {
-            withContext(io) { client.setSeriesSync(title.key, limit.toUInt()) }
+            withContext(downloadMaintenance) { client.setSeriesSync(detail.title.key, settings) }
+            if (details?.title?.key == detail.title.key) details = details?.copy(seriesDownloads = settings)
             maintainDownloads(syncNow = false)
+            startQueuedDownloads()
         }
     }
 
     fun pauseDownload(download: SavedDownload) = request {
-        if (!download.paused && transferKey == download.key) transfer?.pauseTransfer()
         withContext(localDownloads) { client.setDownloadPaused(download.key, !download.paused) }
+        if (!download.paused && runtime.downloadWork.key == download.key) {
+            runtime.downloadWork.active?.pauseTransfer()
+        }
         refreshDownloads()
-        scheduleDownloads()
+        if (download.paused) startQueuedDownloads()
+    }
+
+    fun pinDownload(download: SavedDownload) = request {
+        withContext(downloadMaintenance) { client.setDownloadPinned(download.key, !download.pinned) }
+        refreshDownloads()
     }
 
     fun removeDownload(download: SavedDownload) = request {
@@ -1089,61 +1111,26 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         }
     }
 
-    private suspend fun runTransfer(next: DownloadTransfer, key: DownloadKey) = coroutineScope {
-        val monitor = launch {
-            var previousBytes: Long? = null
-            var previousAt = SystemClock.elapsedRealtime()
-            while (isActive) {
-                val progress = withContext(localDownloads) { next.progress() }
-                val now = SystemClock.elapsedRealtime()
-                val received = progress.received.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
-                val elapsed = (now - previousAt).coerceAtLeast(1)
-                val speed = previousBytes?.let { ((received - it).coerceAtLeast(0) * 1000.0 / elapsed).toLong() }
-                transferActivity = TransferActivity(key, received,
-                    progress.total?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong(), speed)
-                previousBytes = received
-                previousAt = now
-                delay(400)
+    private suspend fun startQueuedDownloads() {
+        if (!active || profile == null || runtime.downloadWork.running) return
+        val accounts = profiles.filterNot { it.key in offlineAccounts }
+        val queued = withContext(localDownloads) {
+            accounts.any { account ->
+                try {
+                    client.nextDownload(account.key)?.use { true } ?: false
+                } catch (_: BridgeException) {
+                    false
+                }
             }
         }
-        try {
-            withContext(Dispatchers.IO) { next.run() }
-        } finally {
-            monitor.cancelAndJoin()
-            transferActivity = null
-        }
+        if (queued && active && profile != null && !runtime.downloadWork.running) DownloadService.start(app)
     }
 
     private fun scheduleDownloads() {
         if (!active || profile == null) return
-        if (downloadsWorker?.isActive != true) downloadsWorker = viewModelScope.launch {
-            while (isActive && active && profile != null) {
-                for (account in profiles) {
-                    if (!active || profile == null) break
-                    if (account.key in offlineAccounts) continue
-                    try {
-                        val next = withContext(localDownloads) { client.nextDownload(account.key) } ?: continue
-                        try {
-                            if (!active || profile == null) break
-                            transfer = next
-                            val key = withContext(localDownloads) { next.key() }
-                            transferKey = key
-                            runTransfer(next, key)
-                        } finally {
-                            transfer = null
-                            transferKey = null
-                            next.close()
-                            refreshDownloads()
-                        }
-                    } catch (_: BridgeException) {
-                        // The saved queue remains available for retry after connectivity returns.
-                    }
-                }
-                delay(2000)
-            }
-        }
         if (maintenanceWorker?.isActive != true) maintenanceWorker = viewModelScope.launch {
             while (isActive && active && profile != null) {
+                startQueuedDownloads()
                 refreshLibraryConnection()
                 maintainDownloads(syncNow = false)
                 delay(5000)
@@ -1192,7 +1179,6 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         app.unregisterReceiver(noisyOutput)
         mediaSession.release()
         abandonPlaybackFocus()
-        transfer?.pauseTransfer()
         val remaining = player
         player = null
         CoroutineScope(SupervisorJob() + playerIo).launch {

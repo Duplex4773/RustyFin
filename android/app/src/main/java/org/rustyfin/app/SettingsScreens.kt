@@ -60,9 +60,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.rustyfin.bridge.GridSize
+import org.rustyfin.bridge.DownloadCodec
 import org.rustyfin.bridge.PhoneSettings
 import org.rustyfin.bridge.ServiceKind
 import org.rustyfin.bridge.SettingsChange
+
+internal val streamBitrateLimits = listOf(20_000_000u, 12_000_000u, 8_000_000u, 5_000_000u,
+    3_000_000u, 2_000_000u, 1_000_000u, 500_000u)
+
+internal fun DownloadCodec.label() = when (this) {
+    DownloadCodec.H264 -> "H.264"
+    DownloadCodec.H265 -> "H.265"
+}
 
 private enum class SettingsPage(val title: String) {
     MAIN("Settings"), PLAYBACK("Video playback"), HOME("Customize Home"),
@@ -279,6 +288,17 @@ private fun DownloadDestinationSettings(settings: PhoneSettings, model: Destinat
             }
         }
     }
+    SettingsGroup("Converted downloads") {
+        ChoiceRow("Download codec") {
+            DownloadCodec.entries.forEach { codec ->
+                FilterChip(
+                    selected = settings.downloadCodec == codec, enabled = !model.settingsBusy,
+                    label = { Text(codec.label()) },
+                    onClick = { model.save(SettingsChange.ConvertedDownloadCodec(codec)) },
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -385,6 +405,26 @@ private fun PlaybackSettings(prefs: PhoneSettings, destination: DestinationModel
                 FilterChip(
                     selected = prefs.subtitleSize == size, enabled = enabled, label = { Text(label) },
                     onClick = { destination.save(SettingsChange.SubtitleSize(size)) },
+                )
+            }
+        }
+        ChoiceRow("Resume rewind") {
+            listOf(0u, 5u, 10u, 15u).forEach { seconds ->
+                FilterChip(
+                    selected = prefs.resumeRewindSeconds == seconds, enabled = enabled,
+                    label = { Text(if (seconds == 0u) "Off" else "$seconds s") },
+                    onClick = { destination.save(SettingsChange.ResumeRewind(seconds)) },
+                )
+            }
+        }
+    }
+    SettingsGroup("Streaming") {
+        ChoiceRow("Maximum remote bitrate") {
+            (listOf(null) + streamBitrateLimits).forEach { limit ->
+                FilterChip(
+                    selected = prefs.remoteBitrate == limit, enabled = enabled,
+                    label = { Text(limit?.let { bitrate(it.toULong()) } ?: "Unlimited") },
+                    onClick = { destination.save(SettingsChange.RemoteBitrate(limit)) },
                 )
             }
         }
@@ -498,7 +538,7 @@ private fun SettingsLink(title: String, subtitle: String? = null, enabled: Boole
 }
 
 @Composable
-private fun SettingsSwitch(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
+internal fun SettingsSwitch(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
     ListItem(
         headlineContent = { Text(label) },
         trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
@@ -508,7 +548,7 @@ private fun SettingsSwitch(label: String, checked: Boolean, enabled: Boolean, ch
 }
 
 @Composable
-private fun ChoiceRow(label: String, content: @Composable () -> Unit) {
+internal fun ChoiceRow(label: String, content: @Composable () -> Unit) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Text(label, style = MaterialTheme.typography.bodyLarge)
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }

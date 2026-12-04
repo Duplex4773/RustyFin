@@ -15,14 +15,14 @@ use libloading::{Library, Symbol};
 use rustyfin_core::{
     buffering::{RemoteQuality, range_to_duration},
     downloads::Coordinator,
-    jellyfin::{Chapter, MediaChoice, OriginalPlayback, Segment, hdr::VideoFacts, trickplay},
+    jellyfin::{Chapter, Item, MediaChoice, OriginalPlayback, Segment, Server, hdr::VideoFacts, trickplay},
     preferences::{self, MpvSettings, Shader},
     session::{
-        EndAction, PendingReport, ReportQueue, ResumeState, SessionReports, SessionRules,
+        EndAction, PendingReport, ReportQueue, ResumeCheckpoint, ResumeState, SessionReports, SessionRules,
         playback_volume, seek_position,
     },
 };
-use rustyfin_mpv::{Metric, Mpv, NumericProperty, OutputOptions, Status};
+use rustyfin_mpv::{HardwareVideoDecoderUnavailable, Metric, Mpv, NumericProperty, OutputOptions, Status, VideoDecoderUnavailable};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -34,7 +34,7 @@ use std::{
     },
     time::Instant,
 };
-use stream::{PendingStream, PreviousStream, StreamQuality};
+use stream::{PendingStream, PreviousStream, StreamPreference, StreamQuality};
 
 type Handle = *mut c_void;
 
@@ -159,8 +159,11 @@ impl VideoOutput {
         }
     }
 
-    fn hwdec(self) -> &'static str {
+    fn hwdec(self, server_sdr: bool) -> &'static str {
         match self {
+            // A replacement Jellyfin stream can open a different size on the
+            // same Surface. Avoid its direct MediaCodec texture on this path.
+            Self::Gpu { hardware: true } if server_sdr => "mediacodec-copy",
             // Prefer the SurfaceTexture path. mpv can try copy-back or software
             // if the codec or the device cannot use it.
             Self::Gpu { hardware: true } => "mediacodec,mediacodec-copy",
@@ -194,7 +197,7 @@ impl Renderer {
             ("ytdl", "no"),
             ("gpu-context", "android"),
             ("gpu-api", "opengl"),
-            ("hwdec", output.hwdec()),
+            ("hwdec", output.hwdec(request.is_server_sdr())),
             ("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1"),
             ("vo", output.mpv_name()),
             ("idle", "yes"),
@@ -396,6 +399,7 @@ pub struct ChapterCue {
 #[derive(uniffi::Record)]
 pub struct PlaybackInfo {
     pub seekable: bool,
+    pub can_apply_series_tracks: bool,
     pub has_seek_previews: bool,
     pub native_output: bool,
     pub dolby_vision_sdr: bool,
@@ -470,10 +474,13 @@ struct Session {
     request: OriginalPlayback,
     online: Option<Arc<OnlinePlayback>>,
     stream_policy: Option<super::PlaybackPolicy>,
+    stream_preference: StreamPreference,
+    decoder_retry_attempted: bool,
     pending_stream: Option<PendingStream>,
     previous_stream: Option<PreviousStream>,
     remote_quality: RemoteQuality,
     rules: SessionRules,
+    resume_checkpoint: ResumeCheckpoint,
     reports: SessionReports,
     worker: Option<ReportQueue>,
     preference: Option<(PathBuf, MediaChoice)>,
@@ -529,6 +536,12 @@ impl Session {
             self.restore_stream(surface)?;
             return Ok(None);
         }
+        if frame.as_ref().is_err_and(|error| {
+            error.is::<VideoDecoderUnavailable>() || error.is::<HardwareVideoDecoderUnavailable>()
+        }) && self.retry_decoder()? {
+            self.rendered = false;
+            return Ok(None);
+        }
         action(
             frame.map(Some),
             "libmpv could not play the selected stream or tracks.",
@@ -537,6 +550,17 @@ impl Session {
 
     fn paused(&self) -> bool {
         self.user_paused || !self.foreground
+    }
+
+    fn series_context(&self) -> Option<(&Server, &Item)> {
+        let context = if let Some(online) = &self.online {
+            (&online.owner, &online.item)
+        } else {
+            let local = self.offline.as_ref()
+                .filter(|local| local.download.transcode_codec().is_none())?;
+            (&local.owner, &local.download.item)
+        };
+        (context.1.kind == "Episode" && context.1.series_id.is_some()).then_some(context)
     }
 
     fn apply_pause(&mut self) -> Result<()> {
@@ -576,15 +600,17 @@ impl Session {
             self.downloads.started(now);
             self.played = true;
         }
-        let report = self
-            .reports
-            .observe(self.rendered, self.position, self.paused(), now);
+        if self.rendered {
+            self.resume_checkpoint.observe(self.position);
+        }
+        let position = self.resume_checkpoint.position(self.position);
+        let report = self.reports.observe(self.rendered, position, self.paused(), now);
         self.send(report);
         if self.played
             && !self.ended
             && let Some(local) = &self.offline
         {
-            offline::checkpoint(&mut self.downloads, local, self.position, false, false)?;
+            offline::checkpoint(&mut self.downloads, local, position, false, false)?;
         }
         Ok(())
     }
@@ -622,7 +648,9 @@ impl Session {
         self.pending_stream = None;
         self.detach_video(false);
         self.ended = true;
-        let report = self.reports.finish(self.position, self.paused());
+        let position = self.previous_stream.as_ref()
+            .map_or_else(|| self.resume_checkpoint.position(self.position), |stream| stream.report_position);
+        let report = self.reports.finish(position, self.paused());
         self.send(report);
         if std::mem::take(&mut self.played)
             && let Some(local) = &self.offline
@@ -630,7 +658,7 @@ impl Session {
             offline::checkpoint(
                 &mut self.downloads,
                 local,
-                self.position,
+                position,
                 self.natural_end,
                 true,
             )?;
@@ -723,7 +751,14 @@ impl Prepared {
         shader_directory: String,
         queue: Vec<Title>,
     ) -> Arc<Player> {
-        let request = self.request.clone();
+        let mut request = self.request.clone();
+        let resume_checkpoint = if request.seekable {
+            let (position, checkpoint) = self.playback_defaults.resume_rewind.start(request.resume);
+            request.resume = position;
+            checkpoint
+        } else {
+            ResumeCheckpoint::default()
+        };
         let output = VideoOutput::for_request(&request, native, hardware);
         let mut chapters = self.chapters.clone();
         chapters.sort_by_key(|chapter| chapter.start_position_ticks);
@@ -731,10 +766,13 @@ impl Prepared {
             renderer: None,
             online: self.online.clone(),
             stream_policy: self.stream_policy,
+            stream_preference: StreamPreference::default(),
+            decoder_retry_attempted: false,
             pending_stream: None,
             previous_stream: None,
             remote_quality: RemoteQuality::default(),
             rules: SessionRules::default(),
+            resume_checkpoint,
             reports: SessionReports::new(request.reporter.clone()),
             worker: None,
             preference: self.preference.clone(),
@@ -952,6 +990,7 @@ impl Player {
         let session = self.0.lock().unwrap();
         PlaybackInfo {
             seekable: session.request.seekable,
+            can_apply_series_tracks: session.series_context().is_some(),
             has_seek_previews: session.online.as_ref().is_some_and(|online| {
                 online
                     .item
@@ -1141,6 +1180,27 @@ impl Player {
         )
     }
 
+    pub fn change_quality(&self, preference: StreamPreference) -> Result<(), BridgeError> {
+        self.0.lock().unwrap().set_stream_preference(preference)
+    }
+
+    pub fn apply_series_tracks(&self) -> Result<(), BridgeError> {
+        let session = self.0.lock().unwrap();
+        session.active_player()?;
+        if session.stream_changing() {
+            return Err(failure("Wait for the new stream before saving tracks."));
+        }
+        let (owner, item) = session.series_context()
+            .ok_or_else(|| failure("Series track settings are unavailable for this title."))?;
+        action(
+            owner.save_series_tracks(
+                item, &session.request.source, session.request.audio_index,
+                session.request.subtitle_index.or(Some(-1)),
+            ),
+            "Could not save audio and subtitles for this series.",
+        )
+    }
+
     pub fn seek(&self, seconds: f64) -> Result<(), BridgeError> {
         let mut session = self.0.lock().unwrap();
         if session.request.seekable
@@ -1151,6 +1211,7 @@ impl Player {
                 seek_position(seconds).and_then(|at| renderer.0.seek_to(at)),
                 "Seek failed.",
             )?;
+            session.resume_checkpoint = ResumeCheckpoint::default();
             session.remote_quality.after_seek(Instant::now());
         }
         Ok(())
@@ -1198,8 +1259,9 @@ impl Player {
 
     pub fn choose_episode(&self, title: Title, enqueue: bool) {
         let mut session = self.0.lock().unwrap();
+        let queued = session.queue.iter().any(|row| row.key == title.key);
         if session.ended
-            || title.kind != "Episode"
+            || (title.kind != "Episode" && !queued)
             || title.key.origin != session.title.key.origin
             || title.key == session.title.key
         {
@@ -1227,7 +1289,11 @@ impl Player {
         let performance = session.options.performance;
         let mut buffering = false;
         let mut buffered_ranges = Vec::new();
-        if let Some(frame) = session.poll_renderer()? {
+        if session.decoder_retry_pending() && session.foreground {
+            session.apply_pending_stream()?;
+        }
+        let frame = if session.decoder_retry_pending() { None } else { session.poll_renderer()? };
+        if let Some(frame) = frame {
             buffering = frame.buffering;
             if frame.ready && !session.renderer_ready {
                 session.renderer_ready = true;
@@ -1289,7 +1355,7 @@ impl Player {
             duration: session.duration,
             paused: session.paused(),
             playing: session.rendered,
-            buffering,
+            buffering: buffering || session.decoder_retry_pending(),
             ended: session.ended,
             next: session.advance_to.clone(),
             offer_next: session.offer_next(),

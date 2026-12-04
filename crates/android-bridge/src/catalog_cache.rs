@@ -18,14 +18,10 @@ const MAX_TITLES: usize = 2048;
 const MAX_DETAILS: usize = 128;
 
 pub(super) fn unreachable(error: &anyhow::Error) -> bool {
-    match classify(error) {
-        FailureKind::Connection | FailureKind::Timeout | FailureKind::Server => true,
-        // An already connected HTTP transport can close before returning a status.
-        FailureKind::Other => error
-            .downcast_ref::<reqwest::Error>()
-            .is_some_and(|request| request.status().is_none() && request.is_request()),
-        _ => false,
-    }
+    matches!(
+        classify(error),
+        FailureKind::Connection | FailureKind::Timeout | FailureKind::Server
+    )
 }
 
 fn directory(profile: &Path) -> PathBuf {
@@ -181,22 +177,6 @@ pub(super) fn remember_details(profile: &Path, item: &Item, children: &[Item]) {
 
 fn read_details(file: &Path) -> Option<CachedDetails> {
     serde_json::from_reader(fs::File::open(file).ok()?).ok()
-}
-
-pub(super) fn remember_more_children(profile: &Path, id: &str, children: &[Item]) {
-    let file = path(profile, "detail", id);
-    let Some(mut details) = read_details(&file) else {
-        return;
-    };
-    let remaining = MAX_TITLES.saturating_sub(details.children.len());
-    details
-        .children
-        .extend(children.iter().take(remaining).cloned().map(summary));
-    let mut seen = std::collections::HashSet::new();
-    details
-        .children
-        .retain(|child| seen.insert(child.id.clone()));
-    let _ = preferences::save(&file, &details);
 }
 
 fn find_summary(profile: &Path, id: &str) -> Option<Item> {
@@ -401,8 +381,7 @@ mod tests {
     #[test]
     fn opens_cached_children_after_an_offline_restart() {
         let folder = tempfile::tempdir().unwrap();
-        remember_details(folder.path(), &item("parent"), &[item("first")]);
-        remember_more_children(folder.path(), "parent", &[item("first"), item("second")]);
+        remember_details(folder.path(), &item("parent"), &[item("first"), item("second")]);
         let parent = cached_details(folder.path(), "west", "parent").unwrap();
         assert_eq!(parent.children.len(), 2);
         let child = cached_details(folder.path(), "west", "second").unwrap();

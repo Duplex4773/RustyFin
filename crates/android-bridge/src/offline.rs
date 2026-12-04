@@ -3,7 +3,7 @@ use anyhow::Result;
 use rustyfin_core::{
     downloads::{self, SyncRule},
     jellyfin::{
-        MediaChoice, Server,
+        MediaChoice, Server, TranscodeCodec,
         offline::{Download, DownloadQuality, LocalIntegrity, Transfer},
     },
     preferences,
@@ -24,6 +24,7 @@ use std::{
 pub(crate) struct LocalMedia {
     pub download: Download,
     pub profile: PathBuf,
+    pub owner: Server,
 }
 
 #[derive(uniffi::Record)]
@@ -50,14 +51,62 @@ pub struct SavedDownload {
     pub destination_available: bool,
     pub show_in_activity: bool,
     pub paused: bool,
+    pub automatic: bool,
+    pub pinned: bool,
     pub resume_seconds: f64,
     pub quality: String,
+    pub codec: Option<DownloadCodec>,
     pub edition: Option<String>,
     pub series_id: Option<String>,
     pub series_name: Option<String>,
     pub season_id: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
+}
+
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum DownloadCodec {
+    H264,
+    H265,
+}
+
+#[derive(Clone, Default, uniffi::Record)]
+pub struct SeriesDownloads {
+    pub limit: u32,
+    pub specials: bool,
+    pub cleanup_finished: bool,
+}
+
+impl SeriesDownloads {
+    pub(crate) fn load(profile: &Path, id: &str) -> Result<Self> {
+        Ok(downloads::load_rules(profile)?
+            .into_iter()
+            .find(|rule| rule.series == id)
+            .map(|rule| Self {
+                limit: rule.limit as u32,
+                specials: rule.specials,
+                cleanup_finished: rule.cleanup_finished,
+            })
+            .unwrap_or_default())
+    }
+}
+
+impl From<TranscodeCodec> for DownloadCodec {
+    fn from(codec: TranscodeCodec) -> Self {
+        match codec {
+            TranscodeCodec::H264 => Self::H264,
+            TranscodeCodec::H265 => Self::H265,
+        }
+    }
+}
+
+impl From<DownloadCodec> for TranscodeCodec {
+    fn from(codec: DownloadCodec) -> Self {
+        match codec {
+            DownloadCodec::H264 => Self::H264,
+            DownloadCodec::H265 => Self::H265,
+        }
+    }
 }
 
 #[derive(Clone, Copy, uniffi::Enum)]
@@ -125,14 +174,14 @@ impl DownloadTransfer {
         }
     }
 
-    pub fn run(&self) -> Result<(), BridgeError> {
+    pub fn run(&self) -> Result<bool, BridgeError> {
         action(
             (|| {
                 let profile = self.server.profile_path()?;
                 if !self.state.pause.load(Ordering::Acquire) && !self.download.paused(&profile) {
                     self.server.transfer(&self.download, &self.state)?;
                 }
-                Ok(())
+                Ok(self.download.ready(&profile))
             })(),
             "Could not download this rendition.",
         )
@@ -248,7 +297,10 @@ impl Client {
                     damaged,
                     destination_available: download.destination_available(profile),
                     paused: download.paused(profile),
+                    automatic: download.automatic(),
+                    pinned: download.pinned(),
                     quality: download.quality.label().into(),
+                    codec: download.transcode_codec().map(Into::into),
                     edition: download.source.name,
                 })
             })
@@ -306,10 +358,12 @@ impl Client {
         key: TitleKey,
         selection: Selection,
     ) -> Result<Vec<DownloadOption>, BridgeError> {
-        let server = self.owner(Some(&key.origin))?;
+        let (server, profile) = self.download_owner(&key.origin)?;
         action(
             (|| {
                 let item = server.item(&key.id)?;
+                let codec =
+                    super::destinations::load_preferences(&profile)?.download_transcode_codec;
                 let choice: MediaChoice = selection.into();
                 let Some(source) = item.detail_source(choice.source.as_deref()) else {
                     return Ok(Vec::new());
@@ -320,7 +374,7 @@ impl Client {
                     .map(|quality| DownloadOption {
                         rendition: quality.into(),
                         label: quality.label().into(),
-                        estimated_bytes: quality.estimate_bytes(&item, source),
+                        estimated_bytes: quality.estimate_bytes_with_codec(&item, source, codec),
                     })
                     .collect())
             })(),
@@ -334,7 +388,7 @@ impl Client {
         selection: Selection,
         rendition: DownloadRendition,
     ) -> Result<(), BridgeError> {
-        let (server, _) = self.download_owner(&key.origin)?;
+        let (server, profile) = self.download_owner(&key.origin)?;
         action(
             (|| {
                 let item = server.item(&key.id)?;
@@ -342,7 +396,14 @@ impl Client {
                     anyhow::ensure!(matches!(rendition, DownloadRendition::Original));
                     downloads::enqueue_group(&server, &item, &AtomicBool::new(false))?.1?;
                 } else {
-                    server.add_download_with_quality(&item, &selection.into(), rendition.into())?;
+                    let codec =
+                        super::destinations::load_preferences(&profile)?.download_transcode_codec;
+                    server.add_download_with_codec(
+                        &item,
+                        &selection.into(),
+                        rendition.into(),
+                        codec,
+                    )?;
                 }
                 Ok(())
             })(),
@@ -358,20 +419,36 @@ impl Client {
         )
     }
 
-    pub fn set_series_sync(&self, key: TitleKey, limit: u32) -> Result<(), BridgeError> {
+    pub fn set_download_pinned(&self, key: DownloadKey, pinned: bool) -> Result<(), BridgeError> {
+        let (_, profile) = self.download_owner(&key.origin)?;
+        action(
+            find_copy(&profile, &key)
+                .and_then(|d| d.set_pinned(&profile, pinned))
+                .map(|_| ()),
+            "Could not change Keep offline.",
+        )
+    }
+
+    pub fn set_series_sync(
+        &self,
+        key: TitleKey,
+        settings: SeriesDownloads,
+    ) -> Result<(), BridgeError> {
         let (server, profile) = self.download_owner(&key.origin)?;
         action(
             (|| {
                 let item = server.item(&key.id)?;
                 anyhow::ensure!(item.kind == "Series");
                 let rules: Vec<SyncRule> = preferences::load(&profile.join("sync-rules.json"))?;
-                downloads::save_rule(&profile, &rules, &item, limit as usize, false)?;
-                self.downloads
-                    .lock()
-                    .unwrap()
-                    .entry(key.origin)
-                    .or_default()
-                    .rules_changed();
+                downloads::save_rule_with_cleanup(
+                    &profile,
+                    &rules,
+                    &item,
+                    settings.limit as usize,
+                    settings.specials,
+                    settings.cleanup_finished,
+                )?;
+                self.refresh_download_rules(&key.origin);
                 Ok(())
             })(),
             "Could not update the series download rule.",
@@ -400,24 +477,37 @@ impl Client {
 
     pub fn maintain_downloads(&self, origin: String, sync_now: bool) -> Result<(), BridgeError> {
         let (server, profile) = self.download_owner(&origin)?;
-        let (refresh, sync) = {
-            let mut all = self.downloads.lock().unwrap();
-            let scheduler = all.entry(origin).or_default();
-            let now = Instant::now();
-            (
-                !sync_now && scheduler.begin_rules(now),
-                scheduler.begin_sync(now) || sync_now,
-            )
-        };
-        let synced = sync.then(|| {
+        let sync = self
+            .downloads
+            .lock()
+            .unwrap()
+            .entry(origin.clone())
+            .or_default()
+            .begin_sync(Instant::now())
+            || sync_now;
+        let synced = if sync {
             action(
                 (|| {
                     let pending = downloads::pending(&Download::list(&profile)?, &profile);
-                    server.sync_downloads(&pending)
+                    server.sync_downloads(&pending)?;
+                    Ok(!pending.is_empty())
                 })(),
                 "Could not sync offline progress with its Jellyfin account.",
-            )
-        });
+            )?
+        } else {
+            false
+        };
+        if synced {
+            self.refresh_download_rules(&origin);
+        }
+        let refresh = (!sync_now || synced)
+            && self
+                .downloads
+                .lock()
+                .unwrap()
+                .entry(origin)
+                .or_default()
+                .begin_rules(Instant::now());
         if refresh {
             action(
                 (|| {
@@ -428,25 +518,39 @@ impl Client {
                 "Could not refresh series downloads.",
             )?;
         }
-        synced.transpose().map(|_| ())
+        Ok(())
+    }
+
+    pub fn download_finished(&self, origin: String) -> Result<(), BridgeError> {
+        self.refresh_download_rules(&origin);
+        self.maintain_downloads(origin, false)
     }
 
     pub fn prepare_download(&self, key: DownloadKey) -> Result<Arc<Prepared>, BridgeError> {
-        let (_, profile) = self.download_owner(&key.origin)?;
+        let (owner, profile) = self.download_owner(&key.origin)?;
         let download = action(find_copy(&profile, &key), "Could not find this download.")?;
-        prepare_local(download, profile, false)
+        prepare_local(download, owner, profile, false)
     }
 
     pub fn prepare_next_download(&self, key: TitleKey) -> Result<Arc<Prepared>, BridgeError> {
-        let (_, profile) = self.download_owner(&key.origin)?;
+        let (owner, profile) = self.download_owner(&key.origin)?;
         let records = action(Download::list(&profile), "Could not read saved downloads.")?;
         let download = saved_copy(&records, &profile, &key, None)
             .ok_or_else(|| super::failure("Could not find the next downloaded episode."))?;
-        prepare_local(download.clone(), profile, true)
+        prepare_local(download.clone(), owner, profile, true)
     }
 }
 
 impl Client {
+    fn refresh_download_rules(&self, origin: &str) {
+        self.downloads
+            .lock()
+            .unwrap()
+            .entry(origin.into())
+            .or_default()
+            .rules_changed();
+    }
+
     pub(crate) fn downloaded_episodes(&self, key: &TitleKey) -> Result<Vec<Title>, BridgeError> {
         let (_, profile) = self.download_owner(&key.origin)?;
         action(
@@ -468,6 +572,7 @@ impl Client {
 
 pub(super) fn prepare_local(
     download: Download,
+    owner: Server,
     profile: PathBuf,
     from_beginning: bool,
 ) -> Result<Arc<Prepared>, BridgeError> {
@@ -504,7 +609,11 @@ pub(super) fn prepare_local(
                 previous,
                 segments: vec![],
                 next,
-                offline: Some(LocalMedia { download, profile }),
+                offline: Some(LocalMedia {
+                    download,
+                    profile,
+                    owner,
+                }),
                 preference: None,
                 warning: None,
             }))
