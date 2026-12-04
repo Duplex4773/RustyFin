@@ -1,12 +1,6 @@
 use super::*;
 use std::collections::HashSet;
 
-impl Account {
-    pub fn key(&self) -> String {
-        crate::preferences::item_key(&format!("{}\0{}", self.server, self.user))
-    }
-}
-
 impl Server {
     /// Restore a saved account with the current host policy and its original device ID.
     pub fn restore_account(&self, account: Account) -> Result<Self> {
@@ -421,7 +415,7 @@ pub fn connections(primary: &Server, accounts: &[Account]) -> Vec<Server> {
     }
     accounts
         .iter()
-        .filter(|a| active.insert(a.server.clone()))
+        .filter(|a| active.insert(a.profile_address().into_owned()))
         .filter_map(|a| primary.restore_account(a.clone()).ok())
         .collect()
 }

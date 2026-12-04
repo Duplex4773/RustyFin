@@ -233,9 +233,11 @@ fn restored_profile_opens_and_resumes_download_after_jellyfin_stops() -> Result<
         storage,
     };
     let connection = Server::new(&fixture.url("west"), config.clone())?;
-    let account = connection.authenticate_by_name("west", "fixture-password")?;
+    let mut account = connection.authenticate_by_name("west", "fixture-password")?;
+    let canonical_key = account.key();
+    let online = Server::restore(account.clone(), config.clone())?;
+    account.server = fixture.url("west");
     let saved_sign_in = account.encode_for_vault()?;
-    let online = Server::restore(account, config.clone())?;
     let profile = online.profile_path()?;
     let media = root.path().join("offline media");
     std::fs::create_dir(&media)?;
@@ -252,7 +254,8 @@ fn restored_profile_opens_and_resumes_download_after_jellyfin_stops() -> Result<
     download.progress(&profile, 420_000_000, false)?;
     drop((download, online, connection, fixture));
 
-    let offline = Server::restore(Account::decode_from_vault(&saved_sign_in)?, config)?;
+    let account = Account::decode_from_vault(&saved_sign_in)?;
+    let offline = Server::restore(account.clone(), config)?;
     let error = offline
         .libraries_with_timeout(Duration::from_millis(250))
         .err()
@@ -263,7 +266,14 @@ fn restored_profile_opens_and_resumes_download_after_jellyfin_stops() -> Result<
     ));
     let reopened = offline.profile_path()?;
     assert_eq!(reopened, profile);
+    let identity = offline.identity().unwrap();
+    assert_eq!(identity.key(), canonical_key);
+    assert_eq!(account.key(), canonical_key);
+    assert_eq!(account.encode_for_vault()?, saved_sign_in);
     let records = Download::list(&reopened)?;
+    let mut items = [records[0].item.clone()];
+    offline.identify_items(&mut items);
+    assert_eq!(records[0].item.origin, items[0].origin);
     let (_, playback, _) = records[0].local(&reopened)?;
     assert!(playback.url.to_file_path().unwrap().starts_with(&media));
     assert_eq!(playback.resume, 42.0);
@@ -273,6 +283,62 @@ fn restored_profile_opens_and_resumes_download_after_jellyfin_stops() -> Result<
     let again = Download::list(&reopened)?;
     let (_, resumed, _) = again[0].local(&reopened)?;
     assert_eq!(resumed.resume, 49.0);
+    Ok(())
+}
+
+#[test]
+fn a_bare_saved_server_address_uses_the_existing_canonical_profile_key() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let config = ClientConfig {
+        device_name: "Offline fixture".into(),
+        installation_id: "offline-test".into(),
+        app_version: "1.0".into(),
+        storage: StorageRoots {
+            data: root.path().join("profile"),
+            cache: root.path().join("cache"),
+        },
+    };
+    let restore = |address: &str, user: &str| -> Result<(Account, Server)> {
+        let account = Account::decode_from_vault(&serde_json::to_vec(&json!({
+            "server": address, "device": "fixture", "user": user, "token": "fixture"
+        }))?)?;
+        let server = Server::restore(account.clone(), config.clone())?;
+        Ok((account, server))
+    };
+    let expected = config
+        .storage
+        .account_path("http://127.0.0.1:48096/", "west");
+    let key = expected.file_name().unwrap().to_str().unwrap();
+    for address in [
+        "http://127.0.0.1:48096",
+        "http://127.0.0.1:48096/",
+        "http://127.0.0.1:48096/web/index.html#!/home",
+    ] {
+        let (account, server) = restore(address, "west")?;
+        assert_eq!(server.profile_path()?, expected);
+        assert_eq!(server.identity().unwrap().key(), key);
+        assert_eq!(account.profile().server, "http://127.0.0.1:48096/");
+        assert_eq!(account.profile().key(), key);
+        assert_eq!(account.key(), key);
+        assert_eq!(account.server, address);
+    }
+    let (_, other_user) = restore("http://127.0.0.1:48096", "east")?;
+    let (proxy_account, proxy_server) = restore("http://127.0.0.1:48096/primary", "west")?;
+    assert_ne!(other_user.profile_path()?, expected);
+    assert_ne!(proxy_server.profile_path()?, expected);
+    let (same_proxy, _) = restore("http://127.0.0.1:48096/primary/", "east")?;
+    assert!(
+        rustyfin_core::jellyfin::federation::connections(&proxy_server, &[same_proxy]).is_empty()
+    );
+    assert!(
+        other_user
+            .source_server(
+                &[],
+                &[proxy_account],
+                Some(&proxy_server.identity().unwrap().key())
+            )
+            .is_some()
+    );
     Ok(())
 }
 

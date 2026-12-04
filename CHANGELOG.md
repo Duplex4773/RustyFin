@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.94 - 2026-12-04
+
+- Reconnect saved catalog titles to offline downloads when a stored Jellyfin address omits the trailing slash.
+
 ## 0.1.93 - 2026-12-04
 
 - Pick a download quality for an entire series and see its estimated total size. Choose a lower-bitrate conversion at the source resolution for a movie or episode.

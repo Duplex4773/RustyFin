@@ -101,7 +101,8 @@ impl DesktopCredentials {
     fn store(&self, account: &Account, activate: bool) -> Result<()> {
         let _lock = SavedAccounts::lock()?;
         let mut saved = SavedAccounts::read()?;
-        let key = account.key();
+        // Existing vault records are indexed by the address saved in the record.
+        let key = crate::preferences::item_key(&format!("{}\0{}", account.server, account.user));
         saved
             .records
             .insert(key.clone(), account.encode_for_vault()?);
