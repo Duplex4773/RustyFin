@@ -70,6 +70,7 @@ internal object NativeSurface {
     }
 
     external fun configure(context: Context): Boolean
+    external fun nativeHdrAvailable(): Boolean
     external fun retain(surface: Surface): Long
     external fun release(token: Long)
 }
@@ -586,6 +587,10 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun chooseVideoDecodeMode(mode: VideoDecodeMode) {
         playbackPreferences.edit().putString(VideoDecodeMode.KEY, mode.name).apply()
         videoDecodeMode = mode
+    }
+
+    suspend fun canUseNativeHdr(): Boolean = withContext(playerIo) {
+        NativeSurface.configure(app) && NativeSurface.nativeHdrAvailable()
     }
 
     fun play(fromBeginning: Boolean, native: Boolean = false) {

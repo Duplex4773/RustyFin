@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -373,12 +374,21 @@ internal fun Poster(
 @Composable
 private fun DetailsScreen(model: PhoneModel, details: Details) {
     val title = details.title
-    var native by rememberSaveable { mutableStateOf(false) }
+    val chosen = model.selection
+    val edition = details.editions.firstOrNull { it.id == chosen.edition } ?: details.editions.firstOrNull()
+    var native by rememberSaveable(title.key, edition?.id) { mutableStateOf(false) }
     var downloadQualityOpen by rememberSaveable { mutableStateOf(false) }
     var automaticDownloadsOpen by rememberSaveable { mutableStateOf(false) }
     var visibleCollectionTitles by rememberSaveable { mutableIntStateOf(36) }
-    val allowNative = BuildConfig.NATIVE_HDR_PROTOTYPE && model.videoDecodeMode == VideoDecodeMode.HARDWARE
     val singleVideo = title.kind in listOf("Movie", "Episode", "Video", "MusicVideo")
+    val display = LocalView.current.display
+    val nativeEligible = singleVideo && !details.offline && !model.cast.routeSelected &&
+        model.videoDecodeMode == VideoDecodeMode.HARDWARE &&
+        (BuildConfig.NATIVE_HDR_PROTOTYPE || (edition?.hdr10Plus == true && supportsHdr10Plus(display)))
+    val nativeAvailable by produceState(false, nativeEligible, model) {
+        value = nativeEligible && model.canUseNativeHdr()
+    }
+    val allowNative = nativeEligible && nativeAvailable
     if (!details.offline && !model.cast.routeSelected) {
         LaunchedEffect(model, title.key) { model.showDetailTheme(title.key) }
     }
@@ -441,9 +451,15 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     if (singleVideo && !details.offline) {
                         val resume = details.resumeSeconds > 0.0
                         if (allowNative) {
+                            val label = if (BuildConfig.NATIVE_HDR_PROTOTYPE) "Native MediaCodec" else "Native HDR10+"
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Native MediaCodec", Modifier.weight(1f))
-                                Switch(checked = native, onCheckedChange = { native = it }, enabled = !model.busy)
+                                Text(label, Modifier.weight(1f))
+                                Switch(
+                                    checked = native,
+                                    onCheckedChange = { native = it },
+                                    modifier = Modifier.semantics { contentDescription = label },
+                                    enabled = !model.busy,
+                                )
                             }
                         }
                         LightButton(if (resume) "Resume at ${clock(details.resumeSeconds)}" else "Play",
@@ -479,8 +495,6 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         }
                     }
                     if (singleVideo && !details.offline) {
-                        val chosen = model.selection
-                        val edition = details.editions.firstOrNull { it.id == chosen.edition } ?: details.editions.firstOrNull()
                         val audio = edition?.tracks.orEmpty().filter { it.kind == "Audio" }
                         val subtitles = edition?.tracks.orEmpty().filter { it.kind == "Subtitle" }
                         if (edition != null && details.editions.size > 1) {

@@ -60,7 +60,7 @@ RustyFin sends the owning account's authorization only over the confirmed Jellyf
 
 ## Build and install on Windows
 
-Install JDK 21, Android SDK Platform 36 with platform tools, and NDK r27c. Install the Rust targets with `rustup target add aarch64-linux-android x86_64-linux-android`. Set `JAVA_HOME` and, if needed, `ANDROID_HOME`. Set `ANDROID_NDK_HOME` to your NDK r27c directory for the commands below. From the Android worktree root:
+Install JDK 21, Android SDK Platform 36 with platform tools, NDK r27c, and Python 3. Install the Rust targets with `rustup target add aarch64-linux-android x86_64-linux-android`. Set `JAVA_HOME` and, if needed, `ANDROID_HOME`. Set `ANDROID_NDK_HOME` to your NDK r27c directory for the commands below. From the Android worktree root:
 
 ```powershell
 .\android\Build-Android.ps1 -Ndk $env:ANDROID_NDK_HOME
@@ -142,6 +142,10 @@ python -B android/verification/phone_layout.py --adb adb --serial emulator-5554 
 ```
 
 Use `--profile compact`, `--profile medium` or `--profile large-text` to repeat one layout. With the references supplied, a full run saves a side-by-side comparison with the two standard-text layouts. Use the real TalkBack service for focus and activation checks. The layout probe inspects Android's accessibility nodes for labels and touch bounds.
+
+## Native HDR10+ in the standard debug APK
+
+For a Jellyfin edition identified as HEVC HDR10+, turn on **Native HDR10+** in Details before playing. This option appears when the display advertises HDR10+ and hardware decoding is selected. Video plays through MediaCodec, and **Captions** switches embedded ASS and PGS tracks on a separate transparent Surface. Automatic activation remains off while display-side use of dynamic metadata is being verified. The preview runtime is packaged only in debug builds.
 
 ## Native HDR10+ prototype
 
