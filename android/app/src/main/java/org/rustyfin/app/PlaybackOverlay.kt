@@ -338,7 +338,13 @@ internal fun PlaybackOverlay(
                         PlayerAction(Icons.Outlined.KeyboardArrowDown, "Hide controls") { controls = false }
                     }
                 }
-                if (status?.offerNext == true && pane == null) {
+                val introEnd = status?.introEnd
+                if (introEnd != null && seekable && pane == null && pictureScrub == null && timelinePreview == null) {
+                    FilledTonalButton(onClick = { model.seek(introEnd) },
+                        modifier = Modifier.align(Alignment.CenterEnd).windowInsetsPadding(cutout).padding(16.dp)) {
+                        Text("Skip intro")
+                    }
+                } else if (status?.offerNext == true && pane == null) {
                     Row(
                         Modifier.align(Alignment.CenterEnd).windowInsetsPadding(cutout).padding(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

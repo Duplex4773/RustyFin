@@ -515,6 +515,7 @@ pub struct PlayerStatus {
     pub ended: bool,
     pub next: Option<Title>,
     pub offer_next: bool,
+    pub intro_end: Option<f64>,
     pub sleep_at_end: bool,
     pub video_output: Option<String>,
     pub hardware_decoder: Option<String>,
@@ -1556,6 +1557,10 @@ impl Player {
             ended: session.ended,
             next: session.advance_to.clone(),
             offer_next: session.offer_next(),
+            intro_end: session.segments.iter()
+                .find(|segment| segment.kind == "Intro" && segment.active(session.position))
+                .map(|segment| rustyfin_core::timeline::seconds_from_ticks(segment.end_ticks).min(session.duration))
+                .filter(|end| *end > session.position),
             sleep_at_end: session.sleep_at_end,
             video_output: renderer.and_then(|mpv| mpv.text(c"current-vo")),
             hardware_decoder: renderer.and_then(|mpv| mpv.text(c"hwdec-current")),
