@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.89 - 2026-12-04
+
+- Detect an offline Jellyfin server when the connection closes before the library probe receives a response.
+
 ## 0.1.88 - 2026-12-03
 
 - Restore the download icons in the desktop navigation bar, downloaded badges and offline banner.

@@ -276,6 +276,66 @@ fn restored_profile_opens_and_resumes_download_after_jellyfin_stops() -> Result<
     Ok(())
 }
 
+#[test]
+fn library_probe_distinguishes_a_closed_connection_from_http_and_decode_errors() -> Result<()> {
+    use rustyfin_core::jellyfin::failure::{FailureKind, classify};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    let root = tempfile::tempdir()?;
+    let config = ClientConfig {
+        device_name: "Offline fixture".into(),
+        installation_id: "closed-probe".into(),
+        app_version: "1.0".into(),
+        storage: StorageRoots {
+            data: root.path().join("profile"),
+            cache: root.path().join("cache"),
+        },
+    };
+    let probe = |response: &'static [u8]| -> Result<FailureKind> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let account = Account::decode_from_vault(&serde_json::to_vec(&json!({
+            "server": format!("http://{}", listener.local_addr()?),
+            "device": "fixture",
+            "user": "fixture",
+            "token": "fixture-token",
+        }))?)?;
+        let server = Server::restore(account, config.clone())?;
+        let reply = thread::spawn(move || -> std::io::Result<()> {
+            let (mut connection, _) = listener.accept()?;
+            connection.set_read_timeout(Some(Duration::from_secs(4)))?;
+            let mut headers = BufReader::new(&connection).lines();
+            let request = headers.next().transpose()?.unwrap_or_default();
+            assert!(request.starts_with("GET /UserViews?"), "unexpected request");
+            for line in headers {
+                if line?.is_empty() {
+                    break;
+                }
+            }
+            connection.write_all(response)
+        });
+        let result = server.libraries_with_timeout(Duration::from_secs(4));
+        reply.join().expect("fixture thread panicked")?;
+        Ok(classify(
+            &result.err().expect("expected a failed library probe"),
+        ))
+    };
+
+    assert_eq!(probe(b"")?, FailureKind::Connection);
+    assert_eq!(
+        probe(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?,
+        FailureKind::Unauthorized
+    );
+    assert_eq!(
+        probe(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n!")?,
+        FailureKind::InvalidResponse
+    );
+    Ok(())
+}
+
 fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Result<Server> {
     let config = ClientConfig {
         device_name: "Linux".into(),

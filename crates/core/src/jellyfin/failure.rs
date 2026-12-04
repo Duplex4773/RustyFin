@@ -52,6 +52,8 @@ pub fn classify(error: &anyhow::Error) -> FailureKind {
         _ if http.is_timeout() => FailureKind::Timeout,
         _ if http.is_connect() => FailureKind::Connection,
         _ if http.is_decode() => FailureKind::InvalidResponse,
+        // The connection can close after the request starts, before any HTTP status arrives.
+        None if http.is_request() => FailureKind::Connection,
         _ => FailureKind::Other,
     }
 }

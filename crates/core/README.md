@@ -33,6 +33,8 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 
 For a Jellyfin collection, call `Server::collection_lineup` on the owning account. It reads all pages of direct members and sorts by premiere date, with a release-year fallback and undated entries last. Returned items include their account and user data. Each client decides how to display the lineup or build a queue from it.
 
+To check reachability after restoring a profile, use `Server::libraries_with_timeout` on a worker and pass its error to `jellyfin::failure::classify`. A transport failure before an HTTP status is a `Connection` failure, including when the peer closes the socket after accepting the request. Hosts can use that result to open their offline library. Handle `Unauthorized` and `Forbidden` as account or permission errors.
+
 ### Opting into server SDR
 
 Call `Server::prepare_playback` with the owning server, `Item`, optional position in seconds, `PlaybackSelection`, and a `PlaybackPolicy`. `PreferOriginal` keeps Direct Play when available and negotiates one H.264 HLS transcode when Jellyfin denies Direct Play for the resolved edition. Use `RequireServerSdr` when the host has determined that it cannot render the original. The host owns decoder policy. The desktop clients try other available hardware decoders before transcoding.
