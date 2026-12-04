@@ -488,8 +488,14 @@ impl Library {
                         font_size.min(wordmark_height / 2.16)
                     };
                 title(text.clone(), font)
+                    .min_w_0()
+                    .max_w_full()
                     .line_height(px(font * 1.06))
-                    .line_clamp(if compact { 1 } else { 2 })
+                    .when_else(
+                        compact,
+                        |d| d.truncate(),
+                        |d| d.line_clamp(2).text_ellipsis(),
+                    )
             });
         let toolbar = self.discover_toolbar(cx);
         let target = item.clone();

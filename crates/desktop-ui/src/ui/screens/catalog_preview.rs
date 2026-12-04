@@ -237,7 +237,11 @@ impl Library {
                 d.child(
                     label(summary.to_owned(), 13., META)
                         .line_height(px(17.))
-                        .line_clamp(if spot && height >= 290. { 2 } else { 1 }),
+                        .when_else(
+                            spot && height >= 290.,
+                            |d| d.line_clamp(2).text_ellipsis(),
+                            |d| d.truncate(),
+                        ),
                 )
             });
         let mut actions = div().flex().items_center().gap(px(8.));

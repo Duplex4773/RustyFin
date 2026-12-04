@@ -2,6 +2,14 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.96 - 2026-12-04
+
+- Show an ellipsis when Featured titles or collection previews exceed their available space.
+- Keep Details titles and synopses readable over bright backdrops.
+- Keep tall playback panels clear of the title card where they share horizontal space.
+- Give poster quick-play buttons one descriptive accessibility name and keep the blurred page out of the Settings accessibility tree.
+- Use the same Favourites terminology in Live TV and the library.
+
 ## 0.1.95 - 2026-12-04
 
 - Open desktop Settings, Profiles and Customise Home in a translucent panel with grouped sidebar navigation and a softly blurred view of the current page.

@@ -359,12 +359,13 @@ impl Library {
                         label(text.clone(), 16., BODY)
                             .line_height(px(23.))
                             .line_clamp(3)
+                            .text_ellipsis()
                             .max_w(px(710.))
                     }),
             )
             .child(actions)
             .children(next.map(|next| {
-                label(format!("Next unwatched · {}", next.name), 13., BODY).line_clamp(1)
+                label(format!("Next unwatched · {}", next.name), 13., BODY).truncate()
             }));
         div()
             .relative()
@@ -523,6 +524,7 @@ impl Library {
                     title(item.name.clone(), 21.)
                         .line_height(px(25.))
                         .line_clamp(2)
+                        .text_ellipsis()
                         .h(px(50.)),
                 )
                 .child(meta)
@@ -539,6 +541,7 @@ impl Library {
                     .mt_1()
                     .line_height(px(20.))
                     .line_clamp(5)
+                    .text_ellipsis()
                     .h(px(100.)),
                 ),
         )

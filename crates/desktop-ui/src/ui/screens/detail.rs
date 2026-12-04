@@ -61,6 +61,21 @@ struct Synopsis<'a> {
     expanded_height: Pixels,
 }
 
+fn detail_copy_scrim(reading_edge: f32, width: f32) -> Div {
+    let extent = reading_edge + (width * 0.22).clamp(160., 420.);
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(px(extent))
+        .bg(linear_gradient(
+            90.,
+            linear_color_stop(rgba(0x000000bf), reading_edge / extent),
+            linear_color_stop(transparent_black(), 1.),
+        ))
+}
+
 impl Synopsis<'_> {
     fn needs_disclosure(&self, w: &Window) -> bool {
         let runs = [TextRun {
@@ -265,51 +280,50 @@ impl Library {
         })
     }
 
-    fn detail_synopsis(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let synopsis = self.synopsis_layout(item, w)?;
+    fn detail_synopsis(&self, synopsis: Synopsis<'_>, w: &Window, cx: &mut Context<Self>) -> Div {
         let disclose = synopsis.needs_disclosure(w);
         let expanded = disclose && self.state.synopsis_expanded;
         let text = label(synopsis.text.to_owned(), synopsis.font_size, BODY)
             .line_height(synopsis.line_height)
-            .when(!expanded, |text| text.line_clamp(synopsis.preview_lines));
-        Some(
-            div()
-                .w(synopsis.width)
-                .max_w_full()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap_1()
-                .child(if expanded {
-                    div()
-                        .id("expanded-synopsis")
-                        .w_full()
-                        .max_h(synopsis.expanded_height)
-                        .overflow_y_scroll()
-                        .child(text)
-                        .into_any_element()
-                } else {
-                    text.into_any_element()
-                })
-                .when(disclose, |copy| {
-                    copy.child(
-                        pill(
-                            "detail-synopsis",
-                            if expanded { "Read less" } else { "Read more" },
-                            None,
-                            PillStyle::Glass,
-                        )
-                        .h(px(25.))
-                        .px_2()
-                        .track_focus(&self.synopsis_focus)
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.state.synopsis_expanded = !s.state.synopsis_expanded;
-                            s.synopsis_focus.focus(w, cx);
-                            cx.notify();
-                        })),
+            .when(!expanded, |text| {
+                text.line_clamp(synopsis.preview_lines).text_ellipsis()
+            });
+        div()
+            .w(synopsis.width)
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(if expanded {
+                div()
+                    .id("expanded-synopsis")
+                    .w_full()
+                    .max_h(synopsis.expanded_height)
+                    .overflow_y_scroll()
+                    .child(text)
+                    .into_any_element()
+            } else {
+                text.into_any_element()
+            })
+            .when(disclose, |copy| {
+                copy.child(
+                    pill(
+                        "detail-synopsis",
+                        if expanded { "Read less" } else { "Read more" },
+                        None,
+                        PillStyle::Glass,
                     )
-                }),
-        )
+                    .h(px(25.))
+                    .px_2()
+                    .track_focus(&self.synopsis_focus)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.state.synopsis_expanded = !s.state.synopsis_expanded;
+                        s.synopsis_focus.focus(w, cx);
+                        cx.notify();
+                    })),
+                )
+            })
     }
 
     pub(super) fn cinematic_header(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -471,6 +485,20 @@ impl Library {
         if !self.is_offline(Some(item)) {
             actions = actions.child(self.detail_feedback(item, cx));
         }
+        let wordmark_width = (width * 0.4).clamp(210., 470.);
+        let poster_width = (height * 0.32).clamp(78., 174.);
+        let catalog_poster = self
+            .state
+            .catalog_cover
+            .as_ref()
+            .filter(|cover| has_backdrop && cover.keep_poster)
+            .and_then(|_| self.detail_catalog_poster(item, poster_width));
+        let synopsis = self.synopsis_layout(item, w);
+        let reading_width = synopsis
+            .as_ref()
+            .map_or(px(wordmark_width * 1.65), |synopsis| {
+                synopsis.width.max(px(wordmark_width * 1.65))
+            });
         let copy = div()
             .flex_1()
             .min_w_0()
@@ -480,7 +508,7 @@ impl Library {
             .gap(px(if compact { 8. } else { 12. }))
             .child(self.wordmark(
                 item,
-                (width * 0.4).clamp(210., 470.),
+                wordmark_width,
                 if has_backdrop {
                     (height * 0.22).clamp(50., 145.)
                 } else {
@@ -489,7 +517,7 @@ impl Library {
             ))
             .children(metadata)
             .children(self.downloaded_badge(item))
-            .children(self.detail_synopsis(item, w, cx))
+            .children(synopsis.map(|synopsis| self.detail_synopsis(synopsis, w, cx)))
             .child(self.detail_actions_row(item, primary, actions, cx))
             .children(episode_context);
         let copy = self.settle_cover_copy(copy, w);
@@ -507,6 +535,8 @@ impl Library {
             .hero_finish(self.prefs.home.featured.background);
         let hero = div().relative().w_full().bg(rgb(ARTWORK_HERO_BG));
         let hero = if has_backdrop {
+            let copy_left = inset + catalog_poster.as_ref().map_or(0., |_| poster_width + 16.);
+            let reading_edge = (copy_left + f32::from(reading_width)).min(width);
             hero.min_h(px(height + nav.height()))
                 .flex()
                 .flex_col()
@@ -533,6 +563,7 @@ impl Library {
                     ),
                 )
                 .child(finish)
+                .child(detail_copy_scrim(reading_edge, width))
                 .child(
                     div()
                         .relative()
@@ -549,18 +580,7 @@ impl Library {
                         .flex()
                         .items_end()
                         .gap_4()
-                        .children(
-                            self.state
-                                .catalog_cover
-                                .as_ref()
-                                .filter(|cover| cover.keep_poster)
-                                .and_then(|_| {
-                                    self.detail_catalog_poster(
-                                        item,
-                                        (height * 0.32).clamp(78., 174.),
-                                    )
-                                }),
-                        )
+                        .children(catalog_poster)
                         .child(copy),
                 )
         } else {

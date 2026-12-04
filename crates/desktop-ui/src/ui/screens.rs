@@ -565,14 +565,11 @@ fn quick_play_button(
     activate: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let verb = if resume { "Resume" } else { "Play" };
-    accessibility::button(
-        artwork_control(icon_button("poster-quick-play", icon(PLAY, 15.))).size(px(30.)),
+    artwork_control(tip(
+        icon_button_surface("poster-quick-play", icon(PLAY, 15.)),
         format!("{verb} {name}"),
-        None,
-        false,
-    )
-    .focusable()
-    .tab_stop(true)
+    ))
+    .size(px(30.))
     .focus(|d| d.border_2().border_color(rgb(FOCUS)))
     .on_click(activate)
 }
@@ -927,6 +924,7 @@ impl Library {
             title(name.clone(), (width / 7.).clamp(30., 48.))
                 .line_height(px(49.))
                 .line_clamp(2)
+                .text_ellipsis()
                 .max_w(px(width * 1.65))
         });
         accessibility::heading(wordmark, name.clone().into(), 1)
@@ -1176,9 +1174,9 @@ impl Library {
             actions.push(
                 glyph_button(
                     if favorite {
-                        "Remove from favorites"
+                        "Remove from favourites"
                     } else {
-                        "Add to favorites"
+                        "Add to favourites"
                     },
                     "\u{eb51}",
                 )

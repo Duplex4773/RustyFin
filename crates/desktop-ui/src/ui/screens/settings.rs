@@ -1189,6 +1189,7 @@ impl Library {
             .absolute()
             .inset_0()
             .occlude()
+            .children(accessibility::modal_boundary())
             .child(
                 div()
                     .id("settings-backdrop")

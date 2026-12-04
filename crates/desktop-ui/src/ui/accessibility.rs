@@ -331,6 +331,23 @@ pub(super) fn frame() -> Option<impl IntoElement> {
     )
 }
 
+pub(super) fn modal_boundary() -> Option<impl IntoElement> {
+    let bridge = bridge().filter(|bridge| bridge.borrow().active)?;
+    Some(
+        canvas(
+            |_, _, _| {},
+            move |_, _, _, _| {
+                // Keep the backdrop painted without exposing its controls to the accessibility tree.
+                let mut state = bridge.borrow_mut();
+                state.entries.clear();
+                state.repeated_ids.clear();
+            },
+        )
+        .absolute()
+        .size_0(),
+    )
+}
+
 #[cfg(target_os = "windows")]
 impl Bridge {
     fn publish(&mut self, w: &Window, cx: &App) -> Option<accesskit_windows::QueuedEvents> {
