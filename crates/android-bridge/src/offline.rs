@@ -226,7 +226,6 @@ pub(super) fn saved_copy<'a>(
         .filter(|d| {
             d.item.origin.as_deref() == Some(key.origin.as_str())
                 && belongs_to(d, &key.id)
-                && preferred.is_none_or(|source| d.source.id == source)
                 && playable(d, profile)
         })
         .min_by_key(|d| {
@@ -243,6 +242,7 @@ pub(super) fn saved_copy<'a>(
                 }
             };
             (
+                preferred.is_some_and(|source| d.source.id != source),
                 priority,
                 d.item.parent_index_number,
                 d.item.index_number,

@@ -21,6 +21,8 @@ mod cast;
 mod catalog_cache;
 mod destinations;
 mod offline;
+#[cfg(test)]
+mod offline_recovery_tests;
 #[cfg(target_os = "android")]
 mod player;
 mod updater;
@@ -144,6 +146,21 @@ pub enum BrowseLibrary {
     Movies,
     Shows,
     Collections,
+}
+
+impl BrowseLibrary {
+    const ALL: [Self; 3] = [Self::Movies, Self::Shows, Self::Collections];
+
+    fn query(&self) -> CatalogQuery {
+        CatalogQuery {
+            kind: match self {
+                Self::Movies => "Movie",
+                Self::Shows => "Series",
+                Self::Collections => "BoxSet",
+            },
+            ..CatalogQuery::default()
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -527,6 +544,21 @@ impl Client {
         }
     }
 
+    pub fn cache_library(&self, origin: String, library: BrowseLibrary) -> Result<(), BridgeError> {
+        let server = self.owner(Some(&origin))?;
+        let result = server.profile_path()
+            .and_then(|profile| catalog_cache::warm_library(&server, &profile, &library.query()));
+        action(result, "Could not refresh the cached library.")
+    }
+
+    pub fn cached_library(&self, origin: String) -> Option<BrowseLibrary> {
+        let profile = self.owner(Some(&origin)).ok()?.profile_path().ok()?;
+        BrowseLibrary::ALL.into_iter().find(|library| {
+            catalog_cache::cached_page(&profile, &library.query(), &origin, 0, 1)
+                .is_some_and(|page| !page.items.is_empty())
+        })
+    }
+
     pub fn catalog(
         &self,
         library: BrowseLibrary,
@@ -537,11 +569,6 @@ impl Client {
         offline: bool,
     ) -> Result<CatalogPage, BridgeError> {
         let query = CatalogQuery {
-            kind: match library {
-                BrowseLibrary::Movies => "Movie",
-                BrowseLibrary::Shows => "Series",
-                BrowseLibrary::Collections => "BoxSet",
-            },
             favorites: filter == destinations::LibraryFilter::Favourites,
             unwatched: filter == destinations::LibraryFilter::Unwatched,
             sort: match sort {
@@ -550,15 +577,14 @@ impl Client {
                 destinations::LibrarySort::ReleaseYear => "ProductionYear,SortName",
             },
             descending: sort != destinations::LibrarySort::Title,
-            ..CatalogQuery::default()
+            ..library.query()
         };
         let server = self.owner(origin.as_deref())?;
         let profile = action(server.profile_path(), "Could not open this library.")?;
         let account = server.identity().ok_or_else(|| failure("Sign in first."))?.key();
         let offset = offset as usize;
         const PAGE_SIZE: usize = 36;
-        let cached = catalog_cache::cached_page(&profile, &query, &account, offset, PAGE_SIZE);
-        let probe_offline = offline || (offset == 0 && cached.is_some()
+        let probe_offline = offline || (offset == 0 && catalog_cache::has_view(&profile, &query)
             && server.libraries_with_timeout(Duration::from_secs(4))
                 .is_err_and(|error| catalog_cache::unreachable(&error)));
         let live = (!probe_offline).then(|| server.catalog(&query, None, offset, PAGE_SIZE));
@@ -569,10 +595,11 @@ impl Client {
             }
             Some(Err(error)) if !catalog_cache::unreachable(&error) =>
                 return Err(failure("Could not load the library.")),
-            _ => (cached.unwrap_or(rustyfin_core::jellyfin::Page {
-                items: Vec::new(),
-                total_record_count: 0,
-            }), true),
+            _ => (catalog_cache::cached_page(&profile, &query, &account, offset, PAGE_SIZE)
+                .unwrap_or(rustyfin_core::jellyfin::Page {
+                    items: Vec::new(),
+                    total_record_count: 0,
+                }), true),
         };
         Ok(CatalogPage {
             titles: self.titles(page.items),

@@ -298,12 +298,13 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
             ) {
                 items(model.titles, key = { "${it.key.origin}:${it.key.id}" }) { title ->
                     val download = model.downloadedCopy(title)
+                    val offlineLabel = offlinePlaybackLabel(title, download, model.libraryOffline)
                     Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !model.busy) {
                         model.openFromGrid(title, GridAnchor(grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset))
-                    }.alpha(if (model.libraryOffline && download == null) 0.64f else 1f)) {
-                        Box {
+                    }) {
+                        Box(Modifier.alpha(if (offlineLabel == "Unavailable offline") 0.64f else 1f)) {
                             Poster(model, title, download = download, localOnly = model.libraryOffline)
-                            if (download != null) {
+                            if (download != null && offlineLabel == null) {
                                 Surface(
                                     color = Canvas, shape = RoundedCornerShape(6.dp),
                                     modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp),
@@ -319,6 +320,9 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
                         title.year?.let {
                             Text(it.toString(), color = Secondary, style = MaterialTheme.typography.labelMedium)
                         }
+                        offlineLabel?.let {
+                            Text(it, color = Secondary, style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
                 if (model.titles.size < model.total) {
@@ -330,6 +334,13 @@ private fun LibraryScreen(model: PhoneModel, grid: LazyGridState) {
             }
         }
     }
+}
+
+private fun offlinePlaybackLabel(title: Title, download: SavedDownload?, offline: Boolean): String? = when {
+    !offline -> null
+    download != null -> "Downloaded"
+    title.kind == "BoxSet" -> null
+    else -> "Unavailable offline"
 }
 
 @Composable
@@ -412,7 +423,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         OutlinedButton(onClick = { model.play(true) }, enabled = !model.busy) { Text("Play from beginning") }
                     }
                 } else if (singleVideo && details.downloads.isEmpty()) {
-                    Text("A playable download is unavailable for this title.", color = Secondary)
+                    Text("Unavailable offline", color = Secondary)
                 }
             }
             details.nextEpisode?.let { next ->
@@ -495,14 +506,15 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     else details.children
                 for (child in displayed) {
                     val download = if (details.offline) model.downloadedCopy(child) else null
+                    val offlineLabel = offlinePlaybackLabel(child, download, details.offline)
                     Surface(
                         color = Panel, shape = RoundedCornerShape(8.dp), onClick = { model.open(child) },
                         enabled = !model.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(child.name, Modifier.weight(1f).alpha(if (details.offline && download == null) 0.64f else 1f))
-                            if (download != null) {
-                                Icon(painterResource(R.drawable.ic_download), "Downloaded", Modifier.size(18.dp))
+                            Text(child.name, Modifier.weight(1f))
+                            if (offlineLabel != null) {
+                                Text(offlineLabel, color = Secondary, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }

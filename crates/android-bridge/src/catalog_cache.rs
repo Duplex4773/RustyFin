@@ -1,6 +1,6 @@
 use rustyfin_core::{
     jellyfin::{
-        CatalogQuery, Item, Page,
+        CatalogQuery, Item, Page, Server,
         failure::{FailureKind, classify},
         offline::Download,
     },
@@ -8,14 +8,17 @@ use rustyfin_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 const MAX_VIEWS: usize = 16;
 const MAX_TITLES: usize = 2048;
 const MAX_DETAILS: usize = 128;
+const CACHE_AGE: Duration = Duration::from_secs(60 * 60);
+const WARM_PAGE_SIZE: usize = 192;
 
 pub(super) fn unreachable(error: &anyhow::Error) -> bool {
     matches!(
@@ -32,12 +35,33 @@ fn path(profile: &Path, category: &str, key: &str) -> PathBuf {
     directory(profile).join(format!("{category}-{}.json", preferences::item_key(key)))
 }
 
-fn catalogue_path(profile: &Path, query: &CatalogQuery) -> PathBuf {
+fn catalogue_path(profile: &Path, category: &str, query: &CatalogQuery) -> PathBuf {
     path(
         profile,
-        "view",
+        category,
         &serde_json::to_string(query).expect("catalogue query is serializable"),
     )
+}
+
+fn base_query(query: &CatalogQuery) -> CatalogQuery {
+    CatalogQuery {
+        kind: query.kind,
+        library: query.library.clone(),
+        ..CatalogQuery::default()
+    }
+}
+
+pub(super) fn has_view(profile: &Path, query: &CatalogQuery) -> bool {
+    let base = base_query(query);
+    [("view", query), ("base", &base), ("view", &base)]
+        .into_iter()
+        .any(|(category, query)| catalogue_path(profile, category, query).is_file())
+}
+
+fn modified(file: &Path) -> Option<SystemTime> {
+    file.metadata()
+        .and_then(|metadata| metadata.modified())
+        .ok()
 }
 
 fn summary(mut item: Item) -> Item {
@@ -89,7 +113,7 @@ struct Snapshot {
 }
 
 pub(super) fn remember_page(profile: &Path, query: &CatalogQuery, offset: usize, page: &Page) {
-    let file = catalogue_path(profile, query);
+    let file = catalogue_path(profile, "view", query);
     let mut snapshot: Snapshot = preferences::load(&file).unwrap_or_default();
     if snapshot.total != page.total_record_count
         || (offset == 0
@@ -118,6 +142,69 @@ pub(super) fn remember_page(profile: &Path, query: &CatalogQuery, offset: usize,
     }
 }
 
+pub(super) fn warm_library(
+    server: &Server,
+    profile: &Path,
+    query: &CatalogQuery,
+) -> anyhow::Result<()> {
+    // Keep the background snapshot separate from pages written by the active browser.
+    let file = catalogue_path(profile, "base", query);
+    if modified(&file)
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < CACHE_AGE)
+    {
+        return Ok(());
+    }
+    let mut items = Vec::new();
+    while items.len() < MAX_TITLES {
+        let limit = (MAX_TITLES - items.len()).min(WARM_PAGE_SIZE);
+        let page = server.catalog(query, None, items.len(), limit)?;
+        anyhow::ensure!(
+            !page.items.is_empty() || items.len() >= page.total_record_count,
+            "Incomplete library page."
+        );
+        items.extend(page.items.into_iter().take(limit).map(summary));
+        if items.len() >= page.total_record_count {
+            break;
+        }
+    }
+    preferences::save(&file, &items)
+}
+
+fn visited_page(file: &Path) -> Option<Page> {
+    let snapshot: Snapshot = serde_json::from_reader(fs::File::open(file).ok()?).ok()?;
+    let items = snapshot
+        .items
+        .into_iter()
+        .enumerate()
+        .take_while(|(index, (key, _))| index == key)
+        .map(|(_, (_, item))| item)
+        .collect();
+    Some(Page {
+        items,
+        total_record_count: snapshot.total,
+    })
+}
+
+fn filter_seeded(query: &CatalogQuery, items: &mut Vec<Item>) {
+    if query.favorites {
+        items
+            .retain(|item| item.user_data.as_ref().and_then(|data| data.is_favorite) == Some(true));
+    }
+    query.filter_cached(items);
+    if query.sort == "ProductionYear,SortName" {
+        // The shared sort already ordered the secondary title key.
+        items.sort_by(|a, b| {
+            let order = a.production_year.cmp(&b.production_year);
+            if query.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+    }
+}
+
 pub(super) fn cached_page(
     profile: &Path,
     query: &CatalogQuery,
@@ -125,21 +212,57 @@ pub(super) fn cached_page(
     offset: usize,
     page_size: usize,
 ) -> Option<Page> {
-    let file = catalogue_path(profile, query);
-    if !file.is_file() {
-        return None;
-    }
-    let snapshot: Snapshot = preferences::load(&file).ok()?;
-    let total = snapshot
-        .items
-        .keys()
-        .enumerate()
-        .take_while(|(index, key)| index == *key)
-        .count();
-    let items = snapshot
-        .items
-        .into_values()
-        .take(total)
+    let exact = catalogue_path(profile, "view", query);
+    let visited = visited_page(&exact);
+    let base = base_query(query);
+    let warmed = catalogue_path(profile, "base", &base);
+    let standard = fs::File::open(&warmed)
+        .ok()
+        .and_then(|file| serde_json::from_reader::<_, Vec<Item>>(file).ok());
+    let (seeded, seed_time) = if standard.is_some() || query == &base {
+        (standard, modified(&warmed))
+    } else {
+        let base_view = catalogue_path(profile, "view", &base);
+        (
+            visited_page(&base_view).map(|page| page.items),
+            modified(&base_view),
+        )
+    };
+    let visit_is_newer = modified(&exact) >= seed_time;
+    let items = if let Some(mut seeded) = seeded {
+        if query != &base {
+            filter_seeded(query, &mut seeded);
+        }
+        let mut seen = HashSet::new();
+        seeded.retain(|item| seen.insert(item.id.clone()));
+        match visited.filter(|_| visit_is_newer) {
+            Some(visited)
+                if visited.items.len() >= visited.total_record_count
+                    || visited.items.len() >= seeded.len() =>
+            {
+                visited.items
+            }
+            Some(visited) => {
+                let mut updates: HashMap<_, _> = visited
+                    .items
+                    .into_iter()
+                    .map(|item| (item.id.clone(), item))
+                    .collect();
+                for item in &mut seeded {
+                    if let Some(update) = updates.remove(&item.id) {
+                        *item = update;
+                    }
+                }
+                seeded
+            }
+            None => seeded,
+        }
+    } else {
+        visited?.items
+    };
+    let total = items.len();
+    let items = items
+        .into_iter()
         .skip(offset)
         .take(page_size)
         .map(|mut item| {
@@ -191,6 +314,11 @@ fn find_summary(profile: &Path, id: &str) -> Option<Item> {
                 continue;
             };
             snapshot.items.into_values().find(|item| item.id == id)
+        } else if name.starts_with("base-") {
+            let Ok(items) = preferences::load::<Vec<Item>>(&entry.path()) else {
+                continue;
+            };
+            items.into_iter().find(|item| item.id == id)
         } else if name.starts_with("detail-") {
             read_details(&entry.path())
                 .and_then(|details| details.children.into_iter().find(|item| item.id == id))
@@ -372,7 +500,7 @@ mod tests {
         assert!(page.items[0].media_sources.is_none());
         assert!(cached_page(&east, &query, "east", 0, 36).is_none());
         assert!(
-            !fs::read_to_string(catalogue_path(&west, &query))
+            !fs::read_to_string(catalogue_path(&west, "view", &query))
                 .unwrap()
                 .contains("fixture.invalid")
         );
@@ -381,7 +509,11 @@ mod tests {
     #[test]
     fn opens_cached_children_after_an_offline_restart() {
         let folder = tempfile::tempdir().unwrap();
-        remember_details(folder.path(), &item("parent"), &[item("first"), item("second")]);
+        remember_details(
+            folder.path(),
+            &item("parent"),
+            &[item("first"), item("second")],
+        );
         let parent = cached_details(folder.path(), "west", "parent").unwrap();
         assert_eq!(parent.children.len(), 2);
         let child = cached_details(folder.path(), "west", "second").unwrap();

@@ -98,6 +98,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val localDownloads = Dispatchers.IO.limitedParallelism(1)
+    private val catalogCacheIo = Dispatchers.IO.limitedParallelism(1)
     private val runtime = app as RustyFinApplication
     private val downloadMaintenance = runtime.downloadMaintenance
     private val previews = Dispatchers.IO.limitedParallelism(1)
@@ -133,6 +134,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var playingOffline = false
     private var preferNativePlayback = false
     private var maintenanceWorker: Job? = null
+    private var catalogWarmup: Job? = null
     private var refreshDownloadsJob: Job? = null
     private val lastConnectionProbe = mutableMapOf<String, Long>()
     private val checkedConnections = mutableSetOf<String>()
@@ -312,6 +314,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun browse(owner: Profile) {
         val changed = libraryProfile?.key != owner.key
         libraryProfile = owner
+        if (changed) catalogWarmup?.cancel()
         if (changed) destinations.profileChanged() else destinations.invalidateHome()
         savedDownloads = emptyList()
         openedFrom = null
@@ -338,6 +341,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun signOut() {
         cancelPairing()
         request {
+            catalogWarmup?.cancel()
             cast.disconnect()
             runtime.downloadWork.active?.pauseTransfer()
             app.stopService(Intent(app, DownloadService::class.java))
@@ -443,7 +447,9 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         error = null
         viewModelScope.launch {
             try {
-                val page = withContext(io) { client.catalog(chosen, offset.toUInt(), origin, filter, sort, offline) }
+                val page = withContext(if (offline) localDownloads else io) {
+                    client.catalog(chosen, offset.toUInt(), origin, filter, sort, offline)
+                }
                 if (generation == libraryGeneration) {
                     origin?.let { markOffline(it, page.offline) }
                     titles = if (more) (titles + page.titles).distinctBy { it.key } else page.titles
@@ -587,7 +593,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         val title = detail.title
         val choice = selection.takeUnless { it == detail.selection }
         request {
-            playOnline(title, fromBeginning, choice, native)
+            playOnline(title, fromBeginning, choice, native, useSavedCopy = detail.offline)
         }
     }
 
@@ -603,20 +609,21 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun playSeriesEpisode(episode: Title) = request {
-        playOnline(episode, false, null, native = false)
+        playOnline(episode, false, null, native = false, useSavedCopy = details?.offline == true)
     }
 
     fun playCollection(titles: List<Title>) = request {
         if (cast.routeSelected) throw BridgeException.Failed("Disconnect Cast to play the collection queue.")
         val first = titles.firstOrNull() ?: return@request
-        playOnline(first, false, null, native = false, queue = titles.drop(1))
+        playOnline(first, false, null, native = false, queue = titles.drop(1), useSavedCopy = details?.offline == true)
     }
 
     private suspend fun playOnline(
         title: Title, fromBeginning: Boolean, choice: Selection?, native: Boolean,
         queue: List<Title> = emptyList(),
+        useSavedCopy: Boolean = false,
     ) {
-        val knownOffline = title.key.origin in offlineAccounts
+        val knownOffline = useSavedCopy || title.key.origin in offlineAccounts
         if (cast.routeSelected) {
             if (knownOffline) throw BridgeException.Failed("Disconnect Cast to play a saved file on this phone.")
             val receiver = cast.receiver()
@@ -630,7 +637,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                 val resolved = client.prepare(title.key, fromBeginning, choice, useLocal)
                 resolved to resolved.downloadedTitle()
             }
-            if (!beforeProbe) markOffline(title.key.origin, localTitle != null)
+            if (!beforeProbe && !useSavedCopy) markOffline(title.key.origin, localTitle != null)
             startPlayer(prepared, localTitle ?: title, native && localTitle == null,
                 offline = localTitle != null, queue = queue)
             pollPlayback()
@@ -787,6 +794,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             if (player != null || detailThemeHasSong) requestPlaybackFocus()
             scheduleDownloads()
         } else {
+            catalogWarmup?.cancel()
             abandonPlaybackFocus()
         }
         updatePlaybackFocus()
@@ -1092,22 +1100,41 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             markOffline(origin, !online)
             refreshOpenDetails(origin, !online)
         }
+        if (online == true) warmLibraryCache(origin)
         if (online == false && first && tab == HomeTab.DISCOVER && destination == BrowserDestination.HOME &&
             !downloadsVisible && details == null && playingTitle == null && !addingAccount) {
-            val records = try {
-                withContext(localDownloads) { client.savedDownloads(origin) }
+            val (cached, hasDownloads) = try {
+                withContext(localDownloads) {
+                    val library = client.cachedLibrary(origin)
+                    library to (library == null && client.savedDownloads(origin).any { it.ready })
+                }
             } catch (_: BridgeException) {
-                emptyList()
+                null to false
             }
-            if (libraryProfile?.key == origin && records.isNotEmpty() && !downloadsVisible &&
+            if (libraryProfile?.key == origin && origin in offlineAccounts && !downloadsVisible &&
                 tab == HomeTab.DISCOVER && destination == BrowserDestination.HOME && details == null &&
                 playingTitle == null && !addingAccount) {
-                openDownloadedLibrary()
+                if (cached != null) selectLibrary(cached)
+                else if (hasDownloads) openDownloadedLibrary()
             }
         } else if ((first && online != false || wasOffline && online == true) &&
             destination == BrowserDestination.HOME && !downloadsVisible) {
             if (tab == HomeTab.DISCOVER) destinations.loadDiscover(force = wasOffline)
             else if (wasOffline) loadLibrary()
+        }
+    }
+
+    private fun warmLibraryCache(origin: String) {
+        if (!active || catalogWarmup?.isActive == true) return
+        catalogWarmup = viewModelScope.launch {
+            for (library in BrowseLibrary.entries) {
+                if (!active || libraryProfile?.key != origin || origin in offlineAccounts) break
+                try {
+                    withContext(catalogCacheIo) { client.cacheLibrary(origin, library) }
+                } catch (_: BridgeException) {
+                    break
+                }
+            }
         }
     }
 
