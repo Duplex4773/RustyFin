@@ -276,7 +276,37 @@ impl Track {
 pub struct Edition {
     pub id: String,
     pub name: String,
+    pub hdr10_plus: bool,
     pub tracks: Vec<Track>,
+}
+
+fn supports_native_hdr10_plus(source: &rustyfin_core::jellyfin::Source) -> bool {
+    source
+        .media_streams
+        .iter()
+        .flatten()
+        .find(|stream| stream.kind == "Video")
+        .is_some_and(|video| {
+            matches!(video.codec.as_deref(), Some("hevc" | "h265"))
+                && video.video_range_type.as_deref().is_some_and(|range| {
+                    range.eq_ignore_ascii_case("HDR10Plus")
+                })
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn native_hdr10_plus_requires_an_explicit_hevc_hdr10_plus_track() {
+    let source = |codec, range| {
+        serde_json::from_value(serde_json::json!({
+            "Id": "fixture",
+            "MediaStreams": [{"Type": "Video", "Codec": codec, "VideoRangeType": range}],
+        })).unwrap()
+    };
+    assert!(supports_native_hdr10_plus(&source("hevc", "HDR10PLUS")));
+    assert!(!supports_native_hdr10_plus(&source("hevc", "HDR10")));
+    assert!(!supports_native_hdr10_plus(&source("hevc", "DOVIWithHDR10Plus")));
+    assert!(!supports_native_hdr10_plus(&source("av1", "HDR10Plus")));
 }
 
 #[derive(uniffi::Record)]
@@ -708,6 +738,7 @@ impl Client {
             .flatten()
             .map(|source| Edition {
                 id: source.id.clone(),
+                hdr10_plus: supports_native_hdr10_plus(source),
                 name: source
                     .name
                     .clone()

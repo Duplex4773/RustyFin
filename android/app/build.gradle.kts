@@ -54,7 +54,11 @@ android {
         jniLibs.srcDir(layout.projectDirectory.dir(if (nativeHdr) "build/generated/hdrJniLibs" else "build/generated/jniLibs"))
         assets.srcDir(layout.projectDirectory.dir("build/generated/brand"))
     }
-    if (nativeHdr) sourceSets["debug"].manifest.srcFile("src/nativeHdr/AndroidManifest.xml")
+    if (nativeHdr) {
+        sourceSets["debug"].manifest.srcFile("src/nativeHdr/AndroidManifest.xml")
+    } else {
+        sourceSets["debug"].jniLibs.srcDir(layout.projectDirectory.dir("build/generated/nativeHdrJniLibs"))
+    }
 }
 
 kotlin {

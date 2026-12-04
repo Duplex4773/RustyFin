@@ -60,31 +60,42 @@ if ($Release) {
     $gradleOptions += "-PrustyfinReleaseJnaAar=$jnaAar"
 }
 $mpvRelease = '2026-09-17'
-$mpv = Join-Path $cache "mpv-android-$mpvRelease.apk"
+$mpv = "mpv-android-$mpvRelease.apk"
 $hash = 'C3B505E45B919B767B9867E7F0D16FD823D77BC7C9A6E6B181B80EA60C018A70'
 $url = "https://github.com/mpv-android/mpv-android/releases/download/$mpvRelease/app-default-universal-release.apk"
+$hdrMpv = 'mpvrx-fongmi-v3.2.0.apk'
+$hdrHash = '8026C7337ECD1D4760D133ED82B7573EFFB6B3A15A67B231413C1AC7CC19D3BD'
+$hdrUrl = 'https://github.com/Riteshp2001/mpvRx/releases/download/v3.2.0/mpvRx-fongmi-v3.2.0.apk'
 $libraries = @('mpv','avcodec','avdevice','avfilter','avformat','avutil','c++_shared','swresample','swscale')
 $jniDirectory = 'jniLibs'
 if ($NativeHdrPrototype) {
-    $mpv = Join-Path $cache 'mpvrx-fongmi-v3.2.0.apk'
-    $hash = '8026C7337ECD1D4760D133ED82B7573EFFB6B3A15A67B231413C1AC7CC19D3BD'
-    $url = 'https://github.com/Riteshp2001/mpvRx/releases/download/v3.2.0/mpvRx-fongmi-v3.2.0.apk'
+    $mpv = $hdrMpv
+    $hash = $hdrHash
+    $url = $hdrUrl
     $libraries = @('mpv','ffmpeg','c++_shared')
     $jniDirectory = 'hdrJniLibs'
 }
 New-Item -ItemType Directory -Force $cache,$generated | Out-Null
-if (!(Test-Path $mpv)) {
-    $temporary = "$mpv.download"
-    curl.exe --fail --silent --show-error --location --retry 2 $url --output $temporary
-    if ((Get-FileHash $temporary).Hash -ne $hash) { throw 'Unexpected mpv-android archive checksum.' }
-    Move-Item -LiteralPath $temporary -Destination $mpv
+function Open-VerifiedMpvArchive($Name, $Url, $Hash) {
+    $file = Join-Path $cache $Name
+    if (!(Test-Path -LiteralPath $file)) {
+        $temporary = Join-Path $generated "$Name.download"
+        curl.exe --fail --silent --show-error --location --retry 2 $Url --output $temporary
+        if ((Get-FileHash -LiteralPath $temporary).Hash -ne $Hash) { throw "Unexpected checksum for $Name." }
+        Move-Item -LiteralPath $temporary -Destination $file
+    }
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $Hash) { throw "Unexpected checksum for $Name." }
+    return [System.IO.Compression.ZipFile]::OpenRead($file)
 }
-if ((Get-FileHash $mpv).Hash -ne $hash) { throw 'Unexpected mpv-android archive checksum.' }
 
 $targets = @{ 'arm64-v8a' = 'aarch64-linux-android'; 'x86_64' = 'x86_64-linux-android' }
 $firstLibrary = $null
-$archive = [System.IO.Compression.ZipFile]::OpenRead($mpv)
+$archive = Open-VerifiedMpvArchive $mpv $url $hash
+$hdrArchive = $null
 try {
+    if (!$Release -and !$NativeHdrPrototype) {
+        $hdrArchive = Open-VerifiedMpvArchive $hdrMpv $hdrUrl $hdrHash
+    }
     if ($Release) {
         $env:CARGO_ENCODED_RUSTFLAGS = $releaseRustFlags + [char]31 + '-Clink-arg=-Wl,-z,max-page-size=16384'
         # UniFFI discovers binding metadata in the original library's symbol table.
@@ -109,6 +120,19 @@ try {
             if (!$entry) { throw "Missing $libraryName for $name." }
             [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $destination $entry.Name), $true)
         }
+        if ($hdrArchive) {
+            $hdrDestination = Join-Path $generated "nativeHdrJniLibs\$name"
+            New-Item -ItemType Directory -Force $hdrDestination | Out-Null
+            $hdrLibrary = Join-Path $hdrDestination 'libhdr.so'
+            foreach ($libraryName in @('mpv','ffmpeg')) {
+                $entry = $hdrArchive.GetEntry("lib/$name/lib$libraryName.so")
+                if (!$entry) { throw "Missing HDR $libraryName for $name." }
+                $targetPath = if ($libraryName -eq 'mpv') { $hdrLibrary } else { Join-Path $hdrDestination $entry.Name }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $targetPath, $true)
+            }
+            # Released with separate FFmpeg modules and the same libc++ dependency as stock mpv.
+            python -B (Join-Path $PSScriptRoot 'rename-hdr-soname.py') $hdrLibrary
+        }
         $packagedLibrary = Join-Path $destination 'librustyfin_android.so'
         & (Join-Path $llvm 'llvm-strip.exe') $stripBridge -o $packagedLibrary $library
     }
@@ -116,6 +140,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = $releaseRustFlags
     $env:CARGO_PROFILE_RELEASE_STRIP = $releaseRustStrip
     $archive.Dispose()
+    if ($hdrArchive) { $hdrArchive.Dispose() }
 }
 
 Push-Location (Split-Path $manifest)

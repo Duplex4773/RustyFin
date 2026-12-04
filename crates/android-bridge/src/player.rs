@@ -43,19 +43,59 @@ const MPV_FORMAT_DOUBLE: c_int = 5;
 
 static SURFACES: OnceLock<Mutex<HashMap<u64, GlobalRef>>> = OnceLock::new();
 static NEXT_SURFACE: AtomicU64 = AtomicU64::new(1);
-static ANDROID_CONTEXT: OnceLock<GlobalRef> = OnceLock::new();
+static ANDROID_CONTEXT: Mutex<Option<AndroidContext>> = Mutex::new(None);
+static HDR_MPV: OnceLock<Option<Library>> = OnceLock::new();
+
+struct AndroidContext {
+    vm: jni::JavaVM,
+    context: GlobalRef,
+    _ffmpeg: Library,
+    prototype: bool,
+}
 
 fn surfaces() -> &'static Mutex<HashMap<u64, GlobalRef>> {
     SURFACES.get_or_init(Mutex::default)
 }
 
-fn ffmpeg_library() -> Result<Library, libloading::Error> {
-    unsafe { Library::new("libffmpeg.so").or_else(|_| Library::new("libavcodec.so")) }
+fn ffmpeg_library() -> Result<(Library, bool), libloading::Error> {
+    unsafe {
+        Library::new("libavcodec.so")
+            .map(|library| (library, false))
+            .or_else(|_| Library::new("libffmpeg.so").map(|library| (library, true)))
+    }
+}
+
+fn configure_ffmpeg(ffmpeg: &Library, vm: &jni::JavaVM, context: &GlobalRef) -> Result<()> {
+    unsafe {
+        type SetJni = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+        let set_vm: Symbol<SetJni> = ffmpeg.get(b"av_jni_set_java_vm")?;
+        let set_context: Symbol<SetJni> = ffmpeg.get(b"av_jni_set_android_app_ctx")?;
+        ensure!(set_vm(vm.get_java_vm_pointer().cast(), ptr::null_mut()) >= 0);
+        ensure!(set_context(context.as_obj().as_raw().cast(), ptr::null_mut()) >= 0);
+    }
+    Ok(())
+}
+
+fn native_hdr_library() -> Option<(&'static str, bool)> {
+    let context = ANDROID_CONTEXT.lock().unwrap();
+    let context = context.as_ref()?;
+    if context.prototype {
+        return Some(("libmpv.so", true));
+    }
+    // The companion uses its own FFmpeg build and a different SONAME from stock mpv.
+    HDR_MPV
+        .get_or_init(|| unsafe {
+            let ffmpeg = Library::new("libffmpeg.so").ok()?;
+            configure_ffmpeg(&ffmpeg, &context.vm, &context.context).ok()?;
+            Library::new("libhdr.so").ok()
+        })
+        .as_ref()
+        .map(|_| ("libhdr.so", false))
 }
 
 #[uniffi::export]
 pub fn software_video_decoders(names: Vec<String>) -> Option<Vec<String>> {
-    let library = ffmpeg_library().ok()?;
+    let (library, _) = ffmpeg_library().ok()?;
     type FindDecoder = unsafe extern "C" fn(*const c_char) -> *const c_void;
     let find_decoder: Symbol<FindDecoder> =
         unsafe { library.get(b"avcodec_find_decoder_by_name") }.ok()?;
@@ -78,25 +118,26 @@ pub extern "system" fn Java_org_rustyfin_app_NativeSurface_configure(
     context: JObject,
 ) -> jni::sys::jboolean {
     let configure = || -> Result<()> {
-        if ANDROID_CONTEXT.get().is_some() {
+        let mut configured = ANDROID_CONTEXT.lock().unwrap();
+        if configured.is_some() {
             return Ok(());
         }
         let vm = env.get_java_vm()?;
         let context = env.new_global_ref(context)?;
-        unsafe {
-            let ffmpeg = ffmpeg_library()?;
-            type SetJni = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
-            let set_vm: Symbol<SetJni> = ffmpeg.get(b"av_jni_set_java_vm")?;
-            let set_context: Symbol<SetJni> = ffmpeg.get(b"av_jni_set_android_app_ctx")?;
-            ensure!(set_vm(vm.get_java_vm_pointer().cast(), ptr::null_mut()) >= 0);
-            ensure!(set_context(context.as_obj().as_raw().cast(), ptr::null_mut()) >= 0);
-            // Keep the configured library loaded for the process.
-            std::mem::forget(ffmpeg);
-        }
-        let _ = ANDROID_CONTEXT.set(context);
+        let (ffmpeg, prototype) = ffmpeg_library()?;
+        configure_ffmpeg(&ffmpeg, &vm, &context)?;
+        *configured = Some(AndroidContext { vm, context, _ffmpeg: ffmpeg, prototype });
         Ok(())
     };
     u8::from(configure().is_ok())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_rustyfin_app_NativeSurface_nativeHdrAvailable(
+    _env: JNIEnv,
+    _receiver: JObject,
+) -> jni::sys::jboolean {
+    u8::from(native_hdr_library().is_some())
 }
 
 #[unsafe(no_mangle)]
@@ -128,7 +169,7 @@ struct Renderer(Mpv);
 enum VideoOutput {
     Gpu { hardware: bool },
     DolbyVisionSdr,
-    Native,
+    Native { library: &'static str },
 }
 
 impl VideoOutput {
@@ -144,8 +185,13 @@ impl VideoOutput {
             // Profile 5 needs its RPU for color conversion. Keep it with the software decoder
             // and let libplacebo reshape the Dolby Vision signal before mapping it to SDR.
             Self::DolbyVisionSdr
-        } else if native && hardware {
-            Self::Native
+        } else if native
+            && hardware
+            && let Some((library, prototype)) = native_hdr_library()
+            && (prototype
+                || (!request.is_server_sdr() && crate::supports_native_hdr10_plus(&request.source)))
+        {
+            Self::Native { library }
         } else {
             Self::Gpu { hardware }
         }
@@ -155,7 +201,7 @@ impl VideoOutput {
         match self {
             Self::Gpu { .. } => "gpu",
             Self::DolbyVisionSdr => "gpu-next",
-            Self::Native => "mediacodec_embed",
+            Self::Native { .. } => "mediacodec_embed",
         }
     }
 
@@ -168,12 +214,12 @@ impl VideoOutput {
             // if the codec or the device cannot use it.
             Self::Gpu { hardware: true } => "mediacodec,mediacodec-copy",
             Self::Gpu { hardware: false } | Self::DolbyVisionSdr => "no",
-            Self::Native => "mediacodec",
+            Self::Native { .. } => "mediacodec",
         }
     }
 
     fn is_native(self) -> bool {
-        matches!(self, Self::Native)
+        matches!(self, Self::Native { .. })
     }
 
     fn requires_hardware(self) -> bool {
@@ -236,10 +282,14 @@ impl Renderer {
         } else {
             Mpv::initialize
         };
+        let library = match output {
+            VideoOutput::Native { library } => library,
+            _ => "libmpv.so",
+        };
         // The JNI refs outlive the renderer. Both packaged libraries use libmpv's v2 ABI.
         unsafe {
             Ok(Self(initialize(
-                Library::new("libmpv.so")?,
+                Library::new(library)?,
                 request,
                 &MpvSettings {
                     shader: shader.shared(),
