@@ -46,6 +46,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -179,18 +180,25 @@ internal fun PlaybackOverlay(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) {
-        val panelWidth = if (maxWidth < 480.dp) (maxWidth - 24.dp).coerceAtLeast(0.dp)
-            else (maxWidth * 0.46f).coerceIn(260.dp, 376.dp)
-        val titleEndPadding = if (fullscreen && pane != null && maxWidth >= 480.dp) panelWidth + 24.dp else 8.dp
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Keep the picture and fades edge-to-edge while placing controls outside the cutout.
+        val cutout = if (fullscreen) WindowInsets.displayCutout else WindowInsets(0, 0, 0, 0)
         val density = LocalDensity.current
-        val cutoutBottom = WindowInsets.displayCutout.getBottom(density)
+        val direction = LocalLayoutDirection.current
+        val safeWidth = with(density) {
+            maxWidth - (cutout.getLeft(this, direction) + cutout.getRight(this, direction)).toDp()
+        }
+        val panelWidth = if (safeWidth < 480.dp) (safeWidth - 24.dp).coerceAtLeast(0.dp)
+            else (safeWidth * 0.46f).coerceIn(260.dp, 376.dp)
+        val titleEndPadding = if (fullscreen && pane != null && safeWidth >= 480.dp) panelWidth + 24.dp else 8.dp
+        val titleInsets = cutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
+        val transportInsets = cutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
         val subtitlePosition = when {
             !fullscreen || !controls || locked -> 100.0
             transportHeight == 0 || maxHeight <= 0.dp -> 80.0
             else -> with(density) {
                 val height = maxHeight.toPx()
-                val chrome = transportHeight + cutoutBottom + 8.dp.toPx()
+                val chrome = transportHeight + 8.dp.toPx()
                 (100.0 * (1 - chrome / height)).coerceIn(0.0, 100.0)
             }
         }
@@ -291,7 +299,7 @@ internal fun PlaybackOverlay(
             if (locked && showUnlock) {
                 FilledTonalButton(
                     onClick = { goBack() },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(20.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).windowInsetsPadding(transportInsets).padding(20.dp),
                 ) { Text("Unlock controls") }
             }
             if (controls && !locked) {
@@ -303,6 +311,7 @@ internal fun PlaybackOverlay(
                             0.75f to PlayerColors.title,
                             1f to Color.Transparent,
                         ))
+                        .windowInsetsPadding(titleInsets)
                         .padding(start = 8.dp, top = 4.dp, end = titleEndPadding),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -332,7 +341,7 @@ internal fun PlaybackOverlay(
                 }
                 if (status?.offerNext == true && pane == null) {
                     Row(
-                        Modifier.align(Alignment.CenterEnd).padding(16.dp),
+                        Modifier.align(Alignment.CenterEnd).windowInsetsPadding(cutout).padding(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalButton(onClick = model::watchCredits) { Text("Watch credits") }
@@ -344,7 +353,7 @@ internal fun PlaybackOverlay(
                 val side = if (seekCue < 0) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight
                 val sign = if (seekCue < 0) "−" else "+"
                 Surface(
-                    Modifier.align(side).padding(horizontal = 24.dp),
+                    Modifier.align(side).windowInsetsPadding(cutout).padding(horizontal = 24.dp),
                     color = PlayerColors.notice,
                     shape = CircleShape,
                 ) {
@@ -369,7 +378,7 @@ internal fun PlaybackOverlay(
             }
             if (!controls && !locked && !metrics.isNullOrEmpty()) {
                 Surface(
-                    Modifier.align(Alignment.TopStart).padding(12.dp),
+                    Modifier.align(Alignment.TopStart).windowInsetsPadding(titleInsets).padding(12.dp),
                     color = PlayerColors.notice, shape = RoundedCornerShape(8.dp),
                 ) {
                     Box(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) { PlayerReadout(metrics) }
@@ -381,7 +390,7 @@ internal fun PlaybackOverlay(
                 val placement = if (compactPictureHeight == null) Modifier.align(Alignment.BottomCenter)
                     else Modifier.align(Alignment.TopCenter).padding(top = compactPictureHeight)
                 TransportBar(
-                    model, status, info, duration, chapters, pane, fullscreen, ::openPane,
+                    model, status, info, duration, chapters, pane, fullscreen, transportInsets, ::openPane,
                     onSeekPreview = { timelinePreview = it },
                     modifier = placement.onSizeChanged { transportHeight = it.height },
                 )
@@ -406,7 +415,8 @@ internal fun PlaybackOverlay(
                         showUnlock = false
                         locked = true
                     },
-                    modifier = placement.width(panelWidth).fillMaxHeight(),
+                    modifier = placement.windowInsetsPadding(cutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                        .width(panelWidth).fillMaxHeight(),
                 )
             }
         }
@@ -458,6 +468,7 @@ private fun TransportBar(
     chapters: List<ChapterCue>,
     pane: PlayerPane?,
     fullscreen: Boolean,
+    contentInsets: WindowInsets,
     open: (PlayerPane) -> Unit,
     onSeekPreview: (SeekPreview?) -> Unit,
     modifier: Modifier = Modifier,
@@ -489,6 +500,7 @@ private fun TransportBar(
     Column(
         modifier.fillMaxWidth()
             .then(backdrop)
+            .windowInsetsPadding(contentInsets)
             .padding(start = 16.dp, end = 16.dp, top = 3.dp, bottom = 2.dp),
     ) {
         PlaybackTimeline(
