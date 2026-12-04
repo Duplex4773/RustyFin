@@ -22,6 +22,9 @@ const SEEK_HIT_HEIGHT: f32 = 32.;
 const CLOCK_HEIGHT: f32 = 20.;
 const MENU_REVEAL: f32 = 0.18;
 const MENU_DISMISS: f32 = 0.13;
+const PLAYBACK_TITLE_MAX_WIDTH: f32 = 700.;
+// Three metadata lines, an optional status line and the card's vertical padding.
+const PLAYBACK_TITLE_MAX_HEIGHT: f32 = 84.;
 
 #[cfg(target_os = "linux")]
 fn buffering_notice_visible(status: &crate::player::Status) -> bool {
@@ -92,6 +95,40 @@ fn rail(width: f32) -> (f32, f32) {
     let start = OSD_MARGIN_X + 1. + OSD_MARGIN_X;
     (start, (width - 2. * start).max(1.))
 }
+
+fn menu_bounds(
+    width: f32,
+    height: f32,
+    preferred_height: f32,
+    page: PlayerMenu,
+    title_visible: bool,
+) -> Bounds<Pixels> {
+    let edge = rail(width).0;
+    let panel_width = match page {
+        PlayerMenu::Info => (width * 0.56).clamp(510., 690.),
+        _ if page.episode_drawer() => (width * 0.48).clamp(380., 496.),
+        _ => (width * 0.35).clamp(380., 460.),
+    }
+    .min((width - 2. * edge).max(1.));
+    let left = width - edge - panel_width;
+    let title_right = OSD_MARGIN_X + playback_title_width(width);
+    let top = if title_visible && left < title_right + 8. {
+        EDGE + PLAYBACK_TITLE_MAX_HEIGHT + 8.
+    } else {
+        16.
+    };
+    let bottom = height - CONTROLS_HEIGHT - 8.;
+    let panel_height = preferred_height.min((bottom - top).max(1.));
+    Bounds::new(
+        point(px(left), px(bottom - panel_height)),
+        size(px(panel_width), px(panel_height)),
+    )
+}
+
+fn playback_title_width(width: f32) -> f32 {
+    (width - 2. * OSD_MARGIN_X).clamp(1., PLAYBACK_TITLE_MAX_WIDTH)
+}
+
 fn floating(bounds: Bounds<Pixels>) -> Div {
     div()
         .absolute()
@@ -792,7 +829,7 @@ impl Library {
 
     fn playback_title(&self, p: &Player, width: f32, cx: &mut Context<Self>) -> Div {
         let mut view = osd_glass(div(), p, PLAYER_TITLE_FILL)
-            .max_w(px((width - 2. * OSD_MARGIN_X).min(700.).max(1.)))
+            .max_w(px(playback_title_width(width)))
             .py(px(5.))
             .pl(px(5.))
             .pr(px(14.))
@@ -842,7 +879,8 @@ impl Library {
                 None
             };
             if let Some(status) = status {
-                info = info.child(overlay_text(status.to_owned(), 13., FontWeight::MEDIUM));
+                info =
+                    info.child(overlay_text(status.to_owned(), 13., FontWeight::MEDIUM).truncate());
             }
             view = view.child(info);
         }
@@ -1325,22 +1363,15 @@ impl Library {
             if opacity < 1. {
                 w.request_animation_frame();
             }
-            let edge = rail(width).0;
-            let episodes = self.controls.menu.episode_drawer();
-            let panel_width = match self.controls.menu {
-                PlayerMenu::Info => (width * 0.56).clamp(510., 690.),
-                _ if episodes => (width * 0.48).clamp(380., 496.),
-                _ => (width * 0.35).clamp(380., 460.),
-            }
-            .min((width - 2. * edge).max(1.));
+            let page = self.controls.menu;
+            let episodes = page.episode_drawer();
             let (menu, preferred_height) = self.playback_menu(p, w, cx);
-            let panel_height = preferred_height.min((height - CONTROLS_HEIGHT - 24.).max(1.));
-            let bounds = Bounds::new(
-                point(
-                    px(width - edge - panel_width),
-                    px(height - CONTROLS_HEIGHT - 8. - panel_height),
-                ),
-                size(px(panel_width), px(panel_height)),
+            let bounds = menu_bounds(
+                width,
+                height,
+                preferred_height,
+                page,
+                show_bar && !p.audio_only,
             );
             let offset = (1. - opacity) * if episodes { 22. } else { 10. };
             root = root.child(
@@ -1533,7 +1564,23 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{HdrSource, Route, Source, playback_range};
+    use super::{
+        CONTROLS_HEIGHT, EDGE, HdrSource, PLAYBACK_TITLE_MAX_HEIGHT, PlayerMenu, Route, Source,
+        menu_bounds, playback_range, px,
+    };
+
+    #[test]
+    fn tall_playback_panels_clear_the_title_in_narrow_windows() {
+        let bottom = px(720. - CONTROLS_HEIGHT - 8.);
+        for page in [PlayerMenu::Episodes, PlayerMenu::Info] {
+            let narrow = menu_bounds(1080., 720., 810., page, true);
+            assert!(narrow.top() >= px(EDGE + PLAYBACK_TITLE_MAX_HEIGHT + 8.));
+            assert_eq!(narrow.bottom(), bottom);
+            let wide = menu_bounds(1920., 720., 810., page, true);
+            assert_eq!(wide.top(), px(16.));
+            assert_eq!(wide.bottom(), bottom);
+        }
+    }
 
     #[test]
     fn range_label_uses_the_playback_route_before_the_source_format() {

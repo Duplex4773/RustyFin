@@ -11,7 +11,7 @@ impl Library {
                 matches!(self.state.screen, Screen::Live(false)),
             ),
             (
-                "Favorites",
+                "Favourites",
                 Screen::Live(true),
                 matches!(self.state.screen, Screen::Live(true)),
             ),
@@ -257,7 +257,7 @@ impl Library {
                     row = row.child(
                         pill(
                             ("channel-favorite", i),
-                            if favorite { "Favorited" } else { "Favorite" },
+                            if favorite { "Favourited" } else { "Favourite" },
                             None,
                             favorite,
                         )

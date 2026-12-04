@@ -192,7 +192,8 @@ impl Library {
                                     label(text.to_owned(), 12., SECONDARY)
                                         .mt_1()
                                         .line_height(px(15.))
-                                        .line_clamp(3),
+                                        .line_clamp(3)
+                                        .text_ellipsis(),
                                 )
                             }),
                     )
