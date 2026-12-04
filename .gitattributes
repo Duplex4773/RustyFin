@@ -11,3 +11,13 @@ vendor/mpv-wayland/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
 /vendor/accesskit_windows/LICENSE* text eol=lf
 /vendor/gpui-component/LICENSE-APACHE text eol=lf
 /vendor/gpui-windows/LICENSE text eol=lf
+
+# Exclude bundled third-party shaders from GitHub language statistics.
+/assets/shaders/** linguist-vendored=true
+
+# Exclude vendored dependencies.
+/vendor/** linguist-vendored=true
+
+# Exclude generated Gradle wrappers.
+/android/gradlew linguist-generated=true
+/android/gradlew.bat linguist-generated=true
