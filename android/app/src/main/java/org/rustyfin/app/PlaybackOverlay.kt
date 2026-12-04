@@ -95,6 +95,13 @@ private enum class PlayerPane(val title: String) {
 
 private data class PictureScrub(val start: Double, val position: Double)
 
+internal val PictureFraming.label: String
+    get() = when (this) {
+        PictureFraming.FIT -> "Fit"
+        PictureFraming.FILL -> "Fill"
+        PictureFraming.CROP_BARS -> "Crop bars"
+    }
+
 @Composable
 internal fun PlaybackOverlay(
     model: PhoneModel,
@@ -611,11 +618,7 @@ private fun PlaybackSheet(
                         PlayerPane.SETTINGS -> if (options != null) {
                             SettingRow(PlayerPane.SPEED.title, speedLabel(options.speed)) { open(PlayerPane.SPEED) }
                             if (!model.nativePlayback) {
-                                val framing = when (options.framing) {
-                                    PictureFraming.FIT -> "Fit"
-                                    PictureFraming.FILL -> "Fill"
-                                    PictureFraming.CROP_BARS -> "Crop bars"
-                                }
+                                val framing = options.framing.label
                                 val value = if (options.zoom == 1.0) framing else "$framing · ${percent(options.zoom)}"
                                 SettingRow(PlayerPane.FRAMING.title, value) {
                                     open(PlayerPane.FRAMING)
@@ -661,19 +664,19 @@ private fun PlaybackSheet(
                         }
                         PlayerPane.FRAMING -> if (options != null) {
                             Column(Modifier.selectableGroup()) {
-                                FramingOption("Fit", "Show the full frame at its original aspect ratio",
+                                FramingOption(PictureFraming.FIT.label, "Show the full frame at its original aspect ratio",
                                     options.framing == PictureFraming.FIT) {
-                                    model.playbackOptions { it.copy(framing = PictureFraming.FIT, zoom = 1.0) }
+                                    model.choosePictureFraming(PictureFraming.FIT)
                                     close()
                                 }
-                                FramingOption("Fill", "Crop the picture to fill the player",
+                                FramingOption(PictureFraming.FILL.label, "Crop the picture to fill the player",
                                     options.framing == PictureFraming.FILL) {
-                                    model.playbackOptions { it.copy(framing = PictureFraming.FILL, zoom = 1.0) }
+                                    model.choosePictureFraming(PictureFraming.FILL)
                                     close()
                                 }
-                                FramingOption("Crop bars", "Remove black bars above and below the picture",
+                                FramingOption(PictureFraming.CROP_BARS.label, "Keep the full width and trim black bars above and below",
                                     options.framing == PictureFraming.CROP_BARS) {
-                                    model.playbackOptions { it.copy(framing = PictureFraming.CROP_BARS, zoom = 1.0) }
+                                    model.choosePictureFraming(PictureFraming.CROP_BARS)
                                     close()
                                 }
                             }

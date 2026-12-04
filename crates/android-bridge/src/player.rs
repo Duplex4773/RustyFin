@@ -561,6 +561,7 @@ struct Session {
     queue: VecDeque<Title>,
     options: PlaybackOptions,
     letterbox_crop: Option<String>,
+    letterbox_scan: Option<(u8, Instant)>,
     preview_sheet: Arc<Mutex<Option<PreviewSheet>>>,
     shader_directory: PathBuf,
     subtitle_size: u32,
@@ -588,6 +589,86 @@ struct Session {
 }
 
 impl Session {
+    fn apply_options(&mut self, mut options: PlaybackOptions) -> Result<(), BridgeError> {
+        let session = self;
+        if !(0.25..=3.0).contains(&options.speed)
+            || !(1.0..=2.0).contains(&options.zoom)
+            || !(-5_000..=5_000).contains(&options.audio_delay_ms)
+            || !(-5_000..=5_000).contains(&options.subtitle_delay_ms)
+        {
+            return Err(failure("This playback setting is out of range."));
+        }
+        options.volume = action(playback_volume(options.volume), "Invalid volume.")?;
+        if session.output.is_native() {
+            options.shader = PlayerShader::Off;
+            options.framing = PictureFraming::Fit;
+            options.zoom = 1.0;
+        }
+        let old = session.options;
+        let framing_changed = options.framing != old.framing;
+        let crop = if framing_changed && options.framing == PictureFraming::CropBars {
+            let renderer = session.renderer.as_ref().filter(|_| session.rendered)
+                .ok_or_else(|| failure("Wait for a video frame before cropping the bars."))?;
+            Some(
+                action(letterbox::detect(renderer), "Could not read this video frame for cropping.")?
+                    .ok_or_else(|| failure("No clear top and bottom bars found. Try a brighter scene."))?,
+            )
+        } else {
+            None
+        };
+        if options.shader != old.shader {
+            action(
+                options.shader.install(&session.shader_directory),
+                "Could not load the bundled shader.",
+            )?;
+        }
+        let native = session.output.is_native();
+        let mut applied = options;
+        let mut previous = old;
+        if session.speed_boost {
+            applied.speed = 2.0;
+            previous.speed = 2.0;
+        }
+        if let Some(renderer) = &mut session.renderer {
+            action(
+                applied.apply(previous, &renderer.0, native),
+                "Could not change the playback setting.",
+            )?;
+            if framing_changed && (crop.is_some() || old.framing == PictureFraming::CropBars)
+                && let Err(error) = renderer.property(c"video-crop", crop.as_deref().unwrap_or(""))
+            {
+                let _ = previous.apply(applied, &renderer.0, native);
+                return action(Err(error), "Could not change the video crop.");
+            }
+            if options.shader != old.shader {
+                action(
+                    renderer.0.set_shader(options.shader.shared()),
+                    "Could not change the shader.",
+                )?;
+            }
+        }
+        if framing_changed {
+            session.letterbox_crop = crop;
+        }
+        session.options = options;
+        Ok(())
+    }
+
+    fn scan_letterbox(&mut self, now: Instant) {
+        let Some((remaining, next_sample)) = self.letterbox_scan else {
+            return;
+        };
+        if now < next_sample {
+            return;
+        }
+        let options = PlaybackOptions { framing: PictureFraming::CropBars, ..self.options };
+        self.letterbox_scan = if self.apply_options(options).is_err() && remaining > 1 {
+            Some((remaining - 1, now + Duration::from_secs(2)))
+        } else {
+            None
+        };
+    }
+
     fn poll_renderer(&mut self) -> Result<Option<Status>, BridgeError> {
         let Some(surface) = self.surfaces.filter(|_| !self.ended) else {
             return Ok(None);
@@ -868,6 +949,7 @@ impl Prepared {
         native: bool,
         hardware: bool,
         options: Option<PlaybackOptions>,
+        default_framing: PictureFraming,
         shader_directory: String,
         queue: Vec<Title>,
     ) -> Arc<Player> {
@@ -887,11 +969,14 @@ impl Prepared {
             performance: self.playback_defaults.performance,
             ..PlaybackOptions::default()
         });
-        if options.framing == PictureFraming::CropBars {
-            // Each source can have different bars, even within a series.
-            options.framing = PictureFraming::Fit;
-            options.zoom = 1.0;
-        }
+        // A new title starts with the device preference. Each source needs its own crop.
+        let scan_letterbox = !output.is_native() && default_framing == PictureFraming::CropBars;
+        options.framing = if !output.is_native() && default_framing == PictureFraming::Fill {
+            PictureFraming::Fill
+        } else {
+            PictureFraming::Fit
+        };
+        options.zoom = 1.0;
         Arc::new(Player(Mutex::new(Session {
             renderer: None,
             online: self.online.clone(),
@@ -915,6 +1000,7 @@ impl Prepared {
             queue: queue.into(),
             options,
             letterbox_crop: None,
+            letterbox_scan: scan_letterbox.then(|| (3, Instant::now())),
             preview_sheet: Arc::default(),
             shader_directory: PathBuf::from(shader_directory),
             subtitle_size: self.playback_defaults.subtitle_size,
@@ -1188,69 +1274,19 @@ impl Player {
         self.0.lock().unwrap().options
     }
 
-    pub fn set_options(&self, mut options: PlaybackOptions) -> Result<(), BridgeError> {
+    pub fn set_options(&self, options: PlaybackOptions) -> Result<(), BridgeError> {
         let mut session = self.0.lock().unwrap();
-        if !(0.25..=3.0).contains(&options.speed)
-            || !(1.0..=2.0).contains(&options.zoom)
-            || !(-5_000..=5_000).contains(&options.audio_delay_ms)
-            || !(-5_000..=5_000).contains(&options.subtitle_delay_ms)
-        {
-            return Err(failure("This playback setting is out of range."));
+        if options.zoom != session.options.zoom {
+            session.letterbox_scan = None;
         }
-        options.volume = action(playback_volume(options.volume), "Invalid volume.")?;
-        if session.output.is_native() {
-            options.shader = PlayerShader::Off;
-            options.framing = PictureFraming::Fit;
-            options.zoom = 1.0;
-        }
-        let old = session.options;
-        let framing_changed = options.framing != old.framing;
-        let crop = if framing_changed && options.framing == PictureFraming::CropBars {
-            let renderer = session.renderer.as_ref().filter(|_| session.rendered)
-                .ok_or_else(|| failure("Wait for a video frame before cropping the bars."))?;
-            Some(
-                action(letterbox::detect(renderer), "Could not read this video frame for cropping.")?
-                    .ok_or_else(|| failure("No clear top and bottom bars found. Try a brighter scene."))?,
-            )
-        } else {
-            None
-        };
-        if options.shader != old.shader {
-            action(
-                options.shader.install(&session.shader_directory),
-                "Could not load the bundled shader.",
-            )?;
-        }
-        let native = session.output.is_native();
-        let mut applied = options;
-        let mut previous = old;
-        if session.speed_boost {
-            applied.speed = 2.0;
-            previous.speed = 2.0;
-        }
-        if let Some(renderer) = &mut session.renderer {
-            action(
-                applied.apply(previous, &renderer.0, native),
-                "Could not change the playback setting.",
-            )?;
-            if framing_changed && (crop.is_some() || old.framing == PictureFraming::CropBars)
-                && let Err(error) = renderer.property(c"video-crop", crop.as_deref().unwrap_or(""))
-            {
-                let _ = previous.apply(applied, &renderer.0, native);
-                return action(Err(error), "Could not change the video crop.");
-            }
-            if options.shader != old.shader {
-                action(
-                    renderer.0.set_shader(options.shader.shared()),
-                    "Could not change the shader.",
-                )?;
-            }
-        }
-        if framing_changed {
-            session.letterbox_crop = crop;
-        }
-        session.options = options;
-        Ok(())
+        session.apply_options(options)
+    }
+
+    pub fn set_framing(&self, framing: PictureFraming) -> Result<(), BridgeError> {
+        let mut session = self.0.lock().unwrap();
+        session.letterbox_scan = None;
+        let options = PlaybackOptions { framing, zoom: 1.0, ..session.options };
+        session.apply_options(options)
     }
 
     pub fn set_subtitle_position(&self, position: f64) -> Result<(), BridgeError> {
@@ -1463,6 +1499,7 @@ impl Player {
                 session.confirm_stream();
                 if !frame.seeking && !frame.buffering {
                     session.restore_native_caption();
+                    session.scan_letterbox(Instant::now());
                 }
             }
             if frame.duration.is_finite() && frame.duration > 0.0 {

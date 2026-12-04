@@ -62,6 +62,7 @@ import kotlinx.coroutines.withContext
 import org.rustyfin.bridge.GridSize
 import org.rustyfin.bridge.DownloadCodec
 import org.rustyfin.bridge.PhoneSettings
+import org.rustyfin.bridge.PictureFraming
 import org.rustyfin.bridge.ServiceKind
 import org.rustyfin.bridge.SettingsChange
 
@@ -129,7 +130,7 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
                             Text("Settings for ${it.name}", style = MaterialTheme.typography.bodyMedium, color = Secondary)
                         }
                         SettingsGroup("Playback and appearance") {
-                            SettingsLink("Video playback", "Decoder, subtitles and playback statistics") {
+                            SettingsLink("Video playback", "Picture framing, decoder and subtitles") {
                                 page = SettingsPage.PLAYBACK
                             }
                             SettingsLink("Customize Home", "Featured titles, recommendations and shelves") {
@@ -173,6 +174,17 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
                         }
                     }
                     SettingsPage.PLAYBACK -> {
+                        SettingsGroup("Picture framing") {
+                            ChoiceRow("Default picture framing") {
+                                PictureFraming.entries.forEach { framing ->
+                                    FilterChip(
+                                        selected = model.defaultPictureFraming == framing,
+                                        label = { Text(framing.label) },
+                                        onClick = { model.chooseDefaultPictureFraming(framing) },
+                                    )
+                                }
+                            }
+                        }
                         SettingsGroup("Video decoder") {
                             ChoiceRow("Decode mode") {
                                 VideoDecodeMode.entries.forEach { mode ->

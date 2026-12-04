@@ -44,6 +44,7 @@ import org.rustyfin.bridge.HomeRow
 import org.rustyfin.bridge.LibraryFilter
 import org.rustyfin.bridge.LibrarySort
 import org.rustyfin.bridge.PlaybackInfo
+import org.rustyfin.bridge.PictureFraming
 import org.rustyfin.bridge.PlaybackOptions
 import org.rustyfin.bridge.PlaybackTracks
 import org.rustyfin.bridge.Track
@@ -208,6 +209,12 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     var nativePlayback by mutableStateOf(false)
         private set
     var videoDecodeMode by mutableStateOf(VideoDecodeMode.read(playbackPreferences))
+        private set
+    var defaultPictureFraming by mutableStateOf(
+        PictureFraming.entries.firstOrNull {
+            it.name == playbackPreferences.getString("default-picture-framing", null)
+        } ?: PictureFraming.FIT
+    )
         private set
     var detailBackdropGeneration by mutableStateOf<Int?>(null)
         private set
@@ -589,6 +596,11 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         videoDecodeMode = mode
     }
 
+    fun chooseDefaultPictureFraming(framing: PictureFraming) {
+        playbackPreferences.edit().putString("default-picture-framing", framing.name).apply()
+        defaultPictureFraming = framing
+    }
+
     suspend fun canUseNativeHdr(): Boolean = withContext(playerIo) {
         NativeSurface.configure(app) && NativeSurface.nativeHdrAvailable()
     }
@@ -667,12 +679,13 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         stopDetailTheme()
         val expected = player
         val hardware = videoDecodeMode == VideoDecodeMode.HARDWARE
+        val framing = defaultPictureFraming
         val (current, info, tracks) = try {
             withContext(playerIo) {
                 if (!NativeSurface.configure(app)) {
                     throw BridgeException.Failed("Android could not initialize the native media libraries.")
                 }
-                val next = prepared.player(native, hardware, transition?.options,
+                val next = prepared.player(native, hardware, transition?.options, framing,
                     app.cacheDir.resolve("mpv-shaders").path, transition?.queue ?: queue)
                 Triple(next, next.info(), next.tracks())
             }
@@ -861,6 +874,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun playbackOptions(change: (PlaybackOptions) -> PlaybackOptions) = playerCommand {
         setOptions(change(options()))
     }
+    fun choosePictureFraming(framing: PictureFraming) = playerCommand { setFraming(framing) }
 
     fun chooseSleepTimer(timer: SleepTimer) {
         sleepJob?.cancel()
