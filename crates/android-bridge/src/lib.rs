@@ -112,12 +112,16 @@ pub struct Title {
     pub has_artwork: bool,
     pub has_backdrop: bool,
     pub favourite: bool,
+    pub watched: bool,
+    pub resume_seconds: f64,
 }
 
 impl From<Item> for Title {
     fn from(item: Item) -> Self {
         let has_artwork = item.art(ArtKind::Poster).is_some();
         let has_backdrop = item.background_art().or_else(|| item.landscape()).is_some();
+        let resume_seconds = seconds_from_ticks(item.position());
+        let watched = item.user_data.as_ref().and_then(|data| data.played) == Some(true);
         Self {
             key: TitleKey {
                 origin: item.origin.unwrap_or_default(),
@@ -129,6 +133,8 @@ impl From<Item> for Title {
             has_artwork,
             has_backdrop,
             favourite: item.user_data.and_then(|data| data.is_favorite).unwrap_or(false),
+            watched,
+            resume_seconds,
         }
     }
 }
@@ -203,11 +209,12 @@ pub struct Details {
     pub editions: Vec<Edition>,
     pub selection: Selection,
     pub children: Vec<Title>,
-    pub children_total: u32,
+    pub next_episode: Option<Title>,
     pub offline: bool,
     pub downloads: Vec<offline::SavedDownload>,
     pub offline_episodes: u32,
     pub can_play_offline: bool,
+    pub series_downloads: Option<offline::SeriesDownloads>,
 }
 
 #[derive(uniffi::Object)]
@@ -376,8 +383,8 @@ impl Client {
     }
 }
 
-fn detail_children(owner: &Server, item: &Item) -> Result<(Vec<Item>, u32)> {
-    let children = match item.kind.as_str() {
+fn detail_children(owner: &Server, item: &Item) -> Result<Vec<Item>> {
+    Ok(match item.kind.as_str() {
         "Series" => match owner.seasons(&item.id) {
             Ok(seasons) if !seasons.is_empty() => seasons,
             _ => owner.season_episodes(&item.id, None)?,
@@ -387,15 +394,23 @@ fn detail_children(owner: &Server, item: &Item) -> Result<(Vec<Item>, u32)> {
                 .ok_or_else(|| anyhow::anyhow!("Season is missing its series"))?;
             owner.season_episodes(series, Some(&item.id))?
         }
-        "BoxSet" => {
-            let page = owner.children(item, None, 0)?;
-            return Ok((page.items, page.total_record_count as u32));
-        }
+        "BoxSet" => owner.collection_lineup(item)?.items,
         "Person" => owner.children(item, None, 0)?.items,
         _ => Vec::new(),
-    };
-    let total = children.len() as u32;
-    Ok((children, total))
+    })
+}
+
+fn next_series_episode(owner: &Server, series: &Item, children: &[Item]) -> Option<Item> {
+    use rustyfin_core::jellyfin::episodes::{first_playable_episode, first_season};
+    owner.series_target(&series.id).ok().flatten().or_else(|| {
+        let season = first_season(children).filter(|item| item.kind == "Season");
+        if let Some(season) = season {
+            let episodes = owner.season_episodes(&series.id, Some(&season.id)).ok()?;
+            first_playable_episode(&episodes)
+        } else {
+            first_playable_episode(children)
+        }
+    })
 }
 
 #[uniffi::export]
@@ -576,21 +591,20 @@ impl Client {
         let profile = action(owner.profile_path(), "Could not open this library.")?;
         let live = (!offline).then(|| {
             let item = owner.item(&key.id)?;
-            let (children, total) = detail_children(&owner, &item)?;
-            Ok::<_, anyhow::Error>((item, children, total))
+            let children = detail_children(&owner, &item)?;
+            Ok::<_, anyhow::Error>((item, children))
         });
-        let (item, children, children_total, offline) = match live {
-            Some(Ok((item, children, total))) => {
+        let (item, children, offline) = match live {
+            Some(Ok((item, children))) => {
                 catalog_cache::remember_details(&profile, &item, &children);
-                (item, children, total, false)
+                (item, children, false)
             }
             Some(Err(error)) if !catalog_cache::unreachable(&error) =>
                 return Err(failure("Could not load title details.")),
             _ => {
                 let cached = catalog_cache::cached_details(&profile, &key.origin, &key.id)
                     .ok_or_else(|| failure("This title was not cached. Open Downloads to see what you can play offline."))?;
-                let total = cached.children.len() as u32;
-                (cached.item, cached.children, total, true)
+                (cached.item, cached.children, true)
             }
         };
         let saved: MediaChoice = action(
@@ -625,6 +639,13 @@ impl Client {
         let preferred = edition_override.as_ref()
             .map_or(saved.source.as_deref(), |choice| choice.edition.as_deref());
         let offline_copy = offline::saved_copy(&local_records, &profile, &key, preferred);
+        let next_episode = if item.kind != "Series" {
+            None
+        } else if offline {
+            offline_copy.and_then(|d| d.item_with_progress(&profile).ok())
+        } else {
+            next_series_episode(&owner, &item, &children)
+        };
         let offline_episodes = if matches!(item.kind.as_str(), "Series" | "Season") {
             local_records.iter().filter(|d| offline::belongs_to(d, &item.id) && offline::playable(d, &profile))
                 .map(|d| &d.item.id).collect::<std::collections::HashSet<_>>().len() as u32
@@ -637,6 +658,8 @@ impl Client {
             item.position()
         };
         Ok(Details {
+            series_downloads: (item.kind == "Series")
+                .then(|| offline::SeriesDownloads::load(&profile, &item.id).unwrap_or_default()),
             overview: item.overview.clone(),
             resume_seconds: seconds_from_ticks(resume_ticks),
             title: self.title(item),
@@ -647,7 +670,7 @@ impl Client {
                 subtitle: saved.subtitle,
             },
             children: self.titles(children),
-            children_total,
+            next_episode: next_episode.map(|episode| self.title(episode)),
             offline,
             downloads,
             offline_episodes,
@@ -707,7 +730,7 @@ impl Client {
         let records = action(rustyfin_core::jellyfin::offline::Download::list(&profile), "Could not open saved downloads.")?;
         let download = offline::saved_copy(&records, &profile, &key, preferred)
             .ok_or_else(|| failure("This title has no playable download on this device."))?;
-        offline::prepare_local(download.clone(), profile, from_beginning)
+        offline::prepare_local(download.clone(), owner, profile, from_beginning)
     }
 
     pub fn prepare_next(&self, key: TitleKey) -> Result<Arc<Prepared>, BridgeError> {
@@ -787,16 +810,10 @@ impl Client {
                 (stream.into_renderer_input(), Some(policy))
             }
         };
-        let online = (stream_policy.is_some()
-            || (request.remote_connection && request.can_request_server_sdr())
-            || prepared.item.trickplay.is_some())
-        .then(|| {
-            online.item = prepared.item.clone();
-            Arc::new(online)
-        });
+        online.item = prepared.item.clone();
         Ok(Arc::new(Prepared {
             request,
-            online,
+            online: Some(Arc::new(online)),
             stream_policy,
             playback_defaults: prefs.into(),
             title: prepared.item.into(),

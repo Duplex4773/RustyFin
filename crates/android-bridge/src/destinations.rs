@@ -1,4 +1,4 @@
-use super::{BridgeError, CatalogPage, Client, Profile, Title, TitleKey, action, failure};
+use super::{BridgeError, Client, Profile, Title, TitleKey, action, failure};
 use anyhow::{Context, Result, ensure};
 use rustyfin_core::{
     jellyfin::{
@@ -9,11 +9,13 @@ use rustyfin_core::{
     },
     preferences::{self, HomePreferences, PosterSize, Preferences, Shader},
     services::{anilist::AniList, mdblist::Ratings, seerr},
+    session::ResumeRewind,
     timeline::seconds_from_ticks,
 };
 use std::{
     fs,
     io::Write,
+    num::NonZeroU32,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -326,30 +328,6 @@ impl Client {
         )
     }
 
-    pub fn collection_titles(
-        &self,
-        key: TitleKey,
-        offset: u32,
-    ) -> Result<CatalogPage, BridgeError> {
-        let owner = self.owner(Some(&key.origin))?;
-        let page = action(
-            (|| {
-                let item = owner.item(&key.id)?;
-                ensure!(item.kind == "BoxSet", "Expected a collection.");
-                owner.children(&item, None, offset as usize)
-            })(),
-            "Could not load more collection titles.",
-        )?;
-        if let Ok(profile) = owner.profile_path() {
-            super::catalog_cache::remember_more_children(&profile, &key.id, &page.items);
-        }
-        Ok(CatalogPage {
-            titles: self.titles(page.items),
-            total: page.total_record_count as u32,
-            offline: false,
-        })
-    }
-
     pub fn set_favourite(&self, key: TitleKey, enabled: bool) -> Result<(), BridgeError> {
         let owner = self.owner(Some(&key.origin))?;
         action(
@@ -380,6 +358,8 @@ pub(crate) struct PlaybackDefaults {
     pub performance: bool,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub subtitle_size: u32,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub resume_rewind: ResumeRewind,
 }
 
 impl From<Preferences> for PlaybackDefaults {
@@ -388,6 +368,7 @@ impl From<Preferences> for PlaybackDefaults {
             autoplay: prefs.autoplay,
             performance: prefs.performance_overlay,
             subtitle_size: prefs.subtitle_size.clamp(16, 72),
+            resume_rewind: prefs.resume_rewind,
         }
     }
 }
@@ -415,6 +396,9 @@ pub struct PhoneSettings {
     pub detail_theme_songs: bool,
     pub detail_theme_backdrops: bool,
     pub subtitle_size: u32,
+    pub resume_rewind_seconds: u32,
+    pub remote_bitrate: Option<u32>,
+    pub download_codec: super::offline::DownloadCodec,
     pub download_destination: Option<String>,
     pub grid_size: GridSize,
     pub rustyfin_recommendations: bool,
@@ -431,6 +415,9 @@ impl From<Preferences> for PhoneSettings {
             detail_theme_songs: prefs.detail_theme_songs,
             detail_theme_backdrops: prefs.detail_theme_backdrops,
             subtitle_size: prefs.subtitle_size.clamp(16, 72),
+            resume_rewind_seconds: prefs.resume_rewind.seconds(),
+            remote_bitrate: prefs.remote_streaming_bitrate.map(NonZeroU32::get),
+            download_codec: prefs.download_transcode_codec.into(),
             download_destination: prefs.download_destination.as_ref().map(|path| path.to_string_lossy().into_owned()),
             grid_size: match prefs.poster_size {
                 PosterSize::Small => GridSize::Small,
@@ -466,6 +453,9 @@ pub enum SettingsChange {
     DetailThemeSongs { enabled: bool },
     DetailThemeBackdrops { enabled: bool },
     SubtitleSize { points: u32 },
+    ResumeRewind { seconds: u32 },
+    RemoteBitrate { bits_per_second: Option<u32> },
+    ConvertedDownloadCodec { codec: super::offline::DownloadCodec },
     DownloadDestination { directory: Option<String> },
     PosterGrid { size: GridSize },
     Recommendations { rustyfin: bool },
@@ -520,6 +510,15 @@ impl Client {
                     SettingsChange::DetailThemeSongs { enabled } => prefs.detail_theme_songs = enabled,
                     SettingsChange::DetailThemeBackdrops { enabled } => prefs.detail_theme_backdrops = enabled,
                     SettingsChange::SubtitleSize { points } => prefs.subtitle_size = points,
+                    SettingsChange::ResumeRewind { seconds } => {
+                        prefs.resume_rewind = ResumeRewind::CHOICES.into_iter()
+                            .find(|rewind| rewind.seconds() == seconds)
+                            .context("Unsupported rewind duration")?;
+                    }
+                    SettingsChange::RemoteBitrate { bits_per_second } => {
+                        prefs.remote_streaming_bitrate = bits_per_second.and_then(NonZeroU32::new);
+                    }
+                    SettingsChange::ConvertedDownloadCodec { codec } => prefs.download_transcode_codec = codec.into(),
                     SettingsChange::DownloadDestination { directory } => {
                         let directory = directory.map(std::path::PathBuf::from);
                         if let Some(directory) = directory.as_deref() {

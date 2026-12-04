@@ -67,6 +67,7 @@ import org.rustyfin.bridge.PlaybackInfo
 import org.rustyfin.bridge.PlaybackOptions
 import org.rustyfin.bridge.PlayerShader
 import org.rustyfin.bridge.PlayerStatus
+import org.rustyfin.bridge.StreamPreference
 import org.rustyfin.bridge.StreamQuality
 import org.rustyfin.bridge.Title
 import java.util.Locale
@@ -460,7 +461,8 @@ private fun TransportBar(
     val hasCaptions = status.hasCaptions(model)
     val hasChapters = info?.seekable == true && chapters.isNotEmpty()
     val hasEpisodes = model.playingTitle?.kind == "Episode"
-    val toolsWidth = (48 * (1 + listOf(hasAudioChoices, hasCaptions, hasChapters, hasEpisodes).count { it })).dp
+    val hasQueue = hasEpisodes || status?.queue?.isNotEmpty() == true
+    val toolsWidth = (48 * (1 + listOf(hasAudioChoices, hasCaptions, hasChapters, hasQueue).count { it })).dp
 
     val backdrop = if (fullscreen) Modifier.drawWithCache {
         val fade = 24.dp.toPx()
@@ -503,7 +505,8 @@ private fun TransportBar(
                 }
                 PlayerAction(PlaybackIcons.ForwardTen, "Forward 10 seconds", seekable, tint = PrimaryText) { model.skip(10.0) }
                 if (showEpisodeSkips && next) {
-                    PlayerAction(PlaybackIcons.Next, "Next episode", ready, onClick = model::playNext)
+                    PlayerAction(PlaybackIcons.Next, if (hasEpisodes) "Next episode" else "Next title",
+                        ready, onClick = model::playNext)
                 }
             }
             val tools: @Composable () -> Unit = {
@@ -520,8 +523,8 @@ private fun TransportBar(
                     PlayerAction(PlaybackIcons.Chapters, "Chapters", seekable,
                         selected = pane == PlayerPane.CHAPTERS) { open(PlayerPane.CHAPTERS) }
                 }
-                if (hasEpisodes) {
-                    PlayerAction(Icons.AutoMirrored.Outlined.List, "Episodes", ready,
+                if (hasQueue) {
+                    PlayerAction(Icons.AutoMirrored.Outlined.List, if (hasEpisodes) "Episodes" else "Queue", ready,
                         selected = pane == PlayerPane.EPISODES) { open(PlayerPane.EPISODES) }
                 }
                 PlayerAction(Icons.Outlined.Settings, "Settings", ready, selected = pane == PlayerPane.SETTINGS) {
@@ -584,8 +587,9 @@ private fun PlaybackSheet(
 ) {
     // The video and Compose controls stay mounted behind this panel.
     val settingsScroll = rememberScrollState()
+    val sheetTitle = if (pane == PlayerPane.EPISODES && title.kind != "Episode") "Queue" else pane.title
     Surface(
-        modifier.semantics { paneTitle = pane.title }, shape = RoundedCornerShape(16.dp),
+        modifier.semantics { paneTitle = sheetTitle }, shape = RoundedCornerShape(16.dp),
         color = PlayerColors.drawer,
         border = BorderStroke(1.dp, PlayerColors.edge),
         shadowElevation = 12.dp,
@@ -593,7 +597,7 @@ private fun PlaybackSheet(
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(pane.title, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold)
+                Text(sheetTitle, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.SemiBold)
                 IconButton(onClick = close) { Icon(Icons.Outlined.Close, "Close") }
             }
             HorizontalDivider()
@@ -628,6 +632,7 @@ private fun PlaybackSheet(
                                     model.playbackOptions { it.copy(autoplay = enabled) }
                                 }
                             }
+                            SeriesTrackAction(model, status, info)
                             if (model.playbackTracks.audio.isNotEmpty()) {
                                 SettingRow(PlayerPane.AUDIO.title, status?.audioLabel ?: "Default") { open(PlayerPane.AUDIO) }
                             }
@@ -685,6 +690,21 @@ private fun PlaybackSheet(
                             quality?.bitrate?.takeIf { it > 0uL }?.let {
                                 Readout(if (quality.serverSdr) "Bitrate limit" else "Bitrate", bitrate(it))
                             }
+                            if (quality?.canChange == true) {
+                                val choices = listOf(StreamPreference.Automatic, StreamPreference.Original) +
+                                    streamBitrateLimits.map { StreamPreference.Capped(it) }
+                                if (quality.changing) Text("Changing quality…", Modifier.padding(16.dp))
+                                for (choice in choices) {
+                                    val label = when (choice) {
+                                        StreamPreference.Automatic -> "Automatic"
+                                        StreamPreference.Original -> "Original"
+                                        is StreamPreference.Capped -> bitrate(choice.bitsPerSecond.toULong())
+                                    }
+                                    OptionRow(label, quality.preference == choice, enabled = !quality.changing) {
+                                        model.chooseQuality(choice)
+                                    }
+                                }
+                            }
                         }
                         PlayerPane.SLEEP -> for (timer in SleepTimer.entries) {
                             OptionRow(timer.label, model.sleepTimer == timer) {
@@ -702,11 +722,14 @@ private fun PlaybackSheet(
                                 }
                             }
                         }
-                        PlayerPane.AUDIO -> for (track in model.playbackTracks.audio) {
-                            OptionRow(track.name, status?.audioLabel == track.name) {
-                                model.chooseAudio(track)
-                                close()
+                        PlayerPane.AUDIO -> {
+                            for (track in model.playbackTracks.audio) {
+                                OptionRow(track.name, status?.audioLabel == track.name) {
+                                    model.chooseAudio(track)
+                                    close()
+                                }
                             }
+                            SeriesTrackAction(model, status, info)
                         }
                         PlayerPane.SUBTITLES -> {
                             OptionRow("Off", status?.subtitleLabel == "Off") {
@@ -719,6 +742,7 @@ private fun PlaybackSheet(
                                     close()
                                 }
                             }
+                            SeriesTrackAction(model, status, info)
                         }
                         PlayerPane.CHAPTERS -> {
                             val current = chapters.indexOfLast { it.position <= model.timelinePosition }
@@ -742,22 +766,28 @@ private fun PlaybackSheet(
 
 @Composable
 private fun EpisodeRows(model: PhoneModel, title: Title, status: PlayerStatus?, info: PlaybackInfo?, close: () -> Unit) {
+    val isEpisode = title.kind == "Episode"
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton(enabled = info?.previous != null, onClick = { model.playPrevious(); close() }) { Text("Previous episode") }
+        if (isEpisode) {
+            TextButton(enabled = info?.previous != null, onClick = { model.playPrevious(); close() }) { Text("Previous episode") }
+        }
         TextButton(enabled = info?.next != null || status?.queue?.isNotEmpty() == true,
-            onClick = { model.playNext(); close() }) { Text("Next episode") }
+            onClick = { model.playNext(); close() }) { Text(if (isEpisode) "Next episode" else "Next title") }
     }
     val queued = status?.queue.orEmpty()
     if (queued.isNotEmpty()) {
         Text("Up next", Modifier.padding(start = 16.dp, top = 8.dp), fontWeight = FontWeight.SemiBold)
         for (episode in queued) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(episode.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(modifier = Modifier.weight(1f), onClick = { model.chooseEpisode(episode); close() }) {
+                    Text(episode.name, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 TextButton(onClick = { model.removeQueuedEpisode(episode) }) { Text("Remove") }
             }
         }
         HorizontalDivider()
     }
+    if (!isEpisode) return
     val episodes = model.playbackEpisodes
     if (episodes == null) {
         CircularProgressIndicator(Modifier.padding(16.dp).size(22.dp), strokeWidth = 2.dp)
@@ -815,9 +845,11 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
 }
 
 @Composable
-private fun OptionRow(label: String, selected: Boolean, detail: String? = null, onClick: () -> Unit) {
+private fun OptionRow(
+    label: String, selected: Boolean, detail: String? = null, enabled: Boolean = true, onClick: () -> Unit,
+) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { this.selected = selected }
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -828,6 +860,17 @@ private fun OptionRow(label: String, selected: Boolean, detail: String? = null, 
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (selected) Text("✓", Modifier.padding(start = 8.dp).clearAndSetSemantics {}, color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@Composable
+private fun SeriesTrackAction(model: PhoneModel, status: PlayerStatus?, info: PlaybackInfo?) {
+    if (info?.canApplySeriesTracks == true) {
+        TextButton(
+            onClick = model::saveSeriesTracks,
+            enabled = status?.playing == true && !status.quality.changing && !model.busy,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) { Text("Apply to this series") }
     }
 }
 
@@ -872,7 +915,7 @@ private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
 private fun offsetLabel(value: Int) = "${if (value >= 0) "+" else "−"}${kotlin.math.abs(value)} ms"
 private fun speedLabel(speed: Double) = if (speed == 1.0) "Normal"
     else "${String.format(Locale.ROOT, "%.2f", speed).trimEnd('0').trimEnd('.')}×"
-private fun bitrate(bits: ULong) = String.format(Locale.ROOT, "%.1f Mbps", bits.toDouble() / 1_000_000)
+internal fun bitrate(bits: ULong) = String.format(Locale.ROOT, "%.1f Mbps", bits.toDouble() / 1_000_000)
 private fun metricNumber(value: Double) = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")
 private fun qualityLabel(quality: StreamQuality?): String {
     val label = when {

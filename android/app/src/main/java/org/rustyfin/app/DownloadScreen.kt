@@ -21,6 +21,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rustyfin.bridge.GridSize
 import org.rustyfin.bridge.SavedDownload
+import org.rustyfin.bridge.SeriesDownloads
+
+private enum class DownloadCategory(val label: String) {
+    ALL("All"), MOVIES("Movies"), SHOWS("Shows"),
+}
 
 private fun SavedDownload.groupId() = seriesId?.let { "show:$it" } ?: "title:${title.key.id}"
 private fun SavedDownload.groupName() = seriesName?.takeIf { seriesId != null } ?: title.name
@@ -28,16 +33,24 @@ private fun SavedDownload.description() = listOfNotNull(
     episode?.let { "S${season ?: 1} E$it" },
     edition?.takeUnless { it == quality },
     quality,
+    codec?.label(),
 ).joinToString(" · ")
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun DownloadScreen(model: PhoneModel) {
     var group by rememberSaveable(model.libraryProfile?.key) { mutableStateOf<String?>(null) }
+    var category by rememberSaveable(model.libraryProfile?.key) { mutableStateOf(DownloadCategory.ALL) }
     var remove by remember { mutableStateOf<SavedDownload?>(null) }
     val viewingLibrary = model.downloadSection == DownloadSection.LIBRARY
-    val groups = remember(model.savedDownloads) {
-        model.savedDownloads.filter { it.ready }.groupBy { it.groupId() }
+    val groups = remember(model.savedDownloads, category) {
+        model.savedDownloads.filter { download ->
+            download.ready && when (category) {
+                DownloadCategory.ALL -> true
+                DownloadCategory.MOVIES -> download.title.kind == "Movie"
+                DownloadCategory.SHOWS -> download.title.kind == "Episode"
+            }
+        }.groupBy { it.groupId() }
             .entries.sortedBy { it.value.first().groupName().lowercase() }
     }
     val opened = if (viewingLibrary) groups.firstOrNull { it.key == group }?.value else null
@@ -57,6 +70,15 @@ internal fun DownloadScreen(model: PhoneModel) {
                 text = { Text("Download activity") })
         }
         if (viewingLibrary && opened == null) {
+            FlowRow(
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DownloadCategory.entries.forEach { option ->
+                    FilterChip(selected = category == option, onClick = { category = option },
+                        label = { Text(option.label) })
+                }
+            }
             if (groups.isEmpty()) {
                 Text("No saved downloads", Modifier.padding(16.dp), color = Secondary)
             } else {
@@ -172,6 +194,11 @@ private fun DownloadRow(model: PhoneModel, download: SavedDownload, onRemove: ()
             if (transfer == null && download.destinationAvailable) {
                 TextButton(onClick = onRemove, enabled = !model.busy) { Text("Remove download") }
             }
+            if (download.automatic && download.ready) {
+                TextButton(onClick = { model.pinDownload(download) }, enabled = !model.busy) {
+                    Text(if (download.pinned) "Unpin" else "Keep offline")
+                }
+            }
         }
     }
     HorizontalDivider(color = Raised)
@@ -179,3 +206,33 @@ private fun DownloadRow(model: PhoneModel, download: SavedDownload, onRemove: ()
 
 internal fun SavedDownload.playLabel() =
     if (resumeSeconds > 0.0) "Resume offline at ${clock(resumeSeconds)}" else "Play offline"
+
+@Composable
+internal fun AutomaticDownloadsDialog(settings: SeriesDownloads, save: (SeriesDownloads) -> Unit, dismiss: () -> Unit) {
+    var limit by rememberSaveable { mutableIntStateOf(settings.limit.toInt()) }
+    var specials by rememberSaveable { mutableStateOf(settings.specials) }
+    var cleanup by rememberSaveable { mutableStateOf(settings.cleanupFinished) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Automatic downloads") },
+        text = {
+            Column {
+                ChoiceRow("Unwatched episodes to keep") {
+                    (listOf(0, 2, 3, 5) + settings.limit.toInt()).distinct().sorted().forEach { count ->
+                        FilterChip(selected = limit == count, onClick = { limit = count },
+                            label = { Text(if (count == 0) "Off" else count.toString()) })
+                    }
+                }
+                SettingsSwitch("Include specials", specials, limit > 0) { specials = it }
+                SettingsSwitch("Remove watched downloads after replacement", cleanup, limit > 0) { cleanup = it }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                save(SeriesDownloads(limit.toUInt(), specials, cleanup))
+                dismiss()
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
+}
