@@ -112,6 +112,7 @@ impl From<DownloadCodec> for TranscodeCodec {
 #[derive(Clone, Copy, uniffi::Enum)]
 pub enum DownloadRendition {
     Original,
+    SourceCompressed,
     P1080,
     P720,
 }
@@ -120,6 +121,7 @@ impl From<DownloadQuality> for DownloadRendition {
     fn from(quality: DownloadQuality) -> Self {
         match quality {
             DownloadQuality::Original => Self::Original,
+            DownloadQuality::SourceCompressed => Self::SourceCompressed,
             DownloadQuality::P1080 => Self::P1080,
             DownloadQuality::P720 => Self::P720,
         }
@@ -130,6 +132,7 @@ impl From<DownloadRendition> for DownloadQuality {
     fn from(rendition: DownloadRendition) -> Self {
         match rendition {
             DownloadRendition::Original => Self::Original,
+            DownloadRendition::SourceCompressed => Self::SourceCompressed,
             DownloadRendition::P1080 => Self::P1080,
             DownloadRendition::P720 => Self::P720,
         }

@@ -73,7 +73,7 @@ impl CastLoad {
             .subtitle
             .filter(|&index| index == -1 || source.subtitle_track(index).is_some());
         Ok(Self {
-            server_address: owner.server.clone(),
+            server_address: owner.server.trim_end_matches('/').to_owned(),
             user_id: owner.user.clone(),
             device_id,
             token,
@@ -263,7 +263,7 @@ mod tests {
             temp.path().join("cache").to_string_lossy().into_owned(),
             Box::new(vault),
         );
-        assert_eq!(client.restore().unwrap().unwrap().server, east_url);
+        assert_eq!(client.restore().unwrap().unwrap().server, format!("{east_url}/"));
         let key = TitleKey {
             origin,
             id: "colliding-id".into(),

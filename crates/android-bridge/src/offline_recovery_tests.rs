@@ -69,11 +69,11 @@ fn save_copy(profile: &Path, item: serde_json::Value, quality: DownloadQuality, 
 fn cold_start_recovers_unvisited_libraries_and_saved_rendition_checkpoints() {
     let data = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let record = serde_json::to_vec(&json!({
-        "server": format!("http://{}/", listener.local_addr().unwrap()),
+    let authority = format!("http://{}", listener.local_addr().unwrap());
+    let record = |server: &str| serde_json::to_vec(&json!({
+        "server": server,
         "device": "fixture", "user": "west", "token": "fixture"
-    }))
-    .unwrap();
+    })).unwrap();
     let optimized = json!({
         "Id": "alpha", "Name": "Alpha", "Type": "Movie", "ProductionYear": 2014,
         "RunTimeTicks": 1_200_000_000, "UserData": {"IsFavorite": true},
@@ -132,7 +132,7 @@ fn cold_start_recovers_unvisited_libraries_and_saved_rendition_checkpoints() {
             ).unwrap();
         }
     });
-    let (initial, profile) = restore(data.path(), &record);
+    let (initial, profile) = restore(data.path(), &record(&format!("{authority}/")));
     for library in BrowseLibrary::ALL {
         initial.cache_library(profile.key.clone(), library).unwrap();
     }
@@ -146,8 +146,10 @@ fn cold_start_recovers_unvisited_libraries_and_saved_rendition_checkpoints() {
     fixture.join().unwrap();
     drop(initial);
 
-    let (cold, restored) = restore(data.path(), &record);
+    let (cold, restored) = restore(data.path(), &record(&authority));
     let origin = restored.key;
+    assert_eq!(origin, profile.key);
+    assert_eq!(cold.owner(Some(&origin)).unwrap().profile_path().unwrap(), storage);
     assert_eq!(cold.connection_available(origin.clone()), Some(false));
     assert!(matches!(
         cold.cached_library(origin.clone()),
