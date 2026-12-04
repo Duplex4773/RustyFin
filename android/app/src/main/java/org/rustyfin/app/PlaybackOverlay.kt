@@ -30,9 +30,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -181,7 +178,7 @@ internal fun PlaybackOverlay(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // Keep the picture and fades edge-to-edge while placing controls outside the cutout.
+        // Keep the picture and header fade edge-to-edge while placing controls outside the cutout.
         val cutout = if (fullscreen) WindowInsets.displayCutout else WindowInsets(0, 0, 0, 0)
         val density = LocalDensity.current
         val direction = LocalLayoutDirection.current
@@ -390,7 +387,7 @@ internal fun PlaybackOverlay(
                 val placement = if (compactPictureHeight == null) Modifier.align(Alignment.BottomCenter)
                     else Modifier.align(Alignment.TopCenter).padding(top = compactPictureHeight)
                 TransportBar(
-                    model, status, info, duration, chapters, pane, fullscreen, transportInsets, ::openPane,
+                    model, status, info, duration, chapters, pane, transportInsets, ::openPane,
                     onSeekPreview = { timelinePreview = it },
                     modifier = placement.onSizeChanged { transportHeight = it.height },
                 )
@@ -467,7 +464,6 @@ private fun TransportBar(
     duration: Double,
     chapters: List<ChapterCue>,
     pane: PlayerPane?,
-    fullscreen: Boolean,
     contentInsets: WindowInsets,
     open: (PlayerPane) -> Unit,
     onSeekPreview: (SeekPreview?) -> Unit,
@@ -485,21 +481,8 @@ private fun TransportBar(
     val hasQueue = hasEpisodes || status?.queue?.isNotEmpty() == true
     val toolsWidth = (48 * (1 + listOf(hasAudioChoices, hasCaptions, hasChapters, hasQueue).count { it })).dp
 
-    val backdrop = if (fullscreen) Modifier.drawWithCache {
-        val fade = 24.dp.toPx()
-        val height = size.height + fade
-        val brush = Brush.verticalGradient(
-            0f to Color.Transparent,
-            fade / height to PlayerColors.title,
-            1f to PlayerColors.drawer,
-            startY = -fade,
-            endY = size.height,
-        )
-        onDrawBehind { drawRect(brush, topLeft = Offset(0f, -fade), size = Size(size.width, height)) }
-    } else Modifier
     Column(
         modifier.fillMaxWidth()
-            .then(backdrop)
             .windowInsetsPadding(contentInsets)
             .padding(start = 16.dp, end = 16.dp, top = 3.dp, bottom = 2.dp),
     ) {
