@@ -4,6 +4,7 @@ use super::{
 };
 
 mod ambient;
+mod letterbox;
 mod stream;
 use anyhow::{Result, ensure};
 use jni::{
@@ -388,12 +389,19 @@ impl PlayerShader {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PictureFraming {
+    Fit,
+    Fill,
+    CropBars,
+}
+
 #[derive(Clone, Copy, uniffi::Record)]
 pub struct PlaybackOptions {
     pub speed: f64,
     pub volume: f64,
     pub zoom: f64,
-    pub fill: bool,
+    pub framing: PictureFraming,
     pub audio_delay_ms: i32,
     pub subtitle_delay_ms: i32,
     pub shader: PlayerShader,
@@ -407,7 +415,7 @@ impl Default for PlaybackOptions {
             speed: 1.0,
             volume: 1.0,
             zoom: 1.0,
-            fill: false,
+            framing: PictureFraming::Fit,
             audio_delay_ms: 0,
             subtitle_delay_ms: 0,
             shader: PlayerShader::Off,
@@ -442,8 +450,9 @@ impl PlaybackOptions {
         if !native && self.zoom != old.zoom {
             mpv.set_numeric(NumericProperty::VideoZoom, self.zoom.log2())?;
         }
-        if !native && self.fill != old.fill {
-            mpv.set_number("panscan", if self.fill { 1.0 } else { 0.0 })?;
+        let fill = self.framing == PictureFraming::Fill;
+        if !native && fill != (old.framing == PictureFraming::Fill) {
+            mpv.set_number("panscan", if fill { 1.0 } else { 0.0 })?;
         }
         Ok(())
     }
@@ -551,6 +560,7 @@ struct Session {
     next: Option<Title>,
     queue: VecDeque<Title>,
     options: PlaybackOptions,
+    letterbox_crop: Option<String>,
     preview_sheet: Arc<Mutex<Option<PreviewSheet>>>,
     shader_directory: PathBuf,
     subtitle_size: u32,
@@ -872,6 +882,16 @@ impl Prepared {
         let output = VideoOutput::for_request(&request, native, hardware);
         let mut chapters = self.chapters.clone();
         chapters.sort_by_key(|chapter| chapter.start_position_ticks);
+        let mut options = options.unwrap_or_else(|| PlaybackOptions {
+            autoplay: self.playback_defaults.autoplay,
+            performance: self.playback_defaults.performance,
+            ..PlaybackOptions::default()
+        });
+        if options.framing == PictureFraming::CropBars {
+            // Each source can have different bars, even within a series.
+            options.framing = PictureFraming::Fit;
+            options.zoom = 1.0;
+        }
         Arc::new(Player(Mutex::new(Session {
             renderer: None,
             online: self.online.clone(),
@@ -893,11 +913,8 @@ impl Prepared {
             previous: self.previous.clone(),
             next: self.next.clone(),
             queue: queue.into(),
-            options: options.unwrap_or_else(|| PlaybackOptions {
-                autoplay: self.playback_defaults.autoplay,
-                performance: self.playback_defaults.performance,
-                ..PlaybackOptions::default()
-            }),
+            options,
+            letterbox_crop: None,
             preview_sheet: Arc::default(),
             shader_directory: PathBuf::from(shader_directory),
             subtitle_size: self.playback_defaults.subtitle_size,
@@ -1023,6 +1040,9 @@ impl Session {
             "Android could not initialize the selected libmpv output.",
         )?;
         action(resize(&renderer), "Could not size the playback surfaces.")?;
+        if let Some(crop) = &self.letterbox_crop {
+            action(renderer.property(c"video-crop", crop), "Could not restore the video crop.")?;
+        }
         action(
             self.options.apply(
                 PlaybackOptions::default(),
@@ -1180,10 +1200,21 @@ impl Player {
         options.volume = action(playback_volume(options.volume), "Invalid volume.")?;
         if session.output.is_native() {
             options.shader = PlayerShader::Off;
-            options.fill = false;
+            options.framing = PictureFraming::Fit;
             options.zoom = 1.0;
         }
         let old = session.options;
+        let framing_changed = options.framing != old.framing;
+        let crop = if framing_changed && options.framing == PictureFraming::CropBars {
+            let renderer = session.renderer.as_ref().filter(|_| session.rendered)
+                .ok_or_else(|| failure("Wait for a video frame before cropping the bars."))?;
+            Some(
+                action(letterbox::detect(renderer), "Could not read this video frame for cropping.")?
+                    .ok_or_else(|| failure("No clear top and bottom bars found. Try a brighter scene."))?,
+            )
+        } else {
+            None
+        };
         if options.shader != old.shader {
             action(
                 options.shader.install(&session.shader_directory),
@@ -1202,12 +1233,21 @@ impl Player {
                 applied.apply(previous, &renderer.0, native),
                 "Could not change the playback setting.",
             )?;
+            if framing_changed && (crop.is_some() || old.framing == PictureFraming::CropBars)
+                && let Err(error) = renderer.property(c"video-crop", crop.as_deref().unwrap_or(""))
+            {
+                let _ = previous.apply(applied, &renderer.0, native);
+                return action(Err(error), "Could not change the video crop.");
+            }
             if options.shader != old.shader {
                 action(
                     renderer.0.set_shader(options.shader.shared()),
                     "Could not change the shader.",
                 )?;
             }
+        }
+        if framing_changed {
+            session.letterbox_crop = crop;
         }
         session.options = options;
         Ok(())

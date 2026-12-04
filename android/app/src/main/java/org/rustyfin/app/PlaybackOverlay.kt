@@ -65,6 +65,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import org.rustyfin.bridge.ChapterCue
+import org.rustyfin.bridge.PictureFraming
 import org.rustyfin.bridge.PlaybackInfo
 import org.rustyfin.bridge.PlaybackOptions
 import org.rustyfin.bridge.PlayerShader
@@ -610,7 +611,11 @@ private fun PlaybackSheet(
                         PlayerPane.SETTINGS -> if (options != null) {
                             SettingRow(PlayerPane.SPEED.title, speedLabel(options.speed)) { open(PlayerPane.SPEED) }
                             if (!model.nativePlayback) {
-                                val framing = if (options.fill) "Fill" else "Fit"
+                                val framing = when (options.framing) {
+                                    PictureFraming.FIT -> "Fit"
+                                    PictureFraming.FILL -> "Fill"
+                                    PictureFraming.CROP_BARS -> "Crop bars"
+                                }
                                 val value = if (options.zoom == 1.0) framing else "$framing · ${percent(options.zoom)}"
                                 SettingRow(PlayerPane.FRAMING.title, value) {
                                     open(PlayerPane.FRAMING)
@@ -656,12 +661,19 @@ private fun PlaybackSheet(
                         }
                         PlayerPane.FRAMING -> if (options != null) {
                             Column(Modifier.selectableGroup()) {
-                                FramingOption("Fit", "Show the full frame at its original aspect ratio", !options.fill) {
-                                    model.playbackOptions { it.copy(fill = false, zoom = 1.0) }
+                                FramingOption("Fit", "Show the full frame at its original aspect ratio",
+                                    options.framing == PictureFraming.FIT) {
+                                    model.playbackOptions { it.copy(framing = PictureFraming.FIT, zoom = 1.0) }
                                     close()
                                 }
-                                FramingOption("Fill", "Crop the picture to fill the player", options.fill) {
-                                    model.playbackOptions { it.copy(fill = true, zoom = 1.0) }
+                                FramingOption("Fill", "Crop the picture to fill the player",
+                                    options.framing == PictureFraming.FILL) {
+                                    model.playbackOptions { it.copy(framing = PictureFraming.FILL, zoom = 1.0) }
+                                    close()
+                                }
+                                FramingOption("Crop bars", "Remove black bars above and below the picture",
+                                    options.framing == PictureFraming.CROP_BARS) {
+                                    model.playbackOptions { it.copy(framing = PictureFraming.CROP_BARS, zoom = 1.0) }
                                     close()
                                 }
                             }

@@ -25,6 +25,8 @@ mod offline;
 mod offline_recovery_tests;
 #[cfg(target_os = "android")]
 mod player;
+#[cfg(any(target_os = "android", test))]
+mod letterbox;
 mod updater;
 
 uniffi::setup_scaffolding!();

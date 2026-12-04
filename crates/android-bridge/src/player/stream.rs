@@ -266,6 +266,10 @@ impl Session {
         // Capture the latest playhead after the HTTP request. The existing report owner
         // stays active until the replacement presents a frame.
         self.detach_video(false);
+        if self.letterbox_crop.take().is_some() {
+            self.options.framing = super::PictureFraming::Fit;
+            self.options.zoom = 1.0;
+        }
         let (mut request, policy) = match stream {
             PlaybackRequest::Original(request) => (request, None),
             PlaybackRequest::ServerSdr(stream) => {

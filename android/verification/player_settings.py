@@ -69,7 +69,7 @@ def exercise(phone, fixture, images):
     phone.wait("Playback Settings")
     phone.wait("Fill")
     panel_row(phone, "Picture framing")
-    phone.click("150%")
+    panel_row(phone, "150%")
     phone.wait("Fill · 150%")
     panel_row(phone, "Shaders")
     phone.click("Sharpen")
