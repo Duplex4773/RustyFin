@@ -7,6 +7,8 @@ const SCROLL_DURATION: Duration = Duration::from_millis(165);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
     Page,
+    Settings,
+    SettingsSidebar,
     Shelf(ShelfKind),
     PlayerMenu(PlayerMenu),
     Lyrics,
@@ -224,7 +226,7 @@ impl Library {
         w: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let (surface, handle) = match self.player.as_ref().filter(|_| !self.controls.mini) {
+        let primary = match self.player.as_ref().filter(|_| !self.controls.mini) {
             Some(p) if p.panel_open => (
                 Surface::PlayerMenu(self.controls.menu),
                 self.menu_focus.scroll.clone(),
@@ -234,10 +236,26 @@ impl Library {
                 self.state.wheel_motion = None;
                 return None;
             }
-            None => (Surface::Page, self.state.page_scroll()),
+            None => self
+                .settings_overlay
+                .as_ref()
+                .filter(|_| self.adding_connection.is_none())
+                .map_or_else(
+                    || (Surface::Page, self.state.page_scroll()),
+                    |overlay| (Surface::Settings, overlay.scroll.clone()),
+                ),
         };
+        let sidebar = self
+            .settings_overlay
+            .as_ref()
+            .filter(|_| self.adding_connection.is_none() && primary.0 == Surface::Settings)
+            .map(|overlay| (Surface::SettingsSidebar, overlay.sidebar_scroll.clone()));
+        let surfaces = [Some(primary), sidebar];
         if let Some(mut motion) = self.state.wheel_motion.take()
-            && motion.surface == surface
+            && let Some((_, handle)) = surfaces
+                .iter()
+                .flatten()
+                .find(|(surface, _)| *surface == motion.surface)
             && motion.position == handle.offset().y
         {
             let moving = motion.advance(
@@ -257,23 +275,31 @@ impl Library {
             canvas(
                 |_, _, _| (),
                 move |_, _, w, _| {
-                    let mut before = px(0.);
+                    let mut before = [px(0.); 2];
                     // The root is painted before the scroll containers. Observe the offset
                     // around GPUI's wheel dispatch so its hit testing selects the recipient,
                     // including when a popup or the alphabet rail owns the gesture.
                     w.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
-                        let offset = handle.offset().y;
                         if phase == DispatchPhase::Capture {
-                            before = offset;
-                        } else if offset != before
-                            || (event.delta.precise() && handle.bounds().contains(&event.position))
+                            for (index, (_, handle)) in surfaces.iter().flatten().enumerate() {
+                                before[index] = handle.offset().y;
+                            }
+                        } else if let Some((index, (surface, handle))) = surfaces
+                            .iter()
+                            .flatten()
+                            .enumerate()
+                            .find(|(index, (_, handle))| {
+                                handle.offset().y != before[*index]
+                                    || (event.delta.precise()
+                                        && handle.bounds().contains(&event.position))
+                            })
                         {
                             let _ = view.update(cx, |s, cx| {
                                 s.state.wheel_input(
-                                    surface,
-                                    &handle,
+                                    *surface,
+                                    handle,
                                     event.delta,
-                                    before,
+                                    before[index],
                                     Instant::now(),
                                     animations_enabled(cx),
                                 );

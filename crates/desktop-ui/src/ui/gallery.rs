@@ -191,7 +191,8 @@ impl Library {
 
     pub(super) fn sync_gallery(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let active = self.gallery.session.is_some();
-        let auto = self.prefs.appearance.gallery_mode != GalleryMode::Off
+        let auto = self.settings_overlay.is_none()
+            && self.prefs.appearance.gallery_mode != GalleryMode::Off
             && matches!(
                 self.state.screen,
                 Screen::Discover | Screen::Library(..) | Screen::Detail(..)
@@ -227,7 +228,8 @@ impl Library {
             if session.step(now, &self.artwork, scrolling::animations_enabled(cx)) {
                 cx.notify();
             }
-        } else if self.gallery_available(w, cx)
+        } else if self.settings_overlay.is_none()
+            && self.gallery_available(w, cx)
             && now.duration_since(*self.gallery.idle_since.get_or_insert(now)) >= IDLE_DELAY
         {
             self.gallery.input();

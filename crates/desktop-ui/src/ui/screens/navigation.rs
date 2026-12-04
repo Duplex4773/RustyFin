@@ -481,80 +481,69 @@ impl Library {
         let profiles_label = connection
             .as_ref()
             .map_or_else(|| "Profiles".into(), |(_, label)| label.clone());
-        let mut utilities = style.group();
-        for link in [
-            Link::new(
-                "Search",
-                "nav/search",
-                Screen::Search(String::new()),
-                matches!(section, Screen::Search(_)),
-            ),
-            Link::new(
-                "Download activity",
+        let search = Link::new(
+            "Search",
+            "nav/search",
+            Screen::Search(String::new()),
+            matches!(section, Screen::Search(_)),
+        )
+        .button("nav/search".into(), button_height, false, style, cx);
+        let mut utilities = style
+            .group()
+            .child(accessibility::focus(search, &self.search_link_focus));
+        let button = nav_button("nav-downloads".into(), button_height, false, style)
+            .child(svg_icon(
                 DOWNLOAD_ICON,
-                Screen::Downloads,
-                downloaded,
-            ),
-            Link::new(
-                "Settings",
-                "nav/settings",
-                Screen::Settings(SettingsPage::Overview),
-                matches!(section, Screen::Settings(page) if *page != SettingsPage::Profiles),
-            ),
-            Link::new(
-                profiles_label,
-                "nav/profiles",
-                Screen::Settings(SettingsPage::Profiles),
-                matches!(section, Screen::Settings(SettingsPage::Profiles)),
-            ),
-        ] {
-            if matches!(link.screen, Screen::Downloads) {
-                let button = nav_button("nav-downloads".into(), button_height, false, style)
-                    .child(svg_icon(
-                        DOWNLOAD_ICON,
-                        nav_size.scale(ICON_SIZE),
-                        if self.downloads.activity_open {
-                            TEXT
-                        } else {
-                            BODY
-                        },
-                    ))
-                    .when(self.downloads.active.is_some(), |b| {
-                        b.child(
-                            div()
-                                .absolute()
-                                .right(px(nav_size.scale(6.)))
-                                .bottom(px(nav_size.scale(7.)))
-                                .size(px(nav_size.scale(7.)))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(rgb(0x17181c))
-                                .bg(rgb(0xa7d5c7)),
-                        )
-                    });
-                let button = if self.downloads.activity_open {
-                    accessibility::button(button, link.name, None, false)
+                nav_size.scale(ICON_SIZE),
+                if self.downloads.activity_open {
+                    TEXT
                 } else {
-                    tip(button, link.name)
-                };
-                utilities = utilities.child(
-                    self.download_activity_trigger(accessibility::keyboard_focus(button, cx), cx),
-                );
-                continue;
-            }
-            let connection_dot = connection.as_ref().and_then(|(status, _)| {
-                (link.glyph == "nav/profiles").then_some(if *status == "Connected" {
-                    0xa7d5c7
-                } else {
-                    META
-                })
+                    BODY
+                },
+            ))
+            .when(self.downloads.active.is_some(), |b| {
+                b.child(
+                    div()
+                        .absolute()
+                        .right(px(nav_size.scale(6.)))
+                        .bottom(px(nav_size.scale(7.)))
+                        .size(px(nav_size.scale(7.)))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(0x17181c))
+                        .bg(rgb(0xa7d5c7)),
+                )
             });
-            utilities = utilities.child(
-                link.button(link.glyph.into(), button_height, false, style, cx)
-                    .when(matches!(link.screen, Screen::Search(_)), |b| {
-                        accessibility::focus(b, &self.search_link_focus)
-                    })
-                    .when_some(connection_dot, |b, dot| {
+        let button = if self.downloads.activity_open {
+            accessibility::button(button, "Download activity", None, false)
+        } else {
+            tip(button, "Download activity")
+        };
+        utilities = utilities
+            .child(self.download_activity_trigger(accessibility::keyboard_focus(button, cx), cx));
+        for (page, glyph, label) in [
+            (
+                SettingsPage::VideoQuality,
+                "nav/settings",
+                "Settings".to_owned(),
+            ),
+            (SettingsPage::Profiles, "nav/profiles", profiles_label),
+        ] {
+            let active = self.settings_overlay.as_ref().is_some_and(|overlay| {
+                (overlay.page.category() == SettingsPage::Profiles)
+                    == (page == SettingsPage::Profiles)
+            });
+            let button = nav_button(glyph.into(), button_height, active, style)
+                .child(svg_icon(
+                    glyph,
+                    nav_size.scale(ICON_SIZE),
+                    if active { TEXT } else { BODY },
+                ))
+                .when_some(
+                    connection
+                        .as_ref()
+                        .filter(|_| page == SettingsPage::Profiles),
+                    |b, (status, _)| {
                         b.child(
                             div()
                                 .absolute()
@@ -564,9 +553,28 @@ impl Library {
                                 .rounded_full()
                                 .border_1()
                                 .border_color(rgb(0x17181c))
-                                .bg(rgb(dot)),
+                                .bg(rgb(if *status == "Connected" {
+                                    0xa7d5c7
+                                } else {
+                                    META
+                                })),
                         )
-                    }),
+                    },
+                );
+            // A tooltip from the launcher would sit above the modal after opening.
+            let button = if self.settings_overlay.is_some() {
+                accessibility::button(button, label, None, false)
+            } else {
+                tip(button, label)
+            };
+            let launcher = self
+                .state
+                .settings_nav
+                .scope(glyph.into(), cx)
+                .tab_stop(true);
+            utilities = utilities.child(
+                accessibility::focus(button, &launcher)
+                    .on_click(cx.listener(move |s, _, w, cx| s.open_settings(page, w, cx))),
             );
         }
         // Programmatic keyboard/Back scrolls can settle in prepaint, after render read the handle.

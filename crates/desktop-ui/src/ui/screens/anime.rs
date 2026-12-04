@@ -2,7 +2,7 @@ use super::*;
 use crate::anilist::{Feed, Update};
 
 impl Library {
-    pub(super) fn anime_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn anime_settings(&self, in_settings: bool, cx: &mut Context<Self>) -> Div {
         let signed = self.anime.viewer.is_some();
         let mut form = div()
             .max_w(px(640.))
@@ -19,12 +19,25 @@ impl Library {
                     14.,
                     MUTED,
                 ))
-                .child(self.settings_input(&self.anime.app_id, "AniList application ID", false, cx))
+                .child(self.settings_input(
+                    &self.anime.app_id,
+                    "AniList application ID",
+                    false,
+                    in_settings,
+                    cx,
+                ))
                 .child(
-                    self.service_button(cx, "anime-auth", "Authorize PIN application", None, false)
-                        .on_click(cx.listener(|s, _, _, cx| s.authorize_anime(cx))),
+                    self.service_button(
+                        cx,
+                        "anime-auth",
+                        "Authorize PIN application",
+                        None,
+                        false,
+                        in_settings,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| s.authorize_anime(cx))),
                 )
-                .child(self.settings_input(&self.anime.pin, "AniList PIN", true, cx));
+                .child(self.settings_input(&self.anime.pin, "AniList PIN", true, in_settings, cx));
         }
         if signed {
             let on = self.prefs.anime_sync;
@@ -39,6 +52,7 @@ impl Library {
                     },
                     None,
                     on,
+                    in_settings,
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.prefs.anime_sync = !s.prefs.anime_sync;
@@ -57,6 +71,7 @@ impl Library {
                 },
                 None,
                 signed,
+                in_settings,
             )
             .on_click(cx.listener(|s, _, w, cx| s.pair_anime(w, cx))),
         )

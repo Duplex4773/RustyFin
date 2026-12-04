@@ -42,7 +42,7 @@ pub(super) use search::{SearchState, search_grid};
 pub(super) use updates::UpdateState;
 mod similar;
 pub(super) use settings::SettingsPage;
-pub(super) use settings_navigation::SettingsNavigation;
+pub(super) use settings_navigation::{SettingsNavigation, SettingsOverlay};
 mod player_chrome;
 pub(super) use player_chrome::PREVIEW_WIDTH;
 #[cfg(target_os = "linux")]
@@ -1534,6 +1534,58 @@ impl Library {
     }
 }
 
+impl Library {
+    fn action_notice(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.message.is_empty() {
+            return None;
+        }
+        let failed = self
+            .failed_action
+            .as_ref()
+            .filter(|action| action.applies_to(&self.message));
+        Some(
+            div()
+                .relative()
+                .bg(rgb(0x30292c))
+                .px_4()
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(label(self.message.clone(), 14., 0xffdfdb).flex_1())
+                .children(accessibility::status(&self.message))
+                .when(
+                    crate::player::PLAYBACK_CAPS.display_controls
+                        && failed.is_some_and(|action| action.offer_display_settings),
+                    |d| {
+                        d.child(
+                            pill(
+                                "hdr-settings-error",
+                                "Windows display settings",
+                                None,
+                                false,
+                            )
+                            .on_click(|_, _, cx| cx.open_url("ms-settings:display")),
+                        )
+                    },
+                )
+                .when(failed.is_some() && !self.busy, |d| {
+                    d.child(
+                        pill("retry-action", "Retry", Some(REFRESH), false)
+                            .on_click(cx.listener(|s, _, w, cx| s.retry_notice(w, cx))),
+                    )
+                })
+                .child(
+                    glyph_button("Dismiss", "\u{e711}").on_click(cx.listener(|s, _, _, cx| {
+                        s.message.clear();
+                        s.failed_action = None;
+                        cx.notify();
+                    })),
+                ),
+        )
+    }
+}
+
 impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         scrolling::apply_motion_preference(self.prefs.appearance.reduce_motion, cx);
@@ -1552,10 +1604,11 @@ impl Render for Library {
             self.restore_view(NavigationDirection::Back, w, cx);
         }
         self.sync_theme_media(w, cx);
-        if matches!(
-            self.state.screen,
-            Screen::Settings(SettingsPage::VideoQuality)
-        ) && self.custom_mpv.enabled
+        if self
+            .settings_overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.page == SettingsPage::VideoQuality)
+            && self.custom_mpv.enabled
             && self.custom_mpv_editor.is_none()
         {
             self.custom_mpv_editor = Some(cx.new(|cx| {
@@ -1848,7 +1901,6 @@ impl Render for Library {
                 Screen::Library(tab, q) => self.browse(*tab, q, w, cx),
                 Screen::Search(term) => self.search_view(term, w, cx),
                 Screen::Live(_) | Screen::Guide(_) | Screen::Timers(_) => self.live_view(cx),
-                Screen::Settings(page) => self.settings(*page, w, cx),
                 Screen::Explore | Screen::ExploreTitle(_) => self.explore_view(cx),
                 Screen::Anime | Screen::AnimeTitle(_) => self.anime_view(cx),
                 Screen::Copies { item, action } => self.copy_picker(item, *action, cx),
@@ -1933,52 +1985,17 @@ impl Render for Library {
             self.player.as_ref().filter(|p| p.audio_only && !connecting),
             |r, p| r.child(self.mini_player(p, cx)),
         )
-        .when(!connecting && !self.message.is_empty(), |d| {
-            let failed = self
-                .failed_action
-                .as_ref()
-                .filter(|action| action.applies_to(&self.message));
-            d.child(
-                div()
-                    .relative()
-                    .bg(rgb(0x30292c))
-                    .px_4()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(label(self.message.clone(), 14., 0xffdfdb).flex_1())
-                    .children(accessibility::status(&self.message))
-                    .when(
-                        crate::player::PLAYBACK_CAPS.display_controls
-                            && failed.is_some_and(|action| action.offer_display_settings),
-                        |d| {
-                            d.child(
-                                pill(
-                                    "hdr-settings-error",
-                                    "Windows display settings",
-                                    None,
-                                    false,
-                                )
-                                .on_click(|_, _, cx| cx.open_url("ms-settings:display")),
-                            )
-                        },
-                    )
-                    .when(failed.is_some() && !self.busy, |d| {
-                        d.child(
-                            pill("retry-action", "Retry", Some(REFRESH), false)
-                                .on_click(cx.listener(|s, _, w, cx| s.retry_notice(w, cx))),
-                        )
-                    })
-                    .child(glyph_button("Dismiss", "\u{e711}").on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.message.clear();
-                            s.failed_action = None;
-                            cx.notify();
-                        },
-                    ))),
-            )
+        .children(if connecting || self.settings_overlay.is_some() {
+            None
+        } else {
+            self.action_notice(cx)
         })
+        .children(
+            self.settings_overlay
+                .as_ref()
+                .filter(|_| !connecting)
+                .map(|overlay| self.settings_panel(overlay, w, cx)),
+        )
     }
 }
 

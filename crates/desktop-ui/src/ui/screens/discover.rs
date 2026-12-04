@@ -199,7 +199,7 @@ impl Library {
             cx,
         )
         .on_click(cx.listener(|s, _, w, cx| {
-            s.navigate(Screen::Settings(SettingsPage::Home), w, cx);
+            s.open_settings(SettingsPage::Home, w, cx);
         }))
     }
 

@@ -49,7 +49,6 @@ use gpui_component::{
     input::{Input, InputEvent, InputState, TextareaState},
     notification::Notification,
 };
-use screens::SettingsPage;
 use std::time::{Duration, Instant};
 
 actions!(rustyfin, [NextPlayerControl, PreviousPlayerControl]);
@@ -76,7 +75,6 @@ enum Screen {
     Library(Tab, CatalogQuery),
     Search(String),
     Detail(Box<Item>, Option<String>),
-    Settings(SettingsPage),
     Downloads,
     DownloadedTitle(Box<Item>),
     Explore,
@@ -288,6 +286,7 @@ pub struct Library {
     search_delay: Option<Task<()>>,
     next_search_request: u64,
     state: ViewState,
+    settings_overlay: Option<screens::SettingsOverlay>,
     history: history::History,
     return_fade: Option<LibraryReturn>,
     cover_return: Option<screens::CoverReturn>,
@@ -502,6 +501,7 @@ impl Library {
             search_delay: None,
             next_search_request: 0,
             state: ViewState::new(Screen::Discover),
+            settings_overlay: None,
             history: Default::default(),
             return_fade: None,
             cover_return: None,
@@ -1009,6 +1009,7 @@ impl Library {
         self.failed_action = None;
         self.rebind = None;
         self.server = None;
+        self.settings_overlay = None;
         self.adding_connection = None;
         self.explore = Explore::new(window, cx);
         self.services = services::Services::new(window, cx);
@@ -1094,6 +1095,7 @@ impl Library {
     }
 
     fn navigate(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_overlay = None;
         self.leave_view(window, cx);
         let profile = self
             .server
@@ -1120,6 +1122,10 @@ impl Library {
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.adding_connection.is_some() {
             self.end_add_connection(window, cx);
+            return;
+        }
+        if self.settings_overlay.is_some() {
+            self.back_settings(window, cx);
             return;
         }
         if self.state.organizer.take().is_some() {
@@ -1284,12 +1290,6 @@ impl Library {
             Screen::Discover if self.offline.checked && !self.is_offline(None) => {
                 self.load_home(window, cx)
             }
-            Screen::Settings(SettingsPage::Display | SettingsPage::VideoQuality)
-                if crate::player::PLAYBACK_CAPS.display_controls =>
-            {
-                self.read_display(window, cx)
-            }
-            Screen::Settings(_) => cx.notify(),
             Screen::Explore => self.load_explore(window, cx),
             Screen::ExploreTitle(entry) => self.load_explore_title(*entry, window, cx),
             Screen::Anime => self.load_anime(window, cx),
@@ -2670,6 +2670,10 @@ impl Library {
                 self.end_add_connection(window, cx);
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.settings_overlay.is_some() {
+            self.settings_overlay_key(key, window, cx);
             return;
         }
         if self.state.organizer.is_some() {

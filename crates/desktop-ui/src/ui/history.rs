@@ -15,7 +15,6 @@ impl Screen {
             | (Self::Anime, Self::Anime) => true,
             (Self::Library(at, aq), Self::Library(bt, bq)) => at == bt && aq == bq,
             (Self::Search(a), Self::Search(b)) => a == b,
-            (Self::Settings(a), Self::Settings(b)) => a == b,
             (Self::Live(a), Self::Live(b)) | (Self::Timers(a), Self::Timers(b)) => a == b,
             (Self::AnimeTitle(a), Self::AnimeTitle(b)) => a == b,
             (Self::ExploreTitle(a), Self::ExploreTitle(b)) => {
@@ -141,6 +140,15 @@ impl Library {
         if self.adding_connection.is_some() {
             if direction == NavigationDirection::Back {
                 self.end_add_connection(w, cx);
+            }
+            return;
+        }
+        if self.settings_overlay.is_some() {
+            if direction == NavigationDirection::Back
+                && self.popup_menu.is_none()
+                && !w.has_active_dialog(cx)
+            {
+                self.back_settings(w, cx);
             }
             return;
         }

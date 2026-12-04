@@ -1,5 +1,5 @@
 use super::{
-    settings::{group, section_stack, settings_columns, toggle},
+    settings::{group, section_stack, toggle},
     *,
 };
 use crate::{
@@ -70,7 +70,7 @@ impl Library {
         )
     }
 
-    pub(super) fn playback_settings(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn playback_settings(&self, cx: &mut Context<Self>) -> Div {
         let rewind = self.preference_choices(
             "resume-rewind",
             &self.prefs.playback.resume_rewind,
@@ -84,7 +84,7 @@ impl Library {
             |s, value| s.playback.resume_rewind = value,
             cx,
         );
-        let behaviour = group()
+        group()
             .child(self.preference_toggle(
                 "Play next episode",
                 "Continue automatically when an episode ends.",
@@ -103,40 +103,10 @@ impl Library {
                 "Resume rewind",
                 "Replay the last few seconds when reopening a video.",
                 rewind,
-            ));
-        let options = group()
-            .child(self.category(
-                SettingsPage::VideoQuality,
-                VIDEO,
-                "Hardware decoding, Jellyfin transcoding and scaling",
-                cx,
             ))
-            .child(self.category(
-                SettingsPage::Streaming,
-                "\u{e9d9}",
-                "Remote bitrate limit and read-ahead buffer",
-                cx,
-            ))
-            .child(self.category(
-                SettingsPage::Tracks,
-                "\u{e8d6}",
-                "Audio output, passthrough and subtitle appearance",
-                cx,
-            ));
-        settings_columns(
-            wide,
-            self.settings_section("Playback behaviour", behaviour, cx),
-            self.settings_section("Playback options", options, cx),
-        )
     }
 
-    pub(super) fn video_quality_settings(&self, wide: bool, cx: &mut Context<Self>) -> Div {
-        let codecs = group().child(self.category(
-            SettingsPage::Codecs,
-            VIDEO,
-            "View supported decoding profiles by GPU",
-            cx,
-        ));
+    pub(super) fn video_quality_settings(&self, cx: &mut Context<Self>) -> Div {
         let transcode = group()
             .child(self.preference_toggle(
                 "Transcode above display resolution",
@@ -171,34 +141,38 @@ impl Library {
                 ),
             ));
         let scaling = self.scaling_settings(cx);
-        let first = section_stack()
-            .child(self.settings_section("Hardware decoding", codecs, cx))
+        let video = section_stack()
+            .child(self.settings_section("Decoding and scaling", scaling, cx))
             .child(self.settings_section("Jellyfin transcoding", transcode, cx));
-        let second = section_stack().child(self.settings_section("mpv scaling", scaling, cx));
         #[cfg(windows)]
-        let second = {
+        let video = {
             let display = self.video_output_settings(cx);
-            second.child(self.settings_section("Display output", display, cx))
+            video.child(self.settings_section("Display output", display, cx))
         };
         let custom = self.custom_mpv_settings(cx);
-        section_stack()
-            .child(settings_columns(wide, first, second))
-            .child(self.settings_section("Custom mpv settings", custom, cx))
+        video.child(self.settings_section("Custom mpv settings", custom, cx))
     }
 
     fn scaling_settings(&self, cx: &mut Context<Self>) -> Div {
         let selected = self.prefs.video.mpv.scaling;
-        let settings = group().child(setting_choices(
-            "Scaling quality",
-            selected.description(),
-            self.preference_choices(
-                "scaling-quality",
-                &selected,
-                ScalingQuality::ALL.map(|preset| (preset, preset.label())),
-                |s, value| s.video.mpv.scaling = value,
+        let settings = group()
+            .child(self.category(
+                SettingsPage::Codecs,
+                VIDEO,
+                "View supported decoding profiles by GPU",
                 cx,
-            ),
-        ));
+            ))
+            .child(setting_choices(
+                "Scaling quality",
+                selected.description(),
+                self.preference_choices(
+                    "scaling-quality",
+                    &selected,
+                    ScalingQuality::ALL.map(|preset| (preset, preset.label())),
+                    |s, value| s.video.mpv.scaling = value,
+                    cx,
+                ),
+            ));
         let overrides =
             control_choices().children(selected.overrides().iter().map(|(key, value)| {
                 label(format!("{key}={value}"), 13., BODY)
@@ -284,7 +258,7 @@ impl Library {
             ))
     }
 
-    pub(super) fn streaming_settings(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn streaming_settings(&self, cx: &mut Context<Self>) -> Div {
         let limits = std::iter::once(None).chain(
             [80_000_000, 40_000_000]
                 .into_iter()
@@ -321,14 +295,12 @@ impl Library {
                 cx,
             ),
         ));
-        settings_columns(
-            wide,
-            self.settings_section("Remote streaming", bitrate, cx),
-            self.settings_section("Playback buffer", buffer, cx),
-        )
+        section_stack()
+            .child(self.settings_section("Remote streaming", bitrate, cx))
+            .child(self.settings_section("Playback buffer", buffer, cx))
     }
 
-    pub(super) fn track_settings(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn track_settings(&self, cx: &mut Context<Self>) -> Div {
         let audio = group()
             .when(crate::player::PLAYBACK_CAPS.audio_endpoints, |d| {
                 d.child(self.audio_output_settings(cx))
@@ -398,11 +370,9 @@ impl Library {
                     cx,
                 ),
             ));
-        settings_columns(
-            wide,
-            self.settings_section("Audio", audio, cx),
-            self.settings_section("Subtitles", captions, cx),
-        )
+        section_stack()
+            .child(self.settings_section("Audio", audio, cx))
+            .child(self.settings_section("Subtitles", captions, cx))
     }
 
     fn audio_output_settings(&self, cx: &Context<Self>) -> Div {

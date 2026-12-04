@@ -14,10 +14,10 @@ impl Library {
             "Share playback activity"
         };
         let ratings = self
-            .service_button(cx, "mdblist", ratings_label, None, linked)
+            .service_button(cx, "mdblist", ratings_label, None, linked, true)
             .on_click(cx.listener(|s, _, w, cx| s.connect_ratings(w, cx)));
         let presence = self
-            .service_button(cx, "discord", presence_label, None, sharing)
+            .service_button(cx, "discord", presence_label, None, sharing, true)
             .on_click(cx.listener(|s, _, w, cx| s.connect_discord(w, cx)));
         let mut panel = div()
             .p_4()
@@ -28,7 +28,13 @@ impl Library {
             .gap_2()
             .child(title("MDBList ratings", 18.))
             .when(!linked, |d| {
-                d.child(self.settings_input(&self.services.mdb_input, "MDBList API key", true, cx))
+                d.child(self.settings_input(
+                    &self.services.mdb_input,
+                    "MDBList API key",
+                    true,
+                    true,
+                    cx,
+                ))
             })
             .child(ratings)
             .child(title("Discord Rich Presence", 18.));
@@ -40,12 +46,13 @@ impl Library {
                     &self.services.discord_input,
                     "Discord application ID",
                     false,
+                    true,
                     cx,
                 ));
         }
         panel.child(presence)
     }
-    pub(super) fn seerr_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn seerr_settings(&self, in_settings: bool, cx: &mut Context<Self>) -> Div {
         let mut panel = div()
             .p_4()
             .max_w(px(640.))
@@ -56,8 +63,15 @@ impl Library {
             .child(title("Seerr", 18.));
         if self.explore.client.is_some() {
             return panel.child(
-                self.service_button(cx, "disconnect-seerr", "Disconnect Seerr", None, false)
-                    .on_click(cx.listener(|s, _, w, cx| s.disconnect_seerr(w, cx))),
+                self.service_button(
+                    cx,
+                    "disconnect-seerr",
+                    "Disconnect Seerr",
+                    None,
+                    false,
+                    in_settings,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.disconnect_seerr(w, cx))),
             );
         }
         panel = panel
@@ -66,11 +80,24 @@ impl Library {
                 14.,
                 MUTED,
             ))
-            .child(self.settings_input(&self.explore.address, "Seerr server address", false, cx))
-            .child(self.settings_input(&self.explore.key, "Seerr API key", true, cx))
+            .child(self.settings_input(
+                &self.explore.address,
+                "Seerr server address",
+                false,
+                in_settings,
+                cx,
+            ))
+            .child(self.settings_input(&self.explore.key, "Seerr API key", true, in_settings, cx))
             .child(
-                self.service_button(cx, "connect-seerr", "Connect Seerr", None, true)
-                    .on_click(cx.listener(|s, _, w, cx| s.connect_seerr(w, cx))),
+                self.service_button(
+                    cx,
+                    "connect-seerr",
+                    "Connect Seerr",
+                    None,
+                    true,
+                    in_settings,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.connect_seerr(w, cx))),
             );
         panel
     }
@@ -88,7 +115,7 @@ impl Library {
             return div()
                 .flex_1()
                 .min_w_0()
-                .child(body.child(self.seerr_settings(cx)));
+                .child(body.child(self.seerr_settings(false, cx)));
         }
         if let Some(selected) = &self.explore.selected {
             let mut form = div()

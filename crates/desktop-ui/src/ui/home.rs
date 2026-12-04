@@ -9,6 +9,7 @@ impl Library {
             && scrolling::animations_enabled(cx)
             && w.is_window_active()
             && self.popup_menu.is_none()
+            && self.settings_overlay.is_none()
             && !self.keyboard
             && !self.hero_focus.contains_focused(w, cx)
             && matches!(self.state.screen, Screen::Discover)

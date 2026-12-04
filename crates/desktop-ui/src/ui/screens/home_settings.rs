@@ -1,5 +1,5 @@
 use super::{
-    settings::{group, section_stack, settings_columns, toggle},
+    settings::{group, section_stack, toggle},
     *,
 };
 
@@ -19,6 +19,21 @@ impl Library {
         let prefs = &self.prefs.home.featured;
         let choices = || div().flex().flex_wrap().gap_2();
         let mut controls = group()
+            .child(
+                self.settings_row(
+                    cx,
+                    "rotation",
+                    "\u{e91b}",
+                    "Rotate featured titles",
+                    "Cycle through featured titles on Discover",
+                    toggle(self.rotate),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if s.update_settings(cx, |settings| settings.rotate = !settings.rotate) {
+                        s.dwell.reset();
+                    }
+                })),
+            )
             .child(
                 label(
                     "Choose any combination. Turn all three off to hide the banner.",
@@ -293,7 +308,7 @@ impl Library {
         self.focus_page_button(kind.title(), w, cx);
     }
 
-    pub(super) fn home_settings(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn home_settings(&self, cx: &mut Context<Self>) -> Div {
         let layout = &self.prefs.home.layout;
         let order = self.home_shelf_order();
         let mut shelves = group();
@@ -548,16 +563,11 @@ impl Library {
                 cx,
             ));
         }
-        div()
-            .w_full()
-            .child(label("Changes apply to this profile.", 14., META).mb_4())
-            .child(settings_columns(
-                wide,
-                section_stack()
-                    .child(self.settings_section("Discover recommendations", modes, cx))
-                    .child(self.settings_section("Shelves", shelves, cx))
-                    .child(reset),
-                shortcuts,
-            ))
+        section_stack()
+            .child(label("Changes apply to this profile.", 14., META))
+            .child(self.settings_section("Discover recommendations", modes, cx))
+            .child(shortcuts)
+            .child(self.settings_section("Shelves", shelves, cx))
+            .child(reset)
     }
 }

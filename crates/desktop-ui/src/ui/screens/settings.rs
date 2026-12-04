@@ -2,10 +2,13 @@ use super::*;
 use crate::preferences::{
     AppearancePreferences, ArtworkColourIntensity, FeaturedBackground, GalleryMode,
 };
+use gpui_component::{
+    FocusTrapElement as _,
+    scroll::{Scrollbar, ScrollbarMode},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum SettingsPage {
-    Overview,
     Playback,
     Appearance,
     VideoQuality,
@@ -17,13 +20,16 @@ pub(in crate::ui) enum SettingsPage {
     Profiles,
     Shortcuts,
     Home,
+    Downloads,
+    Backup,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Updates,
 }
 
 impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
-            Self::Overview => "Settings",
-            Self::Playback => "Video playback",
+            Self::Playback => "Playback behaviour",
             Self::Appearance => "Appearance",
             Self::VideoQuality => "Video quality",
             Self::Streaming => "Streaming and buffer",
@@ -34,14 +40,90 @@ impl SettingsPage {
             Self::Profiles => "Profiles",
             Self::Shortcuts => "Video player controls",
             Self::Home => "Customise Home",
+            Self::Downloads => "Downloads",
+            Self::Backup => "Settings backup",
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Self::Updates => "App updates",
+        }
+    }
+
+    pub(super) fn category(self) -> Self {
+        match self {
+            Self::Playback
+            | Self::Streaming
+            | Self::Tracks
+            | Self::Codecs
+            | Self::Display
+            | Self::Shortcuts => Self::VideoQuality,
+            Self::Backup => Self::Profiles,
+            page => page,
+        }
+    }
+
+    pub(super) fn sidebar_target(self) -> (&'static str, usize) {
+        match self {
+            Self::Codecs => ("settings-sub", Self::VideoQuality as usize),
+            Self::VideoQuality
+            | Self::Playback
+            | Self::Tracks
+            | Self::Streaming
+            | Self::Shortcuts
+            | Self::Display
+            | Self::Backup => ("settings-sub", self as usize),
+            page => ("settings-main", page as usize),
         }
     }
 }
 
-pub(super) fn group() -> Div {
-    glass_panel(div())
-        .flex_none()
+const SETTINGS_GLASS: u32 = (SURFACE << 8) | 0xe2;
+const SETTINGS_SIDEBAR: u32 = (BG << 8) | 0x78;
+const SIDEBAR_ACCENT: u32 = 0xa7d5c7;
+const PLAYBACK_PAGES: &[SettingsPage] = &[
+    SettingsPage::VideoQuality,
+    SettingsPage::Playback,
+    SettingsPage::Tracks,
+    SettingsPage::Streaming,
+    SettingsPage::Shortcuts,
+    SettingsPage::Display,
+];
+
+fn settings_card() -> Div {
+    div()
         .w_full()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(rgba(REST_EDGE))
+        .bg(rgba((BG << 8) | 0xa0))
+}
+
+fn settings_scrollbar(id: &'static str, scroll: &ScrollHandle) -> Div {
+    div().absolute().inset_0().right(px(3.)).child(
+        Scrollbar::vertical(scroll)
+            .id(id)
+            .mode(ScrollbarMode::Always)
+            .viewport_from_layout()
+            .styles(|styles| {
+                styles
+                    .track(|s| {
+                        s.bg(transparent_black())
+                            .border_color(transparent_black())
+                            .width(px(12.))
+                    })
+                    .thumb(|s| {
+                        s.bg(rgba(0xc4cedc50))
+                            .width(px(3.))
+                            .inset(px(5.))
+                            .radius(px(2.))
+                    })
+                    .thumb_hover(|s| s.bg(rgba(0xc4cedc90)).width(px(4.)))
+                    .thumb_active(|s| s.bg(rgba(0xc4cedcb8)).width(px(4.)))
+            }),
+    )
+}
+
+pub(super) fn group() -> Div {
+    settings_card()
+        .flex_none()
         .flex()
         .flex_col()
         .gap(px(3.))
@@ -115,7 +197,10 @@ impl Library {
         card: Div,
         cx: &mut Context<Self>,
     ) -> Div {
-        let open = !self.state.settings_nav.collapsed.contains(name);
+        let open = self
+            .settings_overlay
+            .as_ref()
+            .is_none_or(|overlay| !overlay.nav.collapsed.contains(name));
         let id: ElementId = SharedString::from(format!("section-{name}")).into();
         let header = div()
             .id(id.clone())
@@ -145,10 +230,12 @@ impl Library {
             false,
         );
         let header = self
-            .page_button(header, cx)
+            .settings_button(header, cx)
             .on_click(cx.listener(move |s, _, w, cx| {
-                if !s.state.settings_nav.collapsed.remove(name) {
-                    s.state.settings_nav.collapsed.insert(name);
+                if let Some(overlay) = s.settings_overlay.as_mut()
+                    && !overlay.nav.collapsed.remove(name)
+                {
+                    overlay.nav.collapsed.insert(name);
                 }
                 s.focus_page_button(id.clone(), w, cx);
                 cx.notify();
@@ -161,17 +248,6 @@ impl Library {
                 .child(SectionBody { open, card }),
         )
     }
-}
-
-pub(super) fn settings_columns(wide: bool, first: Div, second: Div) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .gap(px(20.))
-        .items_start()
-        .when(!wide, |d| d.flex_col())
-        .child(first.when(wide, |d| d.flex_1().min_w_0().w_auto()))
-        .child(second.when(wide, |d| d.flex_1().min_w_0().w_auto()))
 }
 
 pub(super) enum SettingAdornment {
@@ -347,61 +423,11 @@ impl Library {
             description,
             SettingAdornment::Navigate,
         )
-        .on_click(cx.listener(move |s, _, w, cx| {
-            s.navigate(Screen::Settings(page), w, cx);
-            if page == SettingsPage::Codecs
-                && matches!(s.hardware_codec_scan, crate::hardware_codecs::Scan::Pending)
-            {
-                s.scan_hardware_codecs(w, cx);
-            }
-        }))
+        .on_click(cx.listener(move |s, _, w, cx| s.open_settings(page, w, cx)))
     }
 
-    fn settings_overview(&self, wide: bool, cx: &mut Context<Self>) -> Div {
-        use SettingsPage::*;
-        let host = self.server.as_ref().map_or("", Server::host);
-        let experience = group()
-            .child(self.category(
-                Playback,
-                PLAY,
-                if crate::player::PLAYBACK_CAPS.native_dolby {
-                    "Video quality, Dolby Vision, audio and streaming"
-                } else {
-                    "Video quality, audio and streaming"
-                },
-                cx,
-            ))
-            .when(crate::player::PLAYBACK_CAPS.display_controls, |d| {
-                d.child(self.category(Display, "\u{e7f4}", "Monitor and Windows HDR settings", cx))
-            })
-            .child(self.category(
-                Appearance,
-                "\u{e790}",
-                "Choose the featured background on Discover",
-                cx,
-            ))
-            .child(self.category(
-                Home,
-                "\u{e713}",
-                "Choose a recommendation provider and arrange shelves",
-                cx,
-            ))
-            .child(
-                self.settings_row(
-                    cx,
-                    "rotation",
-                    "\u{e91b}",
-                    "Rotate featured titles",
-                    "Cycle through featured titles on Discover",
-                    toggle(self.rotate),
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    if s.update_settings(cx, |settings| settings.rotate = !settings.rotate) {
-                        s.dwell.reset();
-                    }
-                })),
-            );
-        let theme_media = rows([
+    fn detail_theme_settings(&self, cx: &mut Context<Self>) -> Div {
+        rows([
             self.settings_row(
                 cx,
                 "detail-theme-songs",
@@ -428,40 +454,15 @@ impl Library {
                     settings.detail_theme_backdrops = !settings.detail_theme_backdrops
                 });
             })),
-        ]);
-        let connections = rows([
-            self.category(Services, REFRESH, "Seerr, AniList, MDBList and Discord", cx),
-            self.settings_row(
-                cx,
-                "add-profile",
-                "\u{e710}",
-                "Add connection",
-                "Connect another Jellyfin account or server",
-                SettingAdornment::Navigate,
-            )
-            .on_click(cx.listener(|s, _, w, cx| s.add_connection(w, cx))),
-            self.category(Profiles, ACCOUNT, format!("Manage accounts · {host}"), cx),
-            self.settings_row(
-                cx,
-                "search-all-servers",
-                SEARCH,
-                "Use all servers in Discover and Search",
-                "Include libraries from your other connected servers",
-                toggle(self.prefs.network.all_servers),
-            )
-            .on_click(cx.listener(|s, _, _, cx| {
-                if s.update_settings(cx, |settings| {
-                    settings.network.all_servers = !settings.network.all_servers;
-                }) {
-                    s.reset_home_cache();
-                }
-            })),
-        ]);
+        ])
+    }
+
+    fn download_settings(&self, cx: &mut Context<Self>) -> Div {
         let download_destination = self.prefs.download_destination.as_ref().map_or_else(
             || "Default app storage".into(),
             |path| path.display().to_string(),
         );
-        let downloads = rows([self
+        rows([self
             .settings_row(
                 cx,
                 "settings-downloads",
@@ -517,7 +518,7 @@ impl Library {
                 .gap_2()
                 .child(section_heading("Download codec", 15.))
                 .child(label(
-                    "Video format Jellyfin uses for new 1080p and 720p downloads",
+                    "Video format Jellyfin uses for compressed downloads",
                     14.,
                     BODY,
                 ))
@@ -546,11 +547,11 @@ impl Library {
                         }),
                     ),
                 ),
-        );
+        )
+    }
 
-        let controls =
-            rows([self.category(Shortcuts, "\u{e765}", "Customize keyboard shortcuts", cx)]);
-        let advanced = rows([
+    fn settings_backup(&self, cx: &mut Context<Self>) -> Div {
+        rows([
             self.settings_row(
                 cx,
                 "export-prefs",
@@ -569,21 +570,7 @@ impl Library {
                 SettingAdornment::Action,
             )
             .on_click(cx.listener(|s, _, w, cx| s.settings_file(false, w, cx))),
-        ]);
-        let management = section_stack()
-            .child(self.settings_section("Connections", connections, cx))
-            .child(self.settings_section("Settings backup", advanced, cx));
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        let management = management.child(self.app_updates(cx));
-        settings_columns(
-            wide,
-            section_stack()
-                .child(self.settings_section("Playback and appearance", experience, cx))
-                .child(self.settings_section("Details theme media", theme_media, cx))
-                .child(self.settings_section("Controls", controls, cx))
-                .child(self.settings_section("Downloads", downloads, cx)),
-            management,
-        )
+        ])
     }
 
     fn appearance_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -766,6 +753,7 @@ impl Library {
             .child(self.gallery_settings(cx))
             .child(self.settings_section("Artwork and surfaces", artwork, cx))
             .child(self.settings_section("Motion and player", motion, cx))
+            .child(self.settings_section("Details theme media", self.detail_theme_settings(cx), cx))
     }
 
     fn gallery_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -798,7 +786,7 @@ impl Library {
                     panel.child(label("Fade to pure black after five minutes.", 14., BODY))
                 })
                 .child(
-                    div().flex().child(self.service_button(cx, "start-gallery", "Start now", None, false)
+                    div().flex().child(self.service_button(cx, "start-gallery", "Start now", None, false, true)
                         .on_click(cx.listener(|s, _, w, cx| s.start_gallery(true, w, cx)))),
                 ),
         )
@@ -808,10 +796,9 @@ impl Library {
         let active = self.server.as_ref().and_then(Server::identity);
         let mut accounts = group();
         for (i, account) in self.accounts.iter().enumerate() {
-            let selected =
-                active.is_some_and(|a| a.user == account.user && a.server == account.server);
             let account = account.profile();
             let key = account.key();
+            let selected = active.is_some_and(|active| active.key == key);
             accounts = accounts.child(
                 self.settings_row(
                     cx,
@@ -831,17 +818,46 @@ impl Library {
                 .on_click(cx.listener(move |s, _, w, cx| s.choose_account(&key, w, cx))),
             );
         }
-        accounts.child(
-            self.settings_row(
-                cx,
-                "sign-out",
-                "\u{f3b1}",
-                "Sign out",
-                "Disconnect the current Jellyfin account",
-                SettingAdornment::Action,
+        accounts
+            .child(
+                self.settings_row(
+                    cx,
+                    "add-profile",
+                    "\u{e710}",
+                    "Add connection",
+                    "Connect another Jellyfin account or server",
+                    SettingAdornment::Navigate,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.add_connection(w, cx))),
             )
-            .on_click(cx.listener(|s, _, w, cx| s.sign_out(w, cx))),
-        )
+            .child(
+                self.settings_row(
+                    cx,
+                    "search-all-servers",
+                    SEARCH,
+                    "Use all servers in Discover and Search",
+                    "Include libraries from your other connected servers",
+                    toggle(self.prefs.network.all_servers),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if s.update_settings(cx, |settings| {
+                        settings.network.all_servers = !settings.network.all_servers;
+                    }) {
+                        s.reset_home_cache();
+                    }
+                })),
+            )
+            .child(
+                self.settings_row(
+                    cx,
+                    "sign-out",
+                    "\u{f3b1}",
+                    "Sign out",
+                    "Disconnect the current Jellyfin account",
+                    SettingAdornment::Action,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.sign_out(w, cx))),
+            )
     }
 
     fn shortcuts_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -856,7 +872,9 @@ impl Library {
                 self.settings_row(cx, id, "\u{e765}", name, "", label(value, 14., TEXT))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.rebind = Some(id);
-                        s.focus.focus(w, cx);
+                        if let Some(overlay) = &s.settings_overlay {
+                            overlay.focus.focus(w, cx);
+                        }
                         cx.notify();
                     })),
             );
@@ -878,93 +896,405 @@ impl Library {
         )
     }
 
-    pub(super) fn settings(&self, page: SettingsPage, w: &Window, cx: &mut Context<Self>) -> Div {
-        self.state.settings_nav.begin_layout();
-        let header = div()
+    fn settings_sidebar(
+        &self,
+        overlay: &SettingsOverlay,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        use SettingsPage::*;
+        let groups: &[(&str, &[(SettingsPage, &str, &str)])] = &[
+            (
+                "Interface",
+                &[
+                    (Appearance, "Appearance", "nav/settings"),
+                    (Home, "Discover", "nav/home"),
+                ],
+            ),
+            (
+                "Media",
+                &[
+                    (VideoQuality, "Playback", "nav/shows"),
+                    (Downloads, "Downloads", DOWNLOAD_ICON),
+                ],
+            ),
+            (
+                "Connections",
+                &[
+                    (Profiles, "Profiles", "nav/profiles"),
+                    (Services, "Services", "nav/libraries"),
+                ],
+            ),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            ("Application", &[(Updates, "App updates", "nav/settings")]),
+        ];
+        let list =
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .children(groups.iter().map(|(heading, entries)| {
+                    let mut group = div().flex().flex_col().gap_1().child(
+                        label(*heading, 12., META)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .ml(px(9.))
+                            .mb(px(2.)),
+                    );
+                    for &(page, name, glyph) in *entries {
+                        let children = match page {
+                            VideoQuality => PLAYBACK_PAGES,
+                            Profiles => &[Backup],
+                            _ => &[],
+                        };
+                        let selected = overlay.page.category() == page;
+                        let expanded = (!children.is_empty()).then_some(selected);
+                        group = group.child(self.settings_sidebar_link(
+                            overlay,
+                            page,
+                            name,
+                            Some(glyph),
+                            selected,
+                            expanded,
+                            cx,
+                        ));
+                        if expanded == Some(true) {
+                            group = group.child(
+                                div()
+                                    .ml(px(15.))
+                                    .pl(px(7.))
+                                    .border_l_1()
+                                    .border_color(rgba(REST_EDGE))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .children(
+                                        children
+                                            .iter()
+                                            .copied()
+                                            .filter(|&child| {
+                                                child != Display
+                                                    || crate::player::PLAYBACK_CAPS.display_controls
+                                            })
+                                            .map(|child| {
+                                                let name = match child {
+                                                    Shortcuts => "Controls",
+                                                    Streaming => "Streaming",
+                                                    _ => child.title(),
+                                                };
+                                                let selected = child == overlay.page
+                                                    || (child == VideoQuality
+                                                        && overlay.page == Codecs);
+                                                self.settings_sidebar_link(
+                                                    overlay, child, name, None, selected, None, cx,
+                                                )
+                                            }),
+                                    ),
+                            );
+                        }
+                    }
+                    group
+                }));
+        div()
+            .relative()
+            .w(width)
+            .min_h_0()
+            .flex_none()
+            .border_r_1()
+            .border_color(rgba(REST_EDGE))
+            .bg(rgba(SETTINGS_SIDEBAR))
+            .child(
+                div()
+                    .id("settings-sidebar")
+                    .size_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&overlay.sidebar_scroll)
+                    .pl(px(12.))
+                    .pr(px(14.))
+                    .pt(px(15.))
+                    .pb(px(24.))
+                    .child(list),
+            )
+            .child(settings_scrollbar(
+                "settings-sidebar-scrollbar",
+                &overlay.sidebar_scroll,
+            ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn settings_sidebar_link(
+        &self,
+        overlay: &SettingsOverlay,
+        page: SettingsPage,
+        name: &'static str,
+        glyph: Option<&'static str>,
+        selected: bool,
+        expanded: Option<bool>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = (
+            if glyph.is_some() {
+                "settings-main"
+            } else {
+                "settings-sub"
+            },
+            page as usize,
+        );
+        let (fill, hover) = match (selected, expanded.is_some()) {
+            (true, false) => (0xc3dfdc24, 0xc3dfdc32),
+            (true, true) => (0xffffff10, 0xffffff1d),
+            (false, _) => (0, MICRO_FILL),
+        };
+        let button = div()
+            .id(id)
+            .focusable()
+            .tab_stop(true)
+            .w_full()
+            .min_h(px(if glyph.is_some() { 36. } else { 30. }))
+            .px_2()
+            .py_1()
             .flex()
             .items_center()
-            .gap_2()
-            .mb(px(25.))
-            .when(page != SettingsPage::Overview, |d| {
-                d.child(
-                    self.settings_button(glyph_button("Back", BACK), cx)
-                        .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
-                )
-            })
-            .child(page_heading(page.title(), 28.))
-            .when(page == SettingsPage::Overview, |d| {
+            .gap(px(8.))
+            .rounded_md()
+            .border_1()
+            .border_color(transparent_black())
+            .cursor_pointer()
+            .bg(rgba(fill))
+            .hover(move |d| d.bg(rgba(hover)))
+            .active(|d| d.bg(rgba(GLASS_FILL)))
+            .focus_visible(|d| d.border_color(rgb(FOCUS)))
+            .when(selected && glyph.is_none(), |d| {
                 d.child(
                     div()
-                        .ml_auto()
-                        .text_sm()
+                        .absolute()
+                        .left_0()
+                        .top(px(7.))
+                        .bottom(px(7.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(SIDEBAR_ACCENT)),
+                )
+            })
+            .when_some(glyph, |d, glyph| {
+                d.child(svg_icon(glyph, 16., if selected { TEXT } else { BODY }).flex_none())
+            })
+            .child(
+                label(
+                    name,
+                    if glyph.is_some() { 14. } else { 13. },
+                    if selected { TEXT } else { BODY },
+                )
+                .flex_1()
+                .min_w_0()
+                .when(selected, |label| label.font_weight(FontWeight::SEMIBOLD)),
+            )
+            .when_some(expanded, |d, expanded| {
+                d.child(
+                    icon(if expanded { "\u{e70d}" } else { NEXT }, 10.)
                         .text_color(rgb(META))
-                        .child(format!("RustyFin {}", crate::app_version())),
+                        .flex_none(),
                 )
             });
-        let wide = w.viewport_size().width >= px(1020.);
-        let card = |form: Div| glass_panel(div()).w_full().p_2().child(form);
+        self.sidebar_button(
+            overlay,
+            accessibility::button(button, name, None, selected),
+            cx,
+        )
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.open_settings(page, w, cx);
+            if let Some(overlay) = &s.settings_overlay {
+                overlay
+                    .nav
+                    .scope(page.sidebar_target().into(), cx)
+                    .focus(w, cx);
+            }
+        }))
+    }
+
+    pub(super) fn settings_panel(
+        &self,
+        overlay: &SettingsOverlay,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        overlay.nav.begin_layout();
+        let page = overlay.page;
+        let viewport = w.viewport_size();
+        let side = if viewport.width >= px(720.) {
+            (viewport.width * 0.075).min(px(80.))
+        } else {
+            px(12.)
+        };
+        let margin = (viewport.height * 0.07).clamp(px(12.), px(46.));
+        let available = viewport.height - titlebar::height(w) - 2. * margin;
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .pl(px(if viewport.width >= px(720.) { 24. } else { 16. }))
+            .pr(px(14.))
+            .py(px(8.))
+            .bg(rgba((BG << 8) | 0x50))
+            .border_b_1()
+            .border_color(rgba(REST_EDGE))
+            .when(overlay.has_parent(), |d| {
+                d.child(
+                    self.settings_header_button(overlay, "Back in Settings", BACK, cx)
+                        .on_click(cx.listener(|s, _, w, cx| s.back_settings(w, cx))),
+                )
+            })
+            .child(page_heading("Settings", 22.))
+            .child(div().flex_1())
+            .when(viewport.width >= px(480.), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_sm()
+                        .text_color(rgb(BODY))
+                        .child(format!("RustyFin {}", crate::app_version())),
+                )
+            })
+            .child(
+                self.settings_header_button(overlay, "Close Settings", "\u{e711}", cx)
+                    .on_click(cx.listener(|s, _, w, cx| s.close_settings(w, cx))),
+            );
+        let panel_width = (viewport.width - 2. * side).min(px(1120.));
+        let sidebar_width = (panel_width * 0.22).clamp(px(184.), px(212.));
+        let padding = px(if panel_width >= px(820.) { 24. } else { 14. });
+        let card = |form: Div| settings_card().p_2().child(form);
         let body = match page {
-            SettingsPage::Overview => self.settings_overview(wide, cx),
             SettingsPage::Appearance => self.appearance_settings(cx),
             SettingsPage::Profiles => self.profile_settings(cx),
             SettingsPage::Shortcuts => self.shortcuts_settings(cx),
-            SettingsPage::Home => self.home_settings(wide, cx),
+            SettingsPage::Home => self.home_settings(cx),
+            SettingsPage::Downloads => self.download_settings(cx),
+            SettingsPage::Backup => self.settings_backup(cx),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            SettingsPage::Updates => self.app_updates(cx),
             SettingsPage::Display => card(self.display_settings(cx).px_4().py_3()),
-            SettingsPage::Playback => self.playback_settings(wide, cx),
-            SettingsPage::VideoQuality => self.video_quality_settings(wide, cx),
-            SettingsPage::Streaming => self.streaming_settings(wide, cx),
-            SettingsPage::Tracks => self.track_settings(wide, cx),
+            SettingsPage::Playback => self.playback_settings(cx),
+            SettingsPage::VideoQuality => self.video_quality_settings(cx),
+            SettingsPage::Streaming => self.streaming_settings(cx),
+            SettingsPage::Tracks => self.track_settings(cx),
             SettingsPage::Codecs => self.hardware_codec_settings(cx),
             SettingsPage::Services => section_stack()
-                .child(card(self.seerr_settings(cx)))
-                .child(card(self.anime_settings(cx)))
+                .child(card(self.seerr_settings(true, cx)))
+                .child(card(self.anime_settings(true, cx)))
                 .child(card(self.other_services(cx))),
         };
-        div().flex_1().min_w_0().min_h_0().child(
-            div()
-                .id("settings-scroll")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(&self.state.scroll)
-                .px(px(CONTENT_GUTTER))
-                .pt(px(22.))
-                .pb(px(36.))
-                .child(
-                    div().flex().justify_center().child(
+        div()
+            .id("settings-overlay")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .child(
+                div()
+                    .id("settings-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .backdrop_blur(px(4.))
+                    .bg(rgba(0x00000062))
+                    .on_click(cx.listener(|s, _, w, cx| s.close_settings(w, cx))),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .px(side)
+                    .pt(titlebar::height(w) + margin)
+                    .pb(margin)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
                         div()
+                            .id("settings-surface")
+                            .role(gpui::accesskit::Role::Dialog)
+                            .aria_label(page.title())
+                            .occlude()
                             .w_full()
-                            .min_w_0()
-                            .max_w(px(
-                                if matches!(
-                                    page,
-                                    SettingsPage::Overview
-                                        | SettingsPage::Home
-                                        | SettingsPage::Playback
-                                        | SettingsPage::VideoQuality
-                                        | SettingsPage::Streaming
-                                        | SettingsPage::Tracks
-                                ) {
-                                    1040.
-                                } else {
-                                    800.
-                                },
-                            ))
+                            .max_w(px(1120.))
+                            .h(available.clamp(px(0.), px(800.)))
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .rounded(px(18.))
+                            .border_1()
+                            .border_color(rgba(GLASS_EDGE))
+                            .bg(rgba(SETTINGS_GLASS))
+                            .shadow(vec![panel_shadow()])
+                            .focus_trap("settings-focus", &overlay.focus)
                             .child(header)
-                            .child(reveal_panel(
-                                body,
-                                ("settings-page", page as usize),
-                                point(
-                                    px(if page == SettingsPage::Overview {
-                                        -8.
-                                    } else {
-                                        8.
-                                    }),
-                                    px(0.),
-                                ),
-                                cx,
-                            )),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.settings_sidebar(overlay, sidebar_width, cx))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .child(
+                                                div()
+                                                    .id("settings-scroll")
+                                                    .size_full()
+                                                    .min_h_0()
+                                                    .overflow_y_scroll()
+                                                    .track_scroll(&overlay.scroll)
+                                                    .px(padding)
+                                                    .pt(px(20.))
+                                                    .pb(px(30.))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .when(
+                                                                page.category()
+                                                                    == SettingsPage::VideoQuality,
+                                                                |d| {
+                                                                    d.child(label(
+                                                                        "Playback", 13., BODY,
+                                                                    ))
+                                                                },
+                                                            )
+                                                            .child(
+                                                                page_heading(page.title(), 27.)
+                                                                    .mb_4(),
+                                                            )
+                                                            .child(reveal_panel(
+                                                                body,
+                                                                ("settings-page", page as usize),
+                                                                point(px(8.), px(0.)),
+                                                                cx,
+                                                            )),
+                                                    ),
+                                            )
+                                            .child(settings_scrollbar(
+                                                "settings-content-scrollbar",
+                                                &overlay.scroll,
+                                            )),
+                                    ),
+                            )
+                            .child(overlay.reveal_focused())
+                            .children(self.action_notice(cx)),
                     ),
-                ),
-        )
+            )
+            .when(titlebar::visible(w), |d| {
+                d.child(
+                    titlebar::drag_area(w)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right(px(titlebar::BUTTONS_WIDTH))
+                        .h(titlebar::height(w)),
+                )
+                .child(titlebar::buttons(w, cx))
+                .when(!w.is_maximized(), |d| d.child(titlebar::top_resize_edge()))
+            })
     }
 }
