@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.97 - 2026-12-04
+
+- Show a brief loading screen while the first Discover artwork is prepared on desktop startup.
+
 ## 0.1.96 - 2026-12-04
 
 - Show an ellipsis when Featured titles or collection previews exceed their available space.

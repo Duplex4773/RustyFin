@@ -54,6 +54,10 @@ impl Artwork {
         self.cache.get(&key?)
     }
 
+    pub fn settled(&self, key: &Art) -> bool {
+        self.cache.contains(key)
+    }
+
     pub fn failed(&self, key: &Art) -> bool {
         self.cache.failed(key)
     }

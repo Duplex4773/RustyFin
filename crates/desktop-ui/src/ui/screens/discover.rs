@@ -127,6 +127,31 @@ pub(in crate::ui) fn marquee_art(item: &Item, w: &Window) -> Option<crate::jelly
     Some(art)
 }
 
+pub(super) fn startup_screen(motion: bool) -> Div {
+    let caption = "Loading Discover…";
+    let mark = div().w(px(32.)).h(px(2.)).rounded_full().bg(rgb(0xeda36f));
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .child(crate::navigation_icons::waterline(160., 40.))
+        .child(if motion {
+            mark.with_animation(
+                "discover-startup-pulse",
+                Animation::new(Duration::from_millis(1100)).repeat(),
+                |mark, t| mark.opacity(0.65 + 0.35 * (std::f32::consts::TAU * t).cos()),
+            )
+            .into_any_element()
+        } else {
+            mark.into_any_element()
+        })
+        .child(label(caption, 14., BODY))
+        .children(accessibility::status(caption))
+}
+
 fn hero_metadata(item: &Item) -> String {
     let kind = if matches!(item.kind.as_str(), "Episode" | "Series") {
         "TV Show"
@@ -172,6 +197,55 @@ fn circle(
 }
 
 impl Library {
+    pub(super) fn waiting_for_discover(&self, w: &Window) -> bool {
+        if !matches!(self.state.screen, Screen::Discover)
+            || self.adding_connection.is_some()
+            || self.settings_overlay.is_some()
+            || self.player.is_some()
+            || !self.message.is_empty()
+            || self.is_offline(None)
+        {
+            return false;
+        }
+        if self.server.is_none() {
+            // Linux restores its desktop keyring asynchronously on launch.
+            return cfg!(target_os = "linux") && self.busy;
+        }
+        if !self.offline.checked {
+            return true;
+        }
+        if self.home.failures().next().is_some() {
+            return false;
+        }
+        let featured = self.featured.get(self.hero);
+        if featured.is_none()
+            && self.home.loading()
+            && (self.shelves.is_empty()
+                || (!self.prefs.home.featured.modes.is_empty() && !self.home.featured_settled()))
+        {
+            return true;
+        }
+        let pending = |art: crate::jellyfin::Art| !self.artwork.settled(&art);
+        if let Some(item) = featured {
+            if marquee_art(item, w).is_some_and(pending)
+                || (self.prefs.appearance.show_title_logos
+                    && item.art(ArtKind::Logo).is_some_and(pending))
+            {
+                return true;
+            }
+        }
+        self.shelves.first().is_some_and(|shelf| {
+            let width = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;
+            let columns = home::ShelfLayout::new(shelf.kind, width).columns;
+            shelf
+                .items
+                .iter()
+                .take(columns)
+                .filter_map(|i| shelf.kind.art(i))
+                .any(pending)
+        })
+    }
+
     fn discover_toolbar(&self, cx: &mut Context<Self>) -> Div {
         div()
             .w_full()

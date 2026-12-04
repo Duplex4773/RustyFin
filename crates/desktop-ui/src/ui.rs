@@ -307,6 +307,7 @@ pub struct Library {
     preview_play_focus: FocusHandle,
     preview_details_focus: FocusHandle,
     artwork: Artwork,
+    startup_timeout: Option<Task<()>>,
     gallery: gallery::Gallery,
     formats: formats::CardFormats,
     navigation_focus: FocusHandle,
@@ -522,6 +523,7 @@ impl Library {
             preview_play_focus: cx.focus_handle(),
             preview_details_focus: cx.focus_handle(),
             artwork: Artwork::default(),
+            startup_timeout: None,
             gallery: Default::default(),
             formats: Default::default(),
             navigation_focus: cx.focus_handle(),
@@ -568,6 +570,17 @@ impl Library {
             cx.notify();
         })
         .detach();
+        if cfg!(target_os = "linux") || view.server.is_some() {
+            // A stalled account probe or image request must never lock out navigation.
+            let deadline = cx.background_executor().timer(Duration::from_secs(2));
+            view.startup_timeout = Some(cx.spawn(async move |view, cx| {
+                deadline.await;
+                let _ = view.update(cx, |s, cx| {
+                    s.startup_timeout = None;
+                    cx.notify();
+                });
+            }));
+        }
         #[cfg(target_os = "windows")]
         gamepad::listen(window, cx);
         #[cfg(target_os = "windows")]

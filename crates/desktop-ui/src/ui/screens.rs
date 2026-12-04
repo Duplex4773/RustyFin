@@ -1802,6 +1802,28 @@ impl Render for Library {
             self.load_artwork(w, cx);
             self.load_card_formats(w, cx);
         }
+        if self.startup_timeout.is_some() {
+            if self.waiting_for_discover(w) {
+                return div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .font_family(UI_FONT)
+                    .bg(rgb(0x090c10))
+                    .children(accessibility::frame())
+                    .when(titlebar::visible(w), |d| {
+                        d.child(titlebar::sign_in_strip(w, cx))
+                    })
+                    .child(discover::startup_screen(motion));
+            }
+            self.startup_timeout = None;
+            if let Some(item) = self.featured.get(self.hero)
+                && matches!(self.state.screen, Screen::Discover)
+            {
+                // Reveal the decoded first backdrop at full opacity.
+                self.artwork.update_marquee(item, w, false);
+            }
+        }
         self.load_search_target(w, cx);
         self.load_wall(w, cx);
         self.fetch_ratings(w, cx);
