@@ -115,6 +115,7 @@ pub struct Title {
     pub year: Option<u32>,
     pub runtime_seconds: Option<f64>,
     pub index_number: Option<u32>,
+    pub season_number: Option<u32>,
     pub has_artwork: bool,
     pub has_backdrop: bool,
     pub favourite: bool,
@@ -138,6 +139,7 @@ impl From<Item> for Title {
             year: item.production_year,
             runtime_seconds: item.run_time_ticks.filter(|ticks| *ticks > 0).map(seconds_from_ticks),
             index_number: item.index_number,
+            season_number: item.parent_index_number,
             has_artwork,
             has_backdrop,
             favourite: item.user_data.and_then(|data| data.is_favorite).unwrap_or(false),
@@ -332,6 +334,8 @@ pub struct DetailCredit {
 pub struct Details {
     pub credits: Vec<DetailCredit>,
     pub community_rating: Option<f64>,
+    pub personal_rating: Option<bool>,
+    pub related_key: Option<TitleKey>,
     pub title: Title,
     pub backdrop: Option<Title>,
     pub overview: Option<String>,
@@ -813,6 +817,8 @@ impl Client {
                 role: person.role.clone().or_else(|| person.kind.clone()),
             }).collect(),
             community_rating: item.community_rating,
+            personal_rating: item.user_data.as_ref().and_then(|data| data.thumb()),
+            related_key: item.related_id().map(|id| TitleKey { origin: key.origin.clone(), id: id.to_owned() }),
             series_downloads: (item.kind == "Series")
                 .then(|| offline::SeriesDownloads::load(&profile, &item.id).unwrap_or_default()),
             backdrop: details_backdrop(&item, &children, next_episode.as_ref())

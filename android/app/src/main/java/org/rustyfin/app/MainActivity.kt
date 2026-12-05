@@ -137,7 +137,15 @@ class MainActivity : FragmentActivity() {
                                     CircularProgressIndicator()
                                 }
                                 profile == null || model.addingAccount -> SignInScreen(model)
-                                details != null -> key(details.title.key) { DetailsScreen(model, details) }
+                                details != null -> {
+                                    val history = rememberSaveableStateHolder()
+                                    val depth = model.detailDepth
+                                    val entry = "$depth:${details.title.key.origin}:${details.title.key.id}"
+                                    DisposableEffect(entry) {
+                                        onDispose { if (model.detailDepth <= depth) history.removeState(entry) }
+                                    }
+                                    history.SaveableStateProvider(entry) { DetailsScreen(model, details) }
+                                }
                                 model.downloadsVisible -> savedScreens.SaveableStateProvider("downloads:${model.libraryProfile?.key}") {
                                     DownloadScreen(model)
                                 }
@@ -402,7 +410,10 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
         LaunchedEffect(model, title.key) { model.showDetailTheme(title.key) }
     }
     val seasons = details.children.filter { title.kind == "Series" && it.kind == "Season" }
-    var selectedSeason by rememberSaveable(title.key) { mutableStateOf(seasons.firstOrNull()?.key?.id) }
+    var selectedSeason by rememberSaveable(title.key) {
+        val nextSeason = details.nextEpisode?.seasonNumber
+        mutableStateOf(seasons.firstOrNull { nextSeason != null && it.indexNumber == nextSeason }?.key?.id)
+    }
     val season = seasons.firstOrNull { it.key.id == selectedSeason } ?: seasons.firstOrNull()
     var preview by remember(season?.key, details.offline) { mutableStateOf<Details?>(null) }
     var previewFailed by remember(season?.key, details.offline) { mutableStateOf(false) }
@@ -413,9 +424,26 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
             previewFailed = true
         }
     }
+    var related by remember(details.relatedKey, details.offline) { mutableStateOf<List<Title>?>(null) }
+    var relatedFailed by remember(details.relatedKey, details.offline) { mutableStateOf(false) }
+    var relatedAttempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(details.relatedKey, details.offline, relatedAttempt) {
+        val key = details.relatedKey ?: return@LaunchedEffect
+        if (!details.offline) {
+            relatedFailed = false
+            try {
+                related = model.similarTitles(key)
+            } catch (_: org.rustyfin.bridge.BridgeException) {
+                relatedFailed = true
+            }
+        }
+    }
+    var visibleEpisodes by rememberSaveable(season?.key) { mutableIntStateOf(12) }
+    val episodes = if (season != null) preview?.children.orEmpty() else details.children
+    val episodeList = season != null || title.kind == "Season" || (title.kind == "Series" && seasons.isEmpty())
     val displayed = when {
         title.kind == "BoxSet" -> details.children.take(visibleCollectionTitles)
-        season != null -> preview?.children.orEmpty()
+        episodeList -> episodes.take(visibleEpisodes)
         else -> details.children
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -448,9 +476,13 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                             Text("Unavailable offline", color = Secondary)
                         }
                     }
+                    if (singleVideo) DetailsProgress(title.runtimeSeconds, details.resumeSeconds)
                     details.nextEpisode?.let { next ->
-                        Text(next.name, style = MaterialTheme.typography.titleMedium)
-                        next.runtimeSeconds?.let { Text(runtimeLabel(it), color = Secondary) }
+                        Text("Next up", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                        Text(listOfNotNull(next.episodeNumber(), next.name).joinToString(" · "),
+                            style = MaterialTheme.typography.titleLarge)
+                        if (next.resumeSeconds > 0) DetailsProgress(next.runtimeSeconds, next.resumeSeconds)
+                        else next.runtimeSeconds?.let { Text(runtimeLabel(it), color = Secondary) }
                         val label = when {
                             details.offline && next.resumeSeconds > 0 -> "Resume offline at ${clock(next.resumeSeconds)}"
                             details.offline -> "Play offline"
@@ -500,8 +532,29 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
             }
             if (!details.offline || !singleVideo) item("options") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val labels = buildList {
+                        addAll(edition?.videoLabels.orEmpty())
+                        details.communityRating?.let { add(String.format(Locale.ROOT, "★ %.1f", it)) }
+                    }
+                    if (labels.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        labels.forEach { label ->
+                            Surface(shape = RoundedCornerShape(4.dp), color = Raised) {
+                                Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = technical))
+                            }
+                        }
+                    }
+                    details.overview?.takeIf { it.isNotBlank() }?.let { DetailsSynopsis(it) }
                     if (!details.offline) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (title.kind == "Movie" || title.kind == "Series") {
+                                for (up in listOf(true, false)) {
+                                    FilterChip(selected = details.personalRating == up, enabled = !model.busy,
+                                        onClick = { model.rate(details, up) },
+                                        label = { Text(if (up) "Thumbs up" else "Thumbs down") })
+                                }
+                            }
                             if (singleVideo || title.kind == "Series") {
                                 FilterChip(selected = title.watched, enabled = !model.busy,
                                     onClick = { model.toggleWatched(title) }, label = { Text("Watched") })
@@ -523,20 +576,6 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                             }
                         }
                     }
-                    val labels = buildList {
-                        addAll(edition?.videoLabels.orEmpty())
-                        details.communityRating?.let { add(String.format(Locale.ROOT, "★ %.1f", it)) }
-                    }
-                    if (labels.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        labels.forEach { label ->
-                            Surface(shape = RoundedCornerShape(4.dp), color = Raised) {
-                                Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = technical))
-                            }
-                        }
-                    }
-                    details.overview?.takeIf { it.isNotBlank() }?.let { DetailsSynopsis(it) }
                     if (singleVideo && !details.offline) {
                         val audio = edition?.tracks.orEmpty().filter { it.kind == "Audio" }
                         val subtitles = edition?.tracks.orEmpty().filter { it.kind == "Subtitle" }
@@ -564,7 +603,6 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     } else if (!singleVideo) {
                         Text(when {
                             title.kind in listOf("BoxSet", "Person") -> "Titles"
-                            details.children.firstOrNull()?.kind == "Season" -> "Seasons"
                             else -> "Episodes"
                         }, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                         if (details.children.isEmpty()) Text("No titles to show", color = Secondary)
@@ -574,9 +612,10 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
             if (details.offline && singleVideo) details.overview?.takeIf { it.isNotBlank() }?.let {
                 item("synopsis") { DetailsSynopsis(it) }
             }
-            if (details.credits.isNotEmpty() && !details.offline) item("credits") { CreditsRow(model, details) }
             if (season != null) item("season-picker") {
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val seasonScroll = androidx.compose.foundation.lazy.rememberLazyListState(
+                    initialFirstVisibleItemIndex = seasons.indexOfFirst { it.key == season.key }.coerceAtLeast(0))
+                androidx.compose.foundation.lazy.LazyRow(state = seasonScroll, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(seasons.size) { index ->
                         val entry = seasons[index]
                         FilterChip(selected = entry.key == season.key, onClick = { selectedSeason = entry.key.id },
@@ -598,11 +637,20 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     DetailsChildRow(model, child, download, localOnly,
                         offlinePlaybackLabel(child, download, localOnly))
                 }
+                if (episodeList && displayed.size < episodes.size) item("more-episodes") {
+                    TextButton(onClick = { visibleEpisodes += 12 }) { Text("Show more episodes") }
+                }
                 if (title.kind == "BoxSet" && displayed.size < details.children.size) {
                     item("more") {
                         TextButton(onClick = { visibleCollectionTitles += 36 }, enabled = !model.busy) { Text("Load more") }
                     }
                 }
+            }
+            if (details.credits.isNotEmpty() && !details.offline) item("credits") { CreditsRow(model, details) }
+            if (!details.offline && details.relatedKey != null) item("related") {
+                if (relatedFailed || !related.isNullOrEmpty()) {
+                    RelatedTitles(model, related.orEmpty(), relatedFailed) { relatedAttempt++ }
+                } else if (related == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
             if (!details.offline || !details.canPlayOffline || details.downloads.size > 1) {
                 items(details.downloads.size) { index ->

@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -85,7 +86,7 @@ internal fun DetailsHeader(model: PhoneModel, details: Details) {
     val image = backdrop
     val copy = details.downloads.firstOrNull { it.ready } ?: model.downloadedCopy(title)
     val largeText = LocalDensity.current.fontScale >= 1.5f
-    val artworkHero = (largeText || title.kind in listOf("Movie", "BoxSet", "Episode")) && image != null
+    val artworkHero = (largeText || title.kind in listOf("Movie", "BoxSet", "Episode", "Series")) && image != null
     val metadata: @Composable () -> Unit = {
         Text(title.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
         Text(details.metadata().joinToString(" · "), color = Secondary, style = MaterialTheme.typography.bodyMedium)
@@ -113,6 +114,44 @@ internal fun DetailsHeader(model: PhoneModel, details: Details) {
                 if (LocalDensity.current.fontScale > 1.4f) 64.dp else 96.dp).aspectRatio(2f / 3f),
                 download = copy, localOnly = details.offline)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) { metadata() }
+        }
+    }
+}
+
+internal fun Title.episodeNumber(): String? = indexNumber?.takeIf { kind == "Episode" }?.let { episode ->
+    seasonNumber?.let { "S$it · E$episode" } ?: "Episode $episode"
+}
+
+@Composable
+internal fun DetailsProgress(runtime: Double?, position: Double) {
+    if (runtime == null || runtime <= 0 || position <= 0) return
+    val watched = position.coerceAtMost(runtime)
+    val minutesLeft = kotlin.math.ceil((runtime - watched) / 60).toLong()
+    Text("$minutesLeft min left", color = Secondary, style = MaterialTheme.typography.bodySmall)
+    LinearProgressIndicator(progress = { (watched / runtime).toFloat() },
+        modifier = Modifier.fillMaxWidth().height(4.dp))
+}
+
+@Composable
+internal fun RelatedTitles(model: PhoneModel, titles: List<Title>, failed: Boolean, retry: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("More like this", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        if (failed) {
+            TextButton(onClick = retry) { Text("Retry similar titles") }
+        } else LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(titles, key = { it.key.id }) { title ->
+                Surface(onClick = { model.open(title) }, enabled = !model.busy,
+                    modifier = Modifier.width(if (LocalDensity.current.fontScale >= 1.5f) 168.dp else 120.dp),
+                    shape = MaterialTheme.shapes.medium, color = Panel) {
+                    Column {
+                        Poster(model, title, modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+                        Column(Modifier.padding(8.dp)) {
+                            Text(title.name, style = MaterialTheme.typography.titleSmall)
+                            title.year?.let { Text(it.toString(), color = Secondary, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -181,12 +220,14 @@ internal fun DetailsChildRow(
         val caption: @Composable () -> Unit = {
             Text(child.name, style = MaterialTheme.typography.titleMedium)
             val metadata = listOfNotNull(
-                child.indexNumber?.takeIf { child.kind == "Episode" }?.let { "Episode $it" },
+                child.episodeNumber(),
                 child.year?.takeIf { child.kind == "Movie" }?.toString(),
                 child.runtimeSeconds?.takeIf { child.kind != "Season" }?.let(::runtimeLabel),
-                child.resumeSeconds.takeIf { it > 0 }?.let { "${clock(it)} watched" },
+                "Watched".takeIf { child.watched },
+                child.resumeSeconds.takeIf { it > 0 && !child.watched && child.runtimeSeconds == null }?.let { "${clock(it)} watched" },
             )
             if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), color = Secondary, style = MaterialTheme.typography.bodySmall)
+            if (!child.watched) DetailsProgress(child.runtimeSeconds, child.resumeSeconds)
             if (availability != null || download != null) AvailabilityTag(download != null)
         }
         if (stacked) Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -4,6 +4,8 @@ use rustyfin_core::{
     jellyfin::{
         CredentialStore, Item, Server, ShelfKind,
         federation::{HomeFeed, SearchGroup},
+        feedback::TitleFeedback,
+        identity::ItemRef,
         home_state::{Home, home_feed_enabled},
         search::remember_search,
     },
@@ -329,6 +331,21 @@ impl Client {
             })(),
             "Could not save recent searches.",
         )
+    }
+
+    pub fn similar_titles(&self, key: TitleKey) -> Result<Vec<Title>, BridgeError> {
+        let owner = self.owner(Some(&key.origin))?;
+        let items = action(owner.similar_titles(&key.id), "Could not load similar titles.")?;
+        Ok(self.titles(items))
+    }
+
+    pub fn set_personal_rating(&self, key: TitleKey, likes: Option<bool>) -> Result<(), BridgeError> {
+        let owner = self.owner(Some(&key.origin))?;
+        let target = ItemRef { account: &key.origin, id: &key.id };
+        action(
+            owner.apply_title_feedback(target, TitleFeedback::Thumb(likes)),
+            "Could not save your rating.",
+        ).map(|_| ())
     }
 
     pub fn set_watched(&self, key: TitleKey, enabled: bool) -> Result<(), BridgeError> {

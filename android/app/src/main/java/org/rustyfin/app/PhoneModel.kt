@@ -131,6 +131,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var sleepDeadline = 0L
     private var pairing: Job? = null
     private val detailParents = ArrayDeque<Details>()
+    val detailDepth: Int get() = detailParents.size
     private var libraryGeneration = 0
     private var openedFrom: GridAnchor? = null
     private var playingOffline = false
@@ -490,6 +491,17 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     suspend fun seasonPreview(key: TitleKey, offline: Boolean): Details =
         withContext(if (offline) localDownloads else io) { client.details(key, offline, null) }
+
+    suspend fun similarTitles(key: TitleKey): List<Title> =
+        withContext(io) { client.similarTitles(key) }
+
+    fun rate(detailsToRate: Details, up: Boolean) = request {
+        val key = detailsToRate.title.key
+        val likes = up.takeUnless { it == detailsToRate.personalRating }
+        withContext(io) { client.setPersonalRating(key, likes) }
+        details?.takeIf { it.title.key == key }?.let { details = it.copy(personalRating = likes) }
+        destinations.loadDiscover(force = true)
+    }
 
     fun open(title: Title) = open(title.key)
 
