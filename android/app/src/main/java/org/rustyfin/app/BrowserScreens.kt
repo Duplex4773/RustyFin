@@ -338,7 +338,16 @@ private fun ShelfTile(model: PhoneModel, card: HomeCard, landscape: Boolean, mod
         if (it >= 60) "${(it / 60).toInt()} min left" else "${it.toInt()} s left"
     } else card.title.year?.toString()
     val copy: @Composable () -> Unit = {
-        Text(card.title.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        val episode = landscape && card.title.kind == "Episode"
+        val seriesName = card.seriesName?.trim()?.takeIf { episode && it.isNotEmpty() }
+        Text(seriesName ?: card.title.name, style = MaterialTheme.typography.titleMedium,
+            maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (episode) {
+            val episodeLabel = listOfNotNull(card.title.episodeNumber(),
+                card.title.name.takeIf { seriesName != null && it.isNotBlank() }).joinToString(" · ")
+            if (episodeLabel.isNotEmpty()) Text(episodeLabel, style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         val metadata = listOfNotNull(caption, model.cardAccount(card.title)).joinToString(" · ")
         if (metadata.isNotEmpty()) Text(metadata, style = MaterialTheme.typography.bodySmall, color = Secondary)
         card.reason?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelSmall) }

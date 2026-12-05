@@ -67,6 +67,7 @@ pub struct SearchPage {
 #[derive(uniffi::Record)]
 pub struct HomeCard {
     pub title: Title,
+    pub series_name: Option<String>,
     pub overview: Option<String>,
     pub reason: Option<String>,
     pub progress: f32,
@@ -185,6 +186,7 @@ impl Client {
                 let resume_seconds = seconds_from_ticks(item.position());
                 HomeCard {
                     title,
+                    series_name: item.series_name,
                     overview: item.overview,
                     reason: item
                         .featured_reason
