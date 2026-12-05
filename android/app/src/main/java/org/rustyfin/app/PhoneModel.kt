@@ -493,7 +493,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         withContext(if (offline) localDownloads else io) { client.details(key, offline, null) }
 
     suspend fun similarTitles(key: TitleKey): List<Title> =
-        withContext(io) { client.similarTitles(key) }
+        withContext(Dispatchers.IO) { client.similarTitles(key) }
 
     fun rate(detailsToRate: Details, up: Boolean) = request {
         val key = detailsToRate.title.key
