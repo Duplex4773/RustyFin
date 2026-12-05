@@ -243,7 +243,13 @@ impl Accessibility {
                                 Action::SetValue => match (entry.target, request.data) {
                                     (Target::Input(input), Some(ActionData::Value(value))) => {
                                         input.update(cx, |state, cx| {
-                                            state.set_value(value.into_string(), w, cx)
+                                            let value = value.into_string();
+                                            if state.value().as_str() != value {
+                                                state.set_value(value, w, cx);
+                                                // An accessibility edit should run the same change
+                                                // handlers as typing. set_value itself is silent.
+                                                cx.emit(gpui_component::input::InputEvent::Change);
+                                            }
                                         });
                                     }
                                     (Target::Seek(duration), data) => {

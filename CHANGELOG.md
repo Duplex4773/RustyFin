@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.99 - 2026-12-05
+
+- Update Search results when Windows accessibility tools edit or clear the search field.
+
 ## 0.1.98 - 2026-12-04
 
 - Keep Discover Featured focused on movies and series. A Continue Watching episode can feature its owning series while the episode remains available to resume on its shelf.
