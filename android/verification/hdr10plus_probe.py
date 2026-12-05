@@ -157,6 +157,68 @@ def palette_counts(image):
     return green, amber
 
 
+def pixel_hdr_output(surface, display, package):
+    """Correlate the app's scanout rectangle with the internal Pixel display's current state."""
+    surface = surface.replace("\r\n", "\n")
+    display = display.replace("\r\n", "\n")
+    frames = set()
+    display_sections = re.split(r"(?m)^Display (?=\d+ \((?:physical|virtual)\b)", surface)[1:]
+    for section in display_sections:
+        header, *layers = re.split(r"(?m)^\s*- Output Layer ", section)
+        if "(physical," not in header.splitlines()[0] or "layerStack=0 toInternalDisplay=true" not in header:
+            continue
+        for layer in layers:
+            if f"SurfaceView[{package}/" not in layer.splitlines()[0]:
+                continue
+            state = re.search(
+                r"(?m)^\s*forceClientComposition=false .*?displayFrame=\[([\d -]+)\].*?\bdataspace=(\w+)",
+                layer,
+            )
+            if not state or state[2] not in ("BT2020_ITU_PQ", "BT2020_PQ"):
+                continue
+            if not re.search(r"hwc: layer=\S+ composition=DEVICE\b", layer):
+                continue
+            rect = tuple(map(int, state[1].split()))
+            visible = re.search(r"Region output visibleRegion[^\n]*\n\s*\[\s*(-?\d+),\s*(-?\d+),\s*(-?\d+),\s*(-?\d+)\]", layer)
+            if visible and len(rect) == 4:
+                left, top, right, bottom = map(int, visible.groups())
+                if right > left and bottom > top and rect[2] > rect[0] and rect[3] > rect[1]:
+                    frames.add(rect)
+    pq_rows = []
+    # Exynos labels the display immediately *after* its mini-dump table.
+    table = re.search(
+        r"(?m)^=+\s*Mini dump\s*=+[ \t]*\n((?:[ \t]*\|[^\n]*\n|[ \t]*\n)+)"
+        r"[ \t]*\[PrimaryDisplay\] display information", surface,
+    )
+    primary_rows = table[1].splitlines() if table else []
+    for line in primary_rows:
+        fields = [part.strip() for part in line.strip().strip("|").split("|")]
+        if len(fields) > 11 and "P010" in fields[2] and fields[3].replace(" ", "").startswith("BT2020,ST2084,"):
+            composition = {value.strip() for value in fields[10].split(",")}
+            if composition == {"DEV"} and tuple(map(int, re.findall(r"-?\d+", fields[9]))) in frames:
+                pq_rows.append(line.strip())
+
+    # Ignore other displays, old brightness events, supported modes, and desired HDR ratios.
+    controller = next((part for part in re.split(r"(?m)^Display Power Controller:\s*$", display)[1:]
+                       if re.search(r"(?m)^\s*mDisplayId=0\s*$", part.partition("Display Power Controller Locked State:")[0])), "")
+    state = re.search(r"(?m)^HighBrightnessModeState:[^\S\n]*\n((?:[ \t][^\n]*\n|\n)*)", controller)
+
+    def field(name):
+        value = re.search(rf"(?m)^\s*{name}=(\S+)", state[1]) if state else None
+        return value[1] if value else None
+
+    return {"hardware_composer_pq": pq_rows, "hdr_layer_present": field("mIsHdrLayerPresent"),
+            "brightness_mode": field("mHbmMode")}
+
+
+def pixel_hdr_active(evidence):
+    return (
+        bool(evidence["hardware_composer_pq"])
+        and evidence["hdr_layer_present"] == "true"
+        and evidence["brightness_mode"] == "hdr"
+    )
+
+
 def capture(phone, folder, label, require_hdr_evidence):
     target = {"off": (False, False), "ass": (True, False), "pgs": (False, True),
               "off-again": (False, False)}[label]
@@ -173,22 +235,17 @@ def capture(phone, folder, label, require_hdr_evidence):
     image.save(folder / f"{label}.png")
     surface = phone.shell("dumpsys", "-t", "5", "SurfaceFlinger")
     display = phone.shell("dumpsys", "-t", "5", "display")
-    # The Pixel composer emits the format, transfer and composition type on one row.
-    # Keep this separate from historical HDR events and display capability lists.
-    device_pq = [line.strip() for line in surface.splitlines()
-                 if re.search(r"^\s*\|[^\n]*P010[^\n]*BT2020\s*,\s*ST2084[^\n]*\|[^\n]*\bDEV\b", line)]
-    ratios = [float(ratio) for ratio in re.findall(r"\bhdrSdrRatio ([0-9.]+)", display)]
-    evidence = {
-        "hardware_composer_pq": device_pq,
-        "display_hdr_sdr_ratios": ratios,
-        "app_layers": [line.strip() for line in surface.splitlines()
-                       if PACKAGE in line and "SurfaceView" in line and "(BLAST)" in line],
-        "recent_hdr_events": [line for line in surface.splitlines() if "numHdrLayers(" in line][-4:],
-    }
+    evidence = pixel_hdr_output(surface, display, PACKAGE)
+    # Keep legacy diagnostics available to readers of earlier probe receipts.
+    evidence["display_hdr_sdr_ratios"] = [float(r) for r in re.findall(r"\bhdrSdrRatio ([0-9.]+)", display)]
+    evidence["app_layers"] = [line.strip() for line in surface.splitlines()
+                              if PACKAGE in line and "SurfaceView" in line and "(BLAST)" in line]
+    evidence["recent_hdr_events"] = [line for line in surface.splitlines() if "numHdrLayers(" in line][-4:]
     (folder / f"{label}-device.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-    if require_hdr_evidence and (not device_pq or not any(ratio > 1.0 for ratio in ratios)):
-        raise AssertionError(f"{label}: the physical display did not report device-composed P010 PQ and active HDR")
-    print(f"{label}: green={green}, amber={amber}, device P010 PQ={bool(device_pq)}, HDR/SDR={ratios}", flush=True)
+    active = pixel_hdr_active(evidence)
+    if require_hdr_evidence and not active:
+        raise AssertionError(f"{label}: missing app-owned P010/PQ scanout or active HDR on the internal Pixel display")
+    print(f"{label}: green={green}, amber={amber}, active Pixel HDR={active}", flush=True)
 
 
 def codec_metrics(phone):
