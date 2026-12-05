@@ -273,8 +273,7 @@ def exercise(phone, fixture, folder, require_hdr_evidence):
     phone.wait("Native MediaCodec")
     switches = [n for n in phone.ui() if n.attrib.get("checkable") == "true"]
     assert len(switches) == 1
-    if switches[0].attrib.get("checked") != "true":
-        phone.tap(switches[0])
+    assert switches[0].attrib.get("checked") == "true", "Eligible HDR10+ should start with native output selected"
     phone.click("Subtitles")
     phone.click("Off")
     phone.click("Resume at 0:12")

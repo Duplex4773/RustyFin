@@ -93,7 +93,7 @@ $firstLibrary = $null
 $archive = Open-VerifiedMpvArchive $mpv $url $hash
 $hdrArchive = $null
 try {
-    if (!$Release -and !$NativeHdrPrototype) {
+    if (!$NativeHdrPrototype) {
         $hdrArchive = Open-VerifiedMpvArchive $hdrMpv $hdrUrl $hdrHash
     }
     if ($Release) {
@@ -129,6 +129,9 @@ try {
                 if (!$entry) { throw "Missing HDR $libraryName for $name." }
                 $targetPath = if ($libraryName -eq 'mpv') { $hdrLibrary } else { Join-Path $hdrDestination $entry.Name }
                 [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $targetPath, $true)
+                if ($Release) {
+                    & (Join-Path $llvm 'llvm-strip.exe') --strip-all $targetPath
+                }
             }
             # Released with separate FFmpeg modules and the same libc++ dependency as stock mpv.
             python -B (Join-Path $PSScriptRoot 'rename-hdr-soname.py') $hdrLibrary

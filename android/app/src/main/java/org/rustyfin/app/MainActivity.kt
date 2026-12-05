@@ -377,7 +377,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     val title = details.title
     val chosen = model.selection
     val edition = details.editions.firstOrNull { it.id == chosen.edition } ?: details.editions.firstOrNull()
-    var native by rememberSaveable(title.key, edition?.id) { mutableStateOf(false) }
+    var nativeOverride by rememberSaveable(title.key, edition?.id) { mutableStateOf<Boolean?>(null) }
     var downloadQualityOpen by rememberSaveable { mutableStateOf(false) }
     var automaticDownloadsOpen by rememberSaveable { mutableStateOf(false) }
     var visibleCollectionTitles by rememberSaveable { mutableIntStateOf(36) }
@@ -388,13 +388,16 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
         NativeHdrFormat.HDR10_PLUS -> Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS
         null -> null
     }
+    val supportedHdr = hdrType != null && supportsHdrType(display, hdrType)
+    val nativeRequested = nativeOverride ?: supportedHdr
     val nativeEligible = singleVideo && !details.offline && !model.cast.routeSelected &&
         model.videoDecodeMode == VideoDecodeMode.HARDWARE &&
-        (BuildConfig.NATIVE_HDR_PROTOTYPE || (hdrType != null && supportsHdrType(display, hdrType)))
-    val nativeAvailable by produceState(false, nativeEligible, model) {
-        value = nativeEligible && model.canUseNativeHdr()
-    }
-    val allowNative = nativeEligible && nativeAvailable
+        (BuildConfig.NATIVE_HDR_PROTOTYPE || supportedHdr)
+    val nativeAvailable = if (nativeEligible) {
+        produceState<Boolean?>(null, model) { value = model.canUseNativeHdr() }.value
+    } else false
+    val playEnabled = !model.busy && (!nativeRequested || nativeAvailable != null)
+    val useNative = nativeRequested && nativeAvailable == true
     if (!details.offline && !model.cast.routeSelected) {
         LaunchedEffect(model, title.key) { model.showDetailTheme(title.key) }
     }
@@ -471,7 +474,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     }
                     if (singleVideo && !details.offline) {
                         val resume = details.resumeSeconds > 0.0
-                        if (allowNative) {
+                        if (nativeAvailable == true) {
                             val label = when {
                                 BuildConfig.NATIVE_HDR_PROTOTYPE -> "Native MediaCodec"
                                 edition?.nativeHdr == NativeHdrFormat.HDR10 -> "Native HDR10"
@@ -480,16 +483,16 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(label, Modifier.weight(1f))
                                 Switch(
-                                    checked = native,
-                                    onCheckedChange = { native = it },
+                                    checked = nativeRequested,
+                                    onCheckedChange = { nativeOverride = it },
                                     modifier = Modifier.semantics { contentDescription = label },
                                     enabled = !model.busy,
                                 )
                             }
                         }
                         LightButton(if (resume) "Resume at ${clock(details.resumeSeconds)}" else "Play",
-                            enabled = !model.busy) { model.play(false, native && allowNative) }
-                        if (resume) OutlinedButton(onClick = { model.play(true, native && allowNative) }, enabled = !model.busy) {
+                            enabled = playEnabled) { model.play(false, useNative) }
+                        if (resume) OutlinedButton(onClick = { model.play(true, useNative) }, enabled = playEnabled) {
                             Text("Play from beginning")
                         }
                     }

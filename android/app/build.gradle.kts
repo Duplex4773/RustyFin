@@ -57,7 +57,7 @@ android {
     if (nativeHdr) {
         sourceSets["debug"].manifest.srcFile("src/nativeHdr/AndroidManifest.xml")
     } else {
-        sourceSets["debug"].jniLibs.srcDir(layout.projectDirectory.dir("build/generated/nativeHdrJniLibs"))
+        sourceSets["main"].jniLibs.srcDir(layout.projectDirectory.dir("build/generated/nativeHdrJniLibs"))
     }
 }
 

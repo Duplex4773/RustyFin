@@ -147,13 +147,13 @@ python -B android/verification/phone_layout.py --adb adb --serial emulator-5554 
 
 Use `--profile compact`, `--profile medium` or `--profile large-text` to repeat one layout. With the references supplied, a full run saves a side-by-side comparison with the two standard-text layouts. Use the real TalkBack service for focus and activation checks. The layout probe inspects Android's accessibility nodes for labels and touch bounds.
 
-## Native HDR10 and HDR10+ in the standard debug APK
+## Native HDR10 and HDR10+ in the standard APK
 
-For a Jellyfin edition identified as HEVC HDR10 or HDR10+, turn on **Native HDR10** or **Native HDR10+** in Details before playing. The matching option appears when the display advertises the format and hardware decoding is selected. Video plays through MediaCodec, and **Captions** switches embedded ASS and PGS tracks on a separate transparent Surface. Automatic activation remains off while display-side use of dynamic metadata is being verified. The preview runtime is packaged only in debug builds. With the native option off, the regular GPU renderer produced SDR output for these same sources on the Pixel.
+In both debug and release APKs, **Native HDR10** or **Native HDR10+** starts on in Details when the selected online HEVC edition matches the phone display, hardware decoding is selected, and the native renderer is available. Play and Resume respect the switch. Turn it off on that edition to use the regular GPU renderer, including if a subtitle cue disappears on the native path. The switch controls local playback. The Pixel audit confirmed native HDR output for both formats. Per-scene HDR10+ processing by the panel remains unverified.
 
 ## Native HDR10+ prototype
 
-Build the separate `org.rustyfin.app.hdr` debug app. On a title's Details page, turn on **Native MediaCodec** before playing. Video goes from libmpv's `mediacodec_embed` output to the video SurfaceView. A transparent SurfaceView above it receives libmpv's ASS and PGS rendering. The **Captions** menu switches embedded tracks in the same playback session. The video and subtitle surfaces share the fitted picture bounds. The player header reports the active mpv output and decoder, the transfer function, and the display's advertised HDR10+ capability.
+Build the separate `org.rustyfin.app.hdr` debug app. On a compatible HDR title's Details page, **Native MediaCodec** starts on. The prototype also allows manual testing of other formats. Video goes from libmpv's `mediacodec_embed` output to the video SurfaceView. A transparent SurfaceView above it receives libmpv's ASS and PGS rendering. The **Captions** menu switches embedded tracks in the same playback session. The video and subtitle surfaces share the fitted picture bounds. The player header reports the active mpv output and decoder, the transfer function, and the display's advertised HDR10+ capability.
 
 ```powershell
 .\android\Build-Android.ps1 -Ndk $env:ANDROID_NDK_HOME -Abi arm64-v8a -NativeHdrPrototype
