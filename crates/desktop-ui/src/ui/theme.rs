@@ -67,8 +67,20 @@ pub(super) const PLAYER_MENU_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xad;
 pub(super) const PLAYER_NOTICE_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xb8;
 pub(super) const PLAYER_DRAWER_FILL: u32 = (PLAYER_GLASS_INK << 8) | 0xd4;
 
-pub(super) fn player_dock_background() -> Background {
-    player_glass_gradient(PLAYER_DOCK_FILL, 0.74)
+// Adjust only the ink behind controls on the native Dolby Vision video plane.
+// A fractional optical density lifts medium tints while retaining more ink
+// in the denser episode drawer. Transparent and opaque endpoints are fixed.
+pub(super) fn player_glass_fill(fill: u32, native_dolby: bool) -> u32 {
+    if !native_dolby {
+        return fill;
+    }
+    let alpha = (fill & 0xff) as f32 / 255.;
+    let adjusted = 1. - (1. - alpha).powf(2. / 3.);
+    (fill & 0xffffff00) | (adjusted * 255.).round() as u32
+}
+
+pub(super) fn player_dock_background(native_dolby: bool) -> Background {
+    player_glass_gradient(player_glass_fill(PLAYER_DOCK_FILL, native_dolby), 0.74)
 }
 
 pub(super) fn player_glass_gradient(fill: u32, top: f32) -> Background {
@@ -84,25 +96,6 @@ pub(super) fn player_glass_gradient(fill: u32, top: f32) -> Background {
         ),
         linear_color_stop(bottom, 1.),
     )
-}
-
-// Anchor the stroke against the tint on HDR so specular highlights cannot light up the edge.
-pub(super) fn player_glass_edge(fill: u32, stroke: u32, stable: bool) -> Rgba {
-    if !stable {
-        return rgba(stroke);
-    }
-    let [r, g, b, _] = fill.to_be_bytes();
-    let [sr, sg, sb, opacity] = stroke.to_be_bytes();
-    let alpha = u16::from(opacity);
-    let over_fill = |edge: u8, base: u8| {
-        ((u16::from(edge) * alpha + u16::from(base) * (255 - alpha) + 127) / 255) as u8
-    };
-    rgba(u32::from_be_bytes([
-        over_fill(sr, r),
-        over_fill(sg, g),
-        over_fill(sb, b),
-        0xff,
-    ]))
 }
 
 pub(super) const OSD_RADIUS: f32 = 14.;
@@ -266,8 +259,8 @@ pub(crate) fn apply(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_DOCK_FILL, PLAYER_GLASS_EDGE,
-        PLAYER_TITLE_FILL, hero_scrim_pixels, player_dock_background, player_glass_edge,
+        ICON_FONT, ICON_FONT_BYTES, OSD_ICON, PLAYER_DOCK_FILL, hero_scrim_pixels,
+        player_dock_background,
     };
     use gpui::{linear_color_stop, linear_gradient, rgb, rgba};
 
@@ -283,22 +276,28 @@ mod tests {
     }
 
     #[test]
-    fn player_glass_edge_stays_subdued_on_hdr() {
-        assert_eq!(
-            player_glass_edge(PLAYER_TITLE_FILL, PLAYER_GLASS_EDGE, false),
-            rgba(PLAYER_GLASS_EDGE)
-        );
-        assert_eq!(
-            player_glass_edge(PLAYER_TITLE_FILL, PLAYER_GLASS_EDGE, true),
-            rgb(0x3a3b3f)
-        );
+    fn native_dolby_lifts_only_the_translucent_backing() {
+        for alpha in 0..=255 {
+            let fill = 0x0c0e1300 | alpha;
+            assert_eq!(super::player_glass_fill(fill, false), fill);
+            let native = super::player_glass_fill(fill, true);
+            assert_eq!(native >> 8, fill >> 8);
+            assert!((native & 0xff) <= alpha);
+        }
+        assert_eq!(super::player_glass_fill(0, true), 0);
+        assert_eq!(super::player_glass_fill(0xffffffff, true), 0xffffffff);
+        let dock = super::player_glass_fill(PLAYER_DOCK_FILL, true) & 0xff;
+        let drawer = super::player_glass_fill(super::PLAYER_DRAWER_FILL, true) & 0xff;
+        assert!(dock < PLAYER_DOCK_FILL & 0xff);
+        assert!(drawer > dock);
     }
+
     #[test]
     fn player_dock_keeps_both_gradient_stops_translucent() {
         let bottom = rgba(PLAYER_DOCK_FILL);
         assert!(bottom.a < 0.60);
         assert_eq!(
-            player_dock_background(),
+            player_dock_background(false),
             linear_gradient(
                 180.,
                 linear_color_stop(rgb(0x0c0e13).alpha(bottom.a * 0.74), 0.),

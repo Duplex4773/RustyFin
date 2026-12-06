@@ -1197,7 +1197,10 @@ impl Library {
         let fill = playback_menu_fill(page);
         (
             super::player_chrome::video_overlay_surface(div(), p, fill)
-                .bg(player_glass_gradient(fill, 0.91))
+                .bg(player_glass_gradient(
+                    player_glass_fill(fill, p.native_dolby()),
+                    0.91,
+                ))
                 .track_focus(&self.menu_focus.scope)
                 .tab_stop(false)
                 .size_full()

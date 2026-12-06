@@ -169,19 +169,15 @@ pub(super) fn player_tooltip(tooltip: Tooltip) -> Tooltip {
 
 pub(super) fn video_overlay_surface<D: Styled>(panel: D, p: &Player, fill: u32) -> D {
     panel
-        .bg(rgba(fill))
+        .bg(rgba(player_glass_fill(fill, p.native_dolby())))
         .border_1()
-        .border_color(player_glass_edge(
-            fill,
-            PLAYER_GLASS_EDGE,
-            p.stabilize_video_overlays(),
-        ))
+        .border_color(rgba(PLAYER_GLASS_EDGE))
 }
 
 fn osd_glass(panel: Div, p: &Player, fill: u32) -> Div {
     video_overlay_surface(panel, p, fill)
         .rounded(px(OSD_RADIUS))
-        .when(!p.stabilize_video_overlays(), |d| d.backdrop_blur(px(8.)))
+        .backdrop_blur(px(8.))
 }
 
 fn playback_range(route: &Route, source: &Source) -> Option<String> {
@@ -482,6 +478,7 @@ impl Library {
             .flat_map(|item| item.chapters.iter().flatten())
             .filter_map(|c| c.marker_fraction(duration).map(|fraction| fraction as f32))
             .collect::<Vec<_>>();
+        let clock_fill = rgba(player_glass_fill(PLAYER_CLOCK_FILL, p.native_dolby()));
         let rail = self.controls.seek_rail.clone();
         let mut remaining = overlay_text(
             format!("−{}", clock(duration - time)),
@@ -491,7 +488,7 @@ impl Library {
         .font(tabular_font())
         .px(px(6.))
         .rounded(px(5.))
-        .bg(rgba(PLAYER_CLOCK_FILL))
+        .bg(clock_fill)
         .id("player-time-remaining");
         if !p.status.paused && self.controls.speed > 0. {
             let seconds = ((duration - time).max(0.) / self.controls.speed).ceil() as i64;
@@ -534,12 +531,7 @@ impl Library {
                             );
                             w.paint_quad(fill(bounds, color).corner_radii(px(height / 2.)));
                         };
-                        mark(
-                            left - px(1.),
-                            width + px(2.),
-                            thickness + 2.,
-                            rgba(PLAYER_CLOCK_FILL),
-                        );
+                        mark(left - px(1.), width + px(2.), thickness + 2., clock_fill);
                         mark(left, width, thickness, rgba(0xffffff32));
                         if ranges.is_empty() {
                             mark(
@@ -577,7 +569,7 @@ impl Library {
                             x - px(SEEK_THUMB / 2. + 1.),
                             px(SEEK_THUMB + 2.),
                             SEEK_THUMB + 2.,
-                            rgba(PLAYER_CLOCK_FILL),
+                            clock_fill,
                         );
                         mark(
                             x - px(SEEK_THUMB / 2.),
@@ -642,7 +634,7 @@ impl Library {
                             .font(tabular_font())
                             .px(px(6.))
                             .rounded(px(5.))
-                            .bg(rgba(PLAYER_CLOCK_FILL)),
+                            .bg(clock_fill),
                     )
                     .child(remaining),
             )
@@ -904,7 +896,10 @@ impl Library {
         let group = || {
             div()
                 .rounded_full()
-                .bg(rgba(PLAYER_TRANSPORT_FILL))
+                .bg(rgba(player_glass_fill(
+                    PLAYER_TRANSPORT_FILL,
+                    p.native_dolby(),
+                )))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1010,12 +1005,11 @@ impl Library {
             .justify_between()
             .child(playback)
             .child(utility);
-        let stable = p.stabilize_video_overlays();
         let dock = video_overlay_surface(div().occlude(), p, PLAYER_DOCK_FILL)
             .rounded(px(OSD_RADIUS))
-            .bg(player_dock_background())
+            .bg(player_dock_background(p.native_dolby()))
             .when(
-                !stable && self.prefs.appearance.blur_player_dock && dock_backdrop_blur(),
+                self.prefs.appearance.blur_player_dock && dock_backdrop_blur(),
                 |d| d.backdrop_blur(px(8.)),
             );
         dock.flex_none()
@@ -1550,11 +1544,7 @@ impl Library {
                             .inset_0()
                             .rounded(px(7.))
                             .border_1()
-                            .border_color(player_glass_edge(
-                                PLAYER_NOTICE_FILL,
-                                PLAYER_GLASS_EDGE,
-                                p.stabilize_video_overlays(),
-                            )),
+                            .border_color(rgba(PLAYER_GLASS_EDGE)),
                     )
                     .child(
                         label(caption, 12., TEXT)

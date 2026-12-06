@@ -50,8 +50,6 @@ pub fn hdr_settings(window: &Window) -> Option<HdrSettings> {
 #[cfg(target_os = "windows")]
 #[path = "../platform/windows/display.rs"]
 mod display;
-#[cfg(windows)]
-pub(crate) use display::hdr_composition;
 #[cfg(target_os = "windows")]
 #[path = "../platform/windows/endpoints.rs"]
 mod endpoints;
@@ -259,10 +257,6 @@ impl Drop for Surface {
 }
 
 pub struct Player {
-    #[cfg(windows)]
-    pub(crate) hdr_composition_task: Option<gpui::Task<()>>,
-    #[cfg(windows)]
-    pub(crate) hdr_composition: Option<bool>,
     #[cfg(target_os = "linux")]
     pub render_wake_task: Option<gpui::Task<()>>,
     // The engine must release its presentation resources before destroying the HWND.
@@ -449,10 +443,6 @@ impl Player {
             label,
             opening_request: request.clone(),
             #[cfg(windows)]
-            hdr_composition_task: None,
-            #[cfg(windows)]
-            hdr_composition: None,
-            #[cfg(windows)]
             route_notice: request.startup_notice(),
             #[cfg(target_os = "linux")]
             route_notice,
@@ -555,6 +545,13 @@ impl Player {
         self.wake_controls();
     }
 
+    pub(crate) fn native_dolby(&self) -> bool {
+        #[cfg(windows)]
+        return matches!(&self.engine, Engine::Native(_));
+        #[cfg(target_os = "linux")]
+        false
+    }
+
     pub fn keyboard_controls(&self) -> bool {
         self.keyboard_controls
     }
@@ -573,16 +570,6 @@ impl Player {
             self.keyboard_controls || self.controls.last_activity.elapsed() >= CONTROLS_IDLE;
         self.use_pointer_controls();
         repaint
-    }
-
-    pub(crate) fn stabilize_video_overlays(&self) -> bool {
-        #[cfg(windows)]
-        return !self.audio_only
-            && self
-                .hdr_composition
-                .unwrap_or_else(|| self.opening_request.route.native_profile().is_some());
-        #[cfg(target_os = "linux")]
-        false
     }
 
     #[cfg(target_os = "linux")]

@@ -1887,38 +1887,6 @@ impl Library {
                 }
             }));
         }
-        #[cfg(windows)]
-        if let Some(player) = self.player.as_mut().filter(|p| !p.audio_only)
-            && let Ok(hwnd) = crate::player::parent(window)
-        {
-            let hwnd = hwnd.0 as usize;
-            player.hdr_composition_task = Some(cx.spawn_in(window, async move |view, cx| {
-                loop {
-                    let hdr = cx
-                        .background_executor()
-                        .spawn(async move {
-                            use windows::Win32::Foundation::HWND;
-                            crate::player::hdr_composition(HWND(hwnd as *mut _))
-                        })
-                        .await;
-                    if view
-                        .update(cx, |s, cx| {
-                            if let Some(player) = &mut s.player
-                                && hdr.is_some()
-                                && player.hdr_composition != hdr
-                            {
-                                player.hdr_composition = hdr;
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                }
-            }));
-        }
         self.focus.focus(window, cx);
         self.load_next_episode(window, cx);
         let mut playback_display = window.display(cx).map(|d| d.id());
