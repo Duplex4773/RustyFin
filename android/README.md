@@ -149,7 +149,7 @@ Use `--profile compact`, `--profile medium` or `--profile large-text` to repeat 
 
 ## Native HLG, HDR10 and HDR10+ in the standard APK
 
-In both debug and release APKs, **Native HLG**, **Native HDR10** or **Native HDR10+** starts on in Details when the selected online HEVC edition matches the phone display, hardware decoding is selected, and the native renderer is available. Play and Resume respect the switch. Continue Watching, series and collection playback check the prepared edition against the current display when starting an online item. Turn it off on that edition to use the regular GPU renderer, including if a subtitle cue disappears on the native path. The switch controls local playback. The Pixel audit confirmed native HDR output for both formats. Per-scene HDR10+ processing by the panel remains unverified.
+In both debug and release APKs, **Native HLG**, **Native HDR10** or **Native HDR10+** starts on in Details when the selected online HEVC edition matches the phone display, hardware decoding is selected, and the native renderer is available. Play and Resume respect the switch. Continue Watching, series and collection playback check the prepared edition against the current display when starting an online item. Turn it off on that edition to use the regular GPU renderer, including if a subtitle cue disappears on the native path. The switch controls local playback. On the Pixel 9 Pro XL, the hardware composer presented HEVC HLG as BT.2020 HLG, and HDR10 and HDR10+ sources as BT.2020 PQ. The HLG plane stayed active through paused Surface replacement. Per-scene HDR10+ processing by the panel remains unverified.
 
 ## Native HDR10+ prototype
 
