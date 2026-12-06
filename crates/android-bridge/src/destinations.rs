@@ -480,6 +480,7 @@ pub enum SettingsChange {
     Performance { enabled: bool },
     DetailThemeSongs { enabled: bool },
     DetailThemeBackdrops { enabled: bool },
+    HideUnwatchedPreviews { enabled: bool },
     SubtitleSize { points: u32 },
     ResumeRewind { seconds: u32 },
     RemoteBitrate { bits_per_second: Option<u32> },
@@ -536,6 +537,7 @@ impl Client {
                     SettingsChange::Autoplay { enabled } => prefs.autoplay = enabled,
                     SettingsChange::Performance { enabled } => prefs.performance_overlay = enabled,
                     SettingsChange::DetailThemeSongs { enabled } => prefs.detail_theme_songs = enabled,
+                    SettingsChange::HideUnwatchedPreviews { enabled } => prefs.appearance.hide_unwatched_previews = enabled,
                     SettingsChange::DetailThemeBackdrops { enabled } => prefs.detail_theme_backdrops = enabled,
                     SettingsChange::SubtitleSize { points } => prefs.subtitle_size = points,
                     SettingsChange::ResumeRewind { seconds } => {

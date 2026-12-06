@@ -340,13 +340,24 @@ fn native_hdr_matches_the_hevc_transfer_and_excludes_dolby_vision() {
 
 #[derive(uniffi::Record)]
 pub struct DetailCredit {
+    pub has_portrait: bool,
     pub key: TitleKey,
     pub name: String,
     pub role: Option<String>,
 }
 
 #[derive(uniffi::Record)]
+pub struct DetailChapter {
+    pub index: u32,
+    pub name: Option<String>,
+    pub position: f64,
+    pub has_image: bool,
+}
+
+#[derive(uniffi::Record)]
 pub struct Details {
+    pub chapters: Vec<DetailChapter>,
+    pub hide_unwatched_previews: bool,
     pub credits: Vec<DetailCredit>,
     pub community_rating: Option<f64>,
     pub personal_rating: Option<bool>,
@@ -435,18 +446,18 @@ struct ClientState {
     server: Option<Server>,
     connected: Vec<Server>,
     pairing: Option<(Server, String)>,
-    artwork: HashMap<(String, String, bool), rustyfin_core::jellyfin::Art>,
+    artwork: HashMap<(String, String, ArtKind), rustyfin_core::jellyfin::Art>,
 }
 
 impl ClientState {
     fn title(&mut self, item: Item) -> Title {
         if let Some(origin) = &item.origin {
-            for (wide, art) in [
-                (false, item.art(ArtKind::Poster)),
-                (true, browse_landscape(&item)),
+            for (kind, art) in [
+                (ArtKind::Poster, item.art(ArtKind::Poster)),
+                (ArtKind::Backdrop, browse_landscape(&item)),
             ] {
                 if let Some(art) = art {
-                    self.artwork.insert((origin.clone(), item.id.clone(), wide), art);
+                    self.artwork.insert((origin.clone(), item.id.clone(), kind), art);
                 }
             }
         }
@@ -825,12 +836,42 @@ impl Client {
         } else {
             item.position()
         };
+        let credits = {
+            let mut state = self.state.lock().unwrap();
+            item.people.iter().flatten().filter(|person| !person.id.is_empty()).map(|person| {
+                let portrait = person.portrait(Some(&key.origin));
+                let has_portrait = portrait.is_some();
+                if let Some(art) = portrait {
+                    state.artwork.insert((key.origin.clone(), person.id.clone(), ArtKind::Poster), art);
+                }
+                DetailCredit {
+                    key: TitleKey { origin: key.origin.clone(), id: person.id.clone() },
+                    name: person.name.clone(),
+                    role: person.role.clone().or_else(|| person.kind.clone()),
+                    has_portrait,
+                }
+            }).collect()
+        };
+        let chapters = {
+            let mut state = self.state.lock().unwrap();
+            item.chapters.iter().flatten().enumerate().map(|(index, chapter)| {
+                let kind = ArtKind::Chapter(index);
+                let art = item.art(kind);
+                let has_image = art.is_some();
+                if let Some(art) = art {
+                    state.artwork.insert((key.origin.clone(), key.id.clone(), kind), art);
+                }
+                DetailChapter { index: index as u32, name: chapter.name.clone(),
+                    position: chapter.start_seconds(), has_image }
+            }).collect()
+        };
         Ok(Details {
-            credits: item.people.iter().flatten().filter(|person| !person.id.is_empty()).map(|person| DetailCredit {
-                key: TitleKey { origin: key.origin.clone(), id: person.id.clone() },
-                name: person.name.clone(),
-                role: person.role.clone().or_else(|| person.kind.clone()),
-            }).collect(),
+            chapters,
+            hide_unwatched_previews: if matches!(item.kind.as_str(), "Series" | "Season") {
+                action(destinations::load_preferences(&profile), "Could not load preview preferences.")?
+                    .appearance.hide_unwatched_previews
+            } else { false },
+            credits,
             community_rating: item.community_rating,
             personal_rating: item.user_data.as_ref().and_then(|data| data.thumb()),
             related_key: item.related_id().map(|id| TitleKey { origin: key.origin.clone(), id: id.to_owned() }),
@@ -859,12 +900,18 @@ impl Client {
     }
 
     pub fn artwork(&self, key: TitleKey, wide: bool, local_only: bool) -> Option<Vec<u8>> {
-        let art = self
-            .state
-            .lock()
-            .unwrap()
-            .artwork
-            .get(&(key.origin.clone(), key.id, wide))
+        self.detail_art(&key, if wide { ArtKind::Backdrop } else { ArtKind::Poster }, local_only)
+    }
+
+    pub fn chapter_artwork(&self, key: TitleKey, index: u32, local_only: bool) -> Option<Vec<u8>> {
+        self.detail_art(&key, ArtKind::Chapter(index as usize), local_only)
+    }
+}
+
+impl Client {
+    fn detail_art(&self, key: &TitleKey, kind: ArtKind, local_only: bool) -> Option<Vec<u8>> {
+        let art = self.state.lock().unwrap().artwork
+            .get(&(key.origin.clone(), key.id.clone(), kind))
             .cloned()?;
         let owner = self.owner(Some(&key.origin)).ok()?;
         let dir = self.config.storage.cache.join("posters");
@@ -879,7 +926,10 @@ impl Client {
         }
         Some(bytes)
     }
+}
 
+#[uniffi::export]
+impl Client {
     pub fn prepare(
         &self,
         key: TitleKey,

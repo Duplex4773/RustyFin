@@ -137,6 +137,7 @@ impl Client {
         key: TitleKey,
         from_beginning: bool,
         selection: Option<Selection>,
+        chapter: Option<u32>,
     ) -> Result<Arc<CastLoad>, BridgeError> {
         let server = self.owner(Some(&key.origin))?;
         action(
@@ -158,14 +159,19 @@ impl Client {
                     owner,
                 )?;
                 // The receiver negotiates playback and reports it to Jellyfin. There is no phone playback request.
-                Ok(Arc::new(CastLoad::new(
+                let ticks = chapter.map(|index| item.chapters.as_deref().unwrap_or_default()
+                    .get(index as usize).map(|cue| cue.start_position_ticks)
+                    .context("The chapter is unavailable.")).transpose()?;
+                let mut load = CastLoad::new(
                     owner,
                     self.config.installation_id.clone(),
                     token,
                     item,
                     choice,
                     from_beginning,
-                )?))
+                )?;
+                if let Some(ticks) = ticks { load.start_ticks = ticks; }
+                Ok(Arc::new(load))
             })(),
             "Could not prepare this title for the Cast receiver. Check the edition and tracks.",
         )
@@ -227,7 +233,7 @@ mod tests {
             .profile()
             .key;
         let server = thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut stream, _) = west.accept().unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut lines = Vec::new();
@@ -248,6 +254,7 @@ mod tests {
                 assert!(lines.iter().any(|line| line.contains("west-fixture-auth")));
                 let body = json!({"Id":"colliding-id", "Name":"West episode", "Type":"Episode",
                     "UserData":{"PlaybackPositionTicks":240000000},
+                    "Chapters":[{"Name":"The pier","StartPositionTicks":380000000}],
                     "MediaSources":[{"Id":"main","SupportsDirectPlay":true}, {"Id":"commentary-cut",
                     "MediaStreams":[{"Type":"Audio","Index":2}]}]})
                 .to_string();
@@ -274,7 +281,7 @@ mod tests {
             subtitle: Some(-1),
         };
         let load = client
-            .prepare_cast(key.clone(), false, Some(selected.clone()))
+            .prepare_cast(key.clone(), false, Some(selected.clone()), None)
             .unwrap();
         let parse = |load: &CastLoad, command| -> Value {
             serde_json::from_str(
@@ -314,7 +321,12 @@ mod tests {
             load.receiver_message("Receiver".into(), CastCommand::Seek { seconds: f64::NAN })
                 .is_err()
         );
-        let restart = client.prepare_cast(key, true, Some(selected)).unwrap();
+        let chapter = client.prepare_cast(key.clone(), true, Some(selected.clone()), Some(0)).unwrap();
+        let chapter_play = parse(&chapter, CastCommand::PlayNow);
+        assert_eq!(chapter_play["options"]["startPositionTicks"], 380000000);
+        assert_eq!(chapter_play["options"]["mediaSourceId"], "commentary-cut");
+        assert_eq!(chapter_play["userId"], "west-user");
+        let restart = client.prepare_cast(key, true, Some(selected), None).unwrap();
         assert_eq!(
             parse(&restart, CastCommand::PlayNow)["options"]["startPositionTicks"],
             0
