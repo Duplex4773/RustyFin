@@ -520,7 +520,12 @@ impl Library {
             .justify_center();
         let image = self.artwork.get(item.landscape());
         art = if let Some(image) = image {
-            art.child(img(image).size_full().object_fit(ObjectFit::Cover))
+            art.child(
+                img(image)
+                    .size_full()
+                    .rounded_lg()
+                    .object_fit(ObjectFit::Cover),
+            )
         } else {
             art.child(icon(VIDEO, 30.).text_color(rgb(MUTED)))
         };

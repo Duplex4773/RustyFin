@@ -1448,8 +1448,12 @@ impl Library {
                     .rounded_md()
                     .bg(rgb(ACTIVE));
                 if let Some(img_data) = self.artwork.get(child.landscape()) {
-                    thumbnail =
-                        thumbnail.child(img(img_data).size_full().object_fit(ObjectFit::Cover));
+                    thumbnail = thumbnail.child(
+                        img(img_data)
+                            .size_full()
+                            .rounded_md()
+                            .object_fit(ObjectFit::Cover),
+                    );
                 }
                 if let Some(strip) = self.card_format_strip(child, &("episode", i).into(), 128., cx)
                 {

@@ -1535,6 +1535,7 @@ impl Library {
                                 .absolute()
                                 .inset_0()
                                 .size_full()
+                                .rounded(px(7.))
                                 .object_fit(ObjectFit::Cover),
                         )
                     })

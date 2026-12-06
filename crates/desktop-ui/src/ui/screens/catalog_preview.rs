@@ -581,8 +581,12 @@ impl Library {
                 .h(bounds.size.height)
                 .opacity(opacity)
                 .overflow_hidden()
-                .rounded(px(8.))
-                .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                .child(
+                    img(image)
+                        .size_full()
+                        .rounded(px(8.))
+                        .object_fit(ObjectFit::Cover),
+                )
                 .into_any_element(),
         )
     }

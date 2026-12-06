@@ -3,6 +3,20 @@ use crate::jellyfin::Stream;
 
 use std::sync::Arc;
 
+const SPOTLIGHT_RADIUS: f32 = 14.;
+const UPCOMING_RADIUS: f32 = 10.;
+
+// GPUI's overflow clip is rectangular. Round each edge-to-edge paint layer
+// where it meets the inside of the one-pixel card border.
+fn upcoming_corners<E: Styled>(element: E, compact: bool) -> E {
+    let radius = px(UPCOMING_RADIUS - 1.);
+    if compact {
+        element.rounded_l(radius)
+    } else {
+        element.rounded_t(radius)
+    }
+}
+
 #[derive(IntoElement)]
 struct SpotlightBackdrop {
     image: Option<Arc<RenderImage>>,
@@ -51,8 +65,10 @@ impl RenderOnce for SpotlightBackdrop {
                         .top_0()
                         .h_full()
                         .w(relative(0.74))
+                        .rounded_r(px(SPOTLIGHT_RADIUS - 1.))
                         .object_fit(ObjectFit::Cover)
                 };
+                let radius = px(SPOTLIGHT_RADIUS - 1.);
                 let art = div()
                     .absolute()
                     .inset_0()
@@ -64,8 +80,8 @@ impl RenderOnce for SpotlightBackdrop {
                         })
                     }))
                     .children(state.current.as_ref().map(|im| layer(im).opacity(alpha)))
-                    .child(coat(90., 0x10141cff, 0x10141c00, 0.28, 0.88))
-                    .child(coat(180., 0x06090e00, 0x06090e88, 0.30, 1.));
+                    .child(coat(90., 0x10141cff, 0x10141c00, 0.28, 0.88).rounded(radius))
+                    .child(coat(180., 0x06090e00, 0x06090e88, 0.30, 1.).rounded(radius));
                 (art, state)
             })
         })
@@ -497,6 +513,7 @@ impl Library {
                                                 div()
                                                     .h_full()
                                                     .w(relative(progress))
+                                                    .rounded_full()
                                                     .bg(if current { accent } else { rgb(MUTED) }),
                                             ),
                                     )
@@ -556,7 +573,7 @@ impl Library {
             .flex()
             .flex_col()
             .justify_end()
-            .rounded(px(14.))
+            .rounded(px(SPOTLIGHT_RADIUS))
             .border_1()
             .border_color(rgba(GLASS_EDGE))
             .bg(rgb(0x10141c))
@@ -769,7 +786,7 @@ impl Library {
             .flatten();
         let image_width = if compact { 112. } else { width - 2. };
         let image_height = (image_width * 9. / 16.).min(166.);
-        let frame = div()
+        let frame = upcoming_corners(div(), compact)
             .relative()
             .flex_none()
             .h(px(image_height))
@@ -779,8 +796,15 @@ impl Library {
             .overflow_hidden()
             .map(|d| match art {
                 Some(image) => d
-                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
-                    .child(coat(180., 0x080a1000, 0x080a1080, 0.48, 1.))
+                    .child(
+                        upcoming_corners(img(image), compact)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .child(upcoming_corners(
+                        coat(180., 0x080a1000, 0x080a1080, 0.48, 1.),
+                        compact,
+                    ))
                     .child(
                         label(number, 12., TEXT)
                             .font_weight(FontWeight::SEMIBOLD)
@@ -796,7 +820,10 @@ impl Library {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(coat(125., 0x303846ff, 0x10141cff, 0., 1.))
+                    .child(upcoming_corners(
+                        coat(125., 0x303846ff, 0x10141cff, 0., 1.),
+                        compact,
+                    ))
                     .child(
                         title(number, if compact { 14. } else { 20. })
                             .relative()
@@ -819,7 +846,7 @@ impl Library {
             .when(!compact, |d| d.flex_col())
             .when(compact, |d| d.items_center())
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(px(UPCOMING_RADIUS))
             .bg(rgb(0x151820))
             .border_1()
             .border_color(rgba(GLASS_EDGE))

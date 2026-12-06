@@ -132,7 +132,7 @@ impl Library {
                             .relative()
                             .w_full()
                             .h(px(width * 9. / 16.))
-                            .rounded_md()
+                            .rounded(px(6.))
                             .overflow_hidden()
                             .bg(rgb(SURFACE))
                             .flex()
@@ -146,6 +146,7 @@ impl Library {
                                             .inset_0()
                                             .size_full()
                                             .object_fit(ObjectFit::Cover)
+                                            .rounded(px(6.))
                                             .opacity(0.17),
                                     )
                                 })
@@ -163,11 +164,30 @@ impl Library {
                             })
                             .when_some(art, |d, im| {
                                 d.child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .when(animate && t > 0., |d| d.layer_scale(1. + 0.035 * t))
-                                        .child(img(im).size_full().object_fit(ObjectFit::Cover)),
+                                    canvas(
+                                        |_, _, _| (),
+                                        move |bounds, _, w, _| {
+                                            // Zoom the sampled image underneath a stationary rounded frame.
+                                            let fit =
+                                                ObjectFit::Cover.get_bounds(bounds, im.size(0));
+                                            let zoom = if animate { 1. + 0.035 * t } else { 1. };
+                                            let image_bounds = Bounds::centered_at(
+                                                bounds.center(),
+                                                fit.size.map(|side| side * zoom),
+                                            );
+                                            let _ = w.paint_image(
+                                                bounds,
+                                                image_bounds,
+                                                gpui::Corners::all(px(6.)),
+                                                im,
+                                                0,
+                                                false,
+                                            );
+                                        },
+                                    )
+                                    .absolute()
+                                    .inset_0()
+                                    .size_full(),
                                 )
                             })
                             .when_some(caption, |d, at| {
@@ -203,8 +223,8 @@ impl Library {
                                     div()
                                         .absolute()
                                         .bottom_0()
-                                        .left_0()
-                                        .right_0()
+                                        .left(px(6.))
+                                        .right(px(6.))
                                         .h(px(3.))
                                         .bg(rgba(0xffffff45))
                                         .child(div().h_full().w(relative(fraction)).bg(accent)),

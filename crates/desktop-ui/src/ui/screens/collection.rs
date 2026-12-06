@@ -4,6 +4,7 @@ use std::{collections::VecDeque, ops::Range, sync::Arc};
 
 const SECTION_HEADING_HEIGHT: f32 = 56.;
 const TIMELINE_HEIGHT: f32 = 44.;
+const CARD_RADIUS: f32 = 14.;
 const CARD_GAP: f32 = 16.;
 const VERTICAL_RAIL: f32 = 24.;
 const CARD_COPY_HEIGHT: f32 = 234.;
@@ -469,7 +470,9 @@ impl Library {
                     .border_color(rgba(0xffffff4a)),
             );
         }
+        let inner_radius = px(CARD_RADIUS - 1.);
         let art = div()
+            .rounded_t(inner_radius)
             .relative()
             .w_full()
             .h(px(layout.art_height))
@@ -482,11 +485,18 @@ impl Library {
                         .absolute()
                         .inset_0()
                         .size_full()
+                        .rounded_t(inner_radius)
                         .object_fit(ObjectFit::Cover),
                 )
             })
             .when(!next, |d| {
-                d.child(div().absolute().inset_0().bg(rgba(0x00000030)))
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_t(inner_radius)
+                        .bg(rgba(0x00000030)),
+                )
             })
             .children(
                 self.downloaded_badge(item)
@@ -732,7 +742,7 @@ impl Library {
                             .child(
                                 div()
                                     .h(px(layout.art_height + CARD_COPY_HEIGHT + extra))
-                                    .rounded(px(14.))
+                                    .rounded(px(CARD_RADIUS))
                                     .overflow_hidden()
                                     .border_1()
                                     .bg(rgb(if next { 0x1c1819 } else { SURFACE }))

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.111 - 2026-12-06
+
+- Keep artwork and shading inside rounded corners on episode spotlights, upcoming episodes, chapter previews, collection cards, search results, title thumbnails, seek previews and transitioning posters.
+
 ## 0.1.110 - 2026-12-06
 
 - Round the Settings header and sidebar where they meet the glass panel so their backgrounds stay inside its outline.
