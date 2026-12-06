@@ -22,7 +22,7 @@ WIDTH, HEIGHT = 640, 360
 
 
 def pgs(path):
-    """Write one opaque amber bitmap cue and a later clear in Blu-ray SUP format."""
+    """Write recurring amber bitmap cues and a final clear in Blu-ray SUP format."""
     x, y, w, h = 380, 238, 154, 52
 
     def segment(kind, payload, seconds):
@@ -43,13 +43,14 @@ def pgs(path):
     placement = struct.pack(">HBBHH", 0, 0, 0, x, y)
     window = struct.pack(">BBHHHH", 1, 0, x, y, w, h)
     palette = bytes([0, 0, 1, 182, 172, 60, 255, 2, 235, 128, 128, 255])
-    segments = [
-        (0x16, composition(0, 0x80, 1) + placement), (0x17, window),
-        (0x14, palette), (0x15, obj), (0x80, b""),
-    ]
-    path.write_bytes(b"".join(segment(kind, payload, 1) for kind, payload in segments)
-                     + segment(0x16, composition(1, 0, 0), SECONDS - 2)
-                     + segment(0x80, b"", SECONDS - 2))
+    with path.open("wb") as output:
+        for number, start in enumerate(range(1, SECONDS - 2, 3)):
+            segments = [(0x16, composition(number, 0x80, 1) + placement), (0x17, window),
+                        (0x14, palette), (0x15, obj), (0x80, b"")]
+            for kind, payload in segments:
+                output.write(segment(kind, payload, start))
+        output.write(segment(0x16, composition(number + 1, 0, 0), SECONDS - 2))
+        output.write(segment(0x80, b"", SECONDS - 2))
 
 
 def metadata(path):
@@ -90,8 +91,7 @@ def metadata(path):
 def create_media(folder, ffmpeg):
     metadata(folder / "dynamic.json")
     pgs(folder / "caption.sup")
-    (folder / "caption.ass").write_text(
-        r"""
+    header = r"""
 [Script Info]
 ScriptType: v4.00+
 PlayResX: 640
@@ -103,9 +103,16 @@ Style: Default,sans-serif,27,&H0000FF00,&H0000FF00,&H00000000,&H00000000,-1,0,0,
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:01.00,0:01:58.00,Default,,0,0,0,,{\an7\pos(60,95)\p1\bord0}m 0 0 l 130 0 130 28 0 28{\p0}
-Dialogue: 1,0:00:01.00,0:01:58.00,Default,,0,0,0,,{\move(62,137,170,137,0,4500)\c&HFFFFFF&}Styled ASS
-""".lstrip(), encoding="ascii")
+""".lstrip()
+    def stamp(seconds):
+        return f"0:{seconds // 60:02d}:{seconds % 60:02d}.00"
+
+    with (folder / "caption.ass").open("w", encoding="ascii") as ass:
+        ass.write(header)
+        for start in range(0, SECONDS, 3):
+            times = f"{stamp(start)},{stamp(min(start + 3, SECONDS))},Default,,0,0,0,,"
+            ass.write("Dialogue: 0," + times + r"{\an7\pos(60,95)\p1\bord0}m 0 0 l 130 0 130 28 0 28{\p0}" + "\n")
+            ass.write("Dialogue: 1," + times + r"{\move(62,137,170,137,0,2500)\c&HFFFFFF&}Styled ASS" + "\n")
     options = ":".join([
         "pools=4", "frame-threads=2", "log-level=error", "hdr10=1", "repeat-headers=1",
         "colorprim=bt2020", "transfer=smpte2084", "colormatrix=bt2020nc",
@@ -124,7 +131,9 @@ Dialogue: 1,0:00:01.00,0:01:58.00,Default,,0,0,0,,{\move(62,137,170,137,0,4500)\
         "-colorspace", "bt2020nc", "-c:v", "libx265", "-preset", "ultrafast",
         "-x265-params", options,
         "-bsf:v", "hevc_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9",
-        "-c:a", "aac", "-c:s", "copy", "-y", "hdr10plus.mkv",
+        # Wait for packets from each synthetic input so bitmap and ASS cues reach the
+        # demuxer alongside the video they describe, including on a bounded network cache.
+        "-c:a", "aac", "-c:s", "copy", "-max_interleave_delta", "0", "-y", "hdr10plus.mkv",
     ], cwd=folder, check=True)
     diagnostics = subprocess.run([
         ffmpeg, "-hide_banner", "-i", "hdr10plus.mkv", "-t", "8", "-map", "0:v", "-c:v", "copy",
