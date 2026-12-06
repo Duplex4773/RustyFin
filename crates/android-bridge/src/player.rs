@@ -470,6 +470,7 @@ pub struct PlaybackInfo {
     pub can_apply_series_tracks: bool,
     pub has_seek_previews: bool,
     pub native_output: bool,
+    pub native_hdr_format: Option<crate::NativeHdrFormat>,
     pub dolby_vision_sdr: bool,
     pub chapters: Vec<ChapterCue>,
     pub previous: Option<Title>,
@@ -1222,6 +1223,7 @@ impl Player {
                     .is_some()
             }),
             native_output: session.output.is_native(),
+            native_hdr_format: crate::native_hdr_format(&session.request.source),
             dolby_vision_sdr: matches!(session.output, VideoOutput::DolbyVisionSdr),
             chapters: session
                 .chapters

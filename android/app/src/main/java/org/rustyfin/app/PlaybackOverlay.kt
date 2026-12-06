@@ -105,7 +105,7 @@ internal val PictureFraming.label: String
 internal fun PlaybackOverlay(
     model: PhoneModel,
     title: Title,
-    displayHdr10Plus: Boolean,
+    displayHdr: String?,
     compactPictureHeight: Dp?,
     onToggleFullscreen: () -> Unit,
 ) {
@@ -322,7 +322,7 @@ internal fun PlaybackOverlay(
                             val route = status?.videoOutput ?: "starting"
                             val decoder = status?.hardwareDecoder ?: "pending"
                             val transfer = status?.sourceTransfer ?: "unknown"
-                            val display = if (displayHdr10Plus) "HDR10+ advertised" else "HDR10+ unavailable"
+                            val display = displayHdr ?: "HDR capability unknown"
                             PlayerReadout("$route · $decoder · Source $transfer · Display $display")
                         } else if (info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
                             PlayerReadout("Dolby Vision → SDR")

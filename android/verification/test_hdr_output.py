@@ -36,6 +36,14 @@ class PixelHdrOutputTest(unittest.TestCase):
                 self.assertTrue(pixel_hdr_active(pixel_hdr_output(
                     SURFACE.replace("\n", newline), DISPLAY.replace("\n", newline), PACKAGE)))
 
+    def test_hlg_requires_matching_source_and_scanout(self):
+        hlg = SURFACE.replace("_PQ", "_HLG").replace("ST2084", "HLG")
+        output = pixel_hdr_output(hlg, DISPLAY, PACKAGE)
+        self.assertTrue(pixel_hdr_active(output, "hlg"))
+        self.assertFalse(pixel_hdr_active(output))
+        self.assertFalse(pixel_hdr_active(pixel_hdr_output(
+            hlg.replace("_HLG", "_PQ"), DISPLAY, PACKAGE), "hlg"))
+
     def test_unrelated_or_invisible_plane(self):
         for original, replacement in [
             (PACKAGE, "com.example.other"),
