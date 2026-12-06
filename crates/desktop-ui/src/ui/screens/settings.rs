@@ -75,9 +75,8 @@ impl SettingsPage {
     }
 }
 
-const SETTINGS_GLASS: u32 = (SURFACE << 8) | 0xe2;
-const SETTINGS_SIDEBAR: u32 = (BG << 8) | 0x78;
-const SIDEBAR_ACCENT: u32 = 0xa7d5c7;
+const SETTINGS_GLASS_OPACITY: f32 = 0.72;
+const SETTINGS_SIDEBAR: u32 = (BG << 8) | 0xb8;
 const PLAYBACK_PAGES: &[SettingsPage] = &[
     SettingsPage::VideoQuality,
     SettingsPage::Playback,
@@ -93,16 +92,16 @@ fn settings_card() -> Div {
         .rounded(px(10.))
         .border_1()
         .border_color(rgba(REST_EDGE))
-        .bg(rgba((BG << 8) | 0xa0))
+        .bg(rgba((SURFACE << 8) | 0xe8))
 }
 
-fn settings_scrollbar(id: &'static str, scroll: &ScrollHandle) -> Div {
+fn settings_scrollbar(id: &'static str, scroll: &ScrollHandle, accent: Rgba) -> Div {
     div().absolute().inset_0().right(px(3.)).child(
         Scrollbar::vertical(scroll)
             .id(id)
             .mode(ScrollbarMode::Always)
             .viewport_from_layout()
-            .styles(|styles| {
+            .styles(move |styles| {
                 styles
                     .track(|s| {
                         s.bg(transparent_black())
@@ -110,13 +109,13 @@ fn settings_scrollbar(id: &'static str, scroll: &ScrollHandle) -> Div {
                             .width(px(12.))
                     })
                     .thumb(|s| {
-                        s.bg(rgba(0xc4cedc50))
+                        s.bg(Rgba { a: 0.32, ..accent })
                             .width(px(3.))
                             .inset(px(5.))
                             .radius(px(2.))
                     })
-                    .thumb_hover(|s| s.bg(rgba(0xc4cedc90)).width(px(4.)))
-                    .thumb_active(|s| s.bg(rgba(0xc4cedcb8)).width(px(4.)))
+                    .thumb_hover(|s| s.bg(Rgba { a: 0.56, ..accent }).width(px(4.)))
+                    .thumb_active(|s| s.bg(Rgba { a: 0.72, ..accent }).width(px(4.)))
             }),
     )
 }
@@ -264,6 +263,11 @@ impl From<Div> for SettingAdornment {
 }
 
 impl Library {
+    pub(super) fn settings_artwork_accent(&self) -> Option<Rgba> {
+        self.settings_overlay.as_ref()?;
+        Some(self.artwork.glass.surface_colours()?.accent)
+    }
+
     pub(super) fn settings_row(
         &self,
         cx: &App,
@@ -275,10 +279,11 @@ impl Library {
     ) -> Stateful<Div> {
         let description = description.into();
         let name = name.into();
+        let accent = self.settings_artwork_accent();
         let (trailing, state) = match trailing.into() {
-            SettingAdornment::Navigate => (Some(arrow()), None),
+            SettingAdornment::Navigate => (Some(arrow(accent.unwrap_or_else(|| rgb(META)))), None),
             SettingAdornment::Switch(on) => (
-                Some(draw_toggle(on, scrolling::animations_enabled(cx))),
+                Some(draw_toggle(on, scrolling::animations_enabled(cx), accent)),
                 Some(on),
             ),
             SettingAdornment::Action => (None, None),
@@ -343,8 +348,12 @@ pub(super) fn toggle(on: bool) -> SettingAdornment {
     SettingAdornment::Switch(on)
 }
 
-fn draw_toggle(on: bool, animate: bool) -> Div {
+fn draw_toggle(on: bool, animate: bool, accent: Option<Rgba>) -> Div {
     let target = if on { 1. } else { 0. };
+    let off_track = rgb(0x242a36);
+    let on_track = accent.map_or_else(|| rgb(TEXT), |a| off_track.blend(Rgba { a: 0.33, ..a }));
+    let on_edge = accent.unwrap_or_else(|| rgb(TEXT));
+    let on_thumb = accent.unwrap_or_else(|| rgb(BG));
     div().w(px(38.)).h(px(22.)).child(
         canvas(
             |_, _, _| (),
@@ -358,25 +367,22 @@ fn draw_toggle(on: bool, animate: bool) -> Div {
                         if moving {
                             w.request_animation_frame();
                         }
-                        let mix = |a, b| {
-                            rgb(a).blend(Rgba {
-                                a: progress,
-                                ..rgb(b)
-                            })
-                        };
+                        let mix = |off: Rgba, on: Rgba| off.blend(Rgba { a: progress, ..on });
                         w.paint_quad(quad(
                             bounds,
                             px(11.),
-                            mix(0x242a36, TEXT),
+                            mix(off_track, on_track),
                             px(1.),
-                            mix(0x626d7e, TEXT),
+                            mix(rgb(0x626d7e), on_edge),
                             BorderStyle::Solid,
                         ));
                         let thumb = Bounds::new(
                             bounds.origin + point(px(3. + 16. * progress), px(3.)),
                             size(px(16.), px(16.)),
                         );
-                        w.paint_quad(fill(thumb, mix(0xb7c2d2, BG)).corner_radii(px(8.)));
+                        w.paint_quad(
+                            fill(thumb, mix(rgb(0xb7c2d2), on_thumb)).corner_radii(px(8.)),
+                        );
                         ((), spring)
                     });
                 });
@@ -386,7 +392,7 @@ fn draw_toggle(on: bool, animate: bool) -> Div {
     )
 }
 
-fn arrow() -> Div {
+fn arrow(accent: Rgba) -> Div {
     div()
         .size(px(30.))
         .rounded_full()
@@ -402,7 +408,7 @@ fn arrow() -> Div {
                 .path("icons/chevron-right.svg")
                 .size(px(14.))
                 .flex_none()
-                .text_color(rgb(META))
+                .text_color(accent)
                 .group_hover("setting-row", |s| s.text_color(rgb(TEXT))),
         )
 }
@@ -1018,6 +1024,7 @@ impl Library {
             .child(settings_scrollbar(
                 "settings-sidebar-scrollbar",
                 &overlay.sidebar_scroll,
+                self.settings_artwork_accent().unwrap_or_else(|| rgb(BODY)),
             ))
     }
 
@@ -1040,10 +1047,11 @@ impl Library {
             },
             page as usize,
         );
+        let accent = self.settings_artwork_accent().unwrap_or_else(|| rgb(BODY));
         let (fill, hover) = match (selected, expanded.is_some()) {
-            (true, false) => (0xc3dfdc24, 0xc3dfdc32),
-            (true, true) => (0xffffff10, 0xffffff1d),
-            (false, _) => (0, MICRO_FILL),
+            (true, false) => (Rgba { a: 0.15, ..accent }, Rgba { a: 0.22, ..accent }),
+            (true, true) => (rgba(0xffffff10), rgba(0xffffff1d)),
+            (false, _) => (transparent_black().into(), rgba(MICRO_FILL)),
         };
         let button = div()
             .id(id)
@@ -1060,8 +1068,8 @@ impl Library {
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
-            .bg(rgba(fill))
-            .hover(move |d| d.bg(rgba(hover)))
+            .bg(fill)
+            .hover(move |d| d.bg(hover))
             .active(|d| d.bg(rgba(GLASS_FILL)))
             .focus_visible(|d| d.border_color(rgb(FOCUS)))
             .when(selected && glyph.is_none(), |d| {
@@ -1073,11 +1081,15 @@ impl Library {
                         .bottom(px(7.))
                         .w(px(2.))
                         .rounded_full()
-                        .bg(rgb(SIDEBAR_ACCENT)),
+                        .bg(accent),
                 )
             })
             .when_some(glyph, |d, glyph| {
-                d.child(svg_icon(glyph, 16., if selected { TEXT } else { BODY }).flex_none())
+                d.child(svg_icon(glyph, 16., BODY).text_color(if selected {
+                    accent
+                } else {
+                    rgb(BODY)
+                }))
             })
             .child(
                 label(
@@ -1121,6 +1133,19 @@ impl Library {
         overlay.nav.begin_layout();
         let page = overlay.page;
         let viewport = w.viewport_size();
+        let (dominant, ink, accent) = self.artwork.glass.surface_colours().map_or_else(
+            || (rgb(SURFACE), rgb(BG), rgb(BODY)),
+            |colours| {
+                (
+                    colours.dominant,
+                    rgb(BG).blend(Rgba {
+                        a: 0.38,
+                        ..colours.secondary
+                    }),
+                    colours.accent,
+                )
+            },
+        );
         let side = if viewport.width >= px(720.) {
             (viewport.width * 0.075).min(px(80.))
         } else {
@@ -1136,7 +1161,17 @@ impl Library {
             .pl(px(if viewport.width >= px(720.) { 24. } else { 16. }))
             .pr(px(14.))
             .py(px(8.))
-            .bg(rgba((BG << 8) | 0x50))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(
+                    Rgba {
+                        a: 0.90,
+                        ..dominant
+                    },
+                    0.,
+                ),
+                linear_color_stop(Rgba { a: 0.90, ..ink }, 0.82),
+            ))
             .border_b_1()
             .border_color(rgba(REST_EDGE))
             .when(overlay.has_parent(), |d| {
@@ -1223,8 +1258,24 @@ impl Library {
                             .overflow_hidden()
                             .rounded(px(18.))
                             .border_1()
-                            .border_color(rgba(GLASS_EDGE))
-                            .bg(rgba(SETTINGS_GLASS))
+                            .border_color(Rgba { a: 0.22, ..accent })
+                            .bg(linear_gradient(
+                                135.,
+                                linear_color_stop(
+                                    Rgba {
+                                        a: SETTINGS_GLASS_OPACITY,
+                                        ..dominant
+                                    },
+                                    0.,
+                                ),
+                                linear_color_stop(
+                                    Rgba {
+                                        a: SETTINGS_GLASS_OPACITY,
+                                        ..ink
+                                    },
+                                    0.82,
+                                ),
+                            ))
                             .shadow(vec![panel_shadow()])
                             .focus_trap("settings-focus", &overlay.focus)
                             .child(header)
@@ -1258,9 +1309,12 @@ impl Library {
                                                                 page.category()
                                                                     == SettingsPage::VideoQuality,
                                                                 |d| {
-                                                                    d.child(label(
-                                                                        "Playback", 13., BODY,
-                                                                    ))
+                                                                    d.child(
+                                                                        label(
+                                                                            "Playback", 13., BODY,
+                                                                        )
+                                                                        .text_color(accent),
+                                                                    )
                                                                 },
                                                             )
                                                             .child(
@@ -1278,6 +1332,7 @@ impl Library {
                                             .child(settings_scrollbar(
                                                 "settings-content-scrollbar",
                                                 &overlay.scroll,
+                                                accent,
                                             )),
                                     ),
                             )

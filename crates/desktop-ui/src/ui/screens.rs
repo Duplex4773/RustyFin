@@ -283,6 +283,7 @@ enum PillStyle {
     Glass,
     Season(bool),
     Selected,
+    ArtworkSelected(Rgba),
     Primary,
 }
 
@@ -348,8 +349,15 @@ fn pill_with_icon(
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .relative();
-    if matches!(style, PillStyle::Selected | PillStyle::Neutral) {
-        let on = matches!(style, PillStyle::Selected);
+    if matches!(
+        style,
+        PillStyle::Selected | PillStyle::ArtworkSelected(_) | PillStyle::Neutral
+    ) {
+        let on = !matches!(style, PillStyle::Neutral);
+        let fill = match style {
+            PillStyle::ArtworkSelected(accent) => Rgba { a: 0.16, ..accent },
+            _ => rgb(SELECTED),
+        };
         control = control.child(div().absolute().inset_0().child(MotionFace {
             active: on,
             pointer: false,
@@ -364,7 +372,7 @@ fn pill_with_icon(
                         .left(relative(0.12 * (1. - t)))
                         .right_0()
                         .rounded_full()
-                        .bg(rgb(SELECTED))
+                        .bg(fill)
                         .opacity(t),
                 )
             }),
@@ -394,6 +402,11 @@ fn pill_with_icon(
             .text_color(rgb(TEXT))
             .border_color(rgba(HOVER_EDGE))
             .hover(|d| d.border_color(rgb(META))),
+        PillStyle::ArtworkSelected(accent) => control
+            .bg(rgb(SURFACE))
+            .text_color(accent)
+            .border_color(Rgba { a: 0.5, ..accent })
+            .hover(move |d| d.border_color(accent)),
         PillStyle::Neutral => control
             .bg(rgb(SURFACE))
             .text_color(rgb(BODY))

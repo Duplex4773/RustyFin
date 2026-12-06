@@ -298,8 +298,14 @@ impl Library {
         } else {
             text.clone()
         };
+        let style = if active {
+            self.settings_artwork_accent()
+                .map_or(PillStyle::Selected, PillStyle::ArtworkSelected)
+        } else {
+            PillStyle::Neutral
+        };
         self.settings_button(
-            named_pill(id, text, None, active, name)
+            named_pill(id, text, None, style, name)
                 .h(px(32.))
                 .px_3()
                 .max_w_full()

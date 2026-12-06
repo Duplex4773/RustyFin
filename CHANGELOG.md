@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.101 - 2026-12-06
+
+- Tint the 72% Settings overlay and its controls with the palette of the artwork on the current screen.
+
 ## 0.1.100 - 2026-12-06
 
 - Make Seerr result cards in Explore focusable and announce their title, type, date and status to Windows accessibility tools.

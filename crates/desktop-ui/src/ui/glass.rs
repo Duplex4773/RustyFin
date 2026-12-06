@@ -33,7 +33,7 @@ fn relative_luminance(colour: Rgba) -> f32 {
     0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b)
 }
 
-fn featured_accent_colour(palette: Palette) -> Option<Rgba> {
+fn featured_accent_colour(palette: &Palette) -> Option<Rgba> {
     if palette.tint == Hsla::from(rgb(NEUTRAL)) {
         return None;
     }
@@ -44,7 +44,7 @@ fn featured_accent_colour(palette: Palette) -> Option<Rgba> {
 
 pub(super) fn artwork_accent(image: &RenderImage) -> Option<Rgba> {
     let size = image.size(0);
-    featured_accent_colour(artwork_palette(
+    featured_accent_colour(&artwork_palette(
         image.as_bytes(0)?,
         size.width.0 as usize,
         size.height.0 as usize,
@@ -320,7 +320,15 @@ struct ShelfTextures {
     light: Arc<RenderImage>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ArtworkColours {
+    pub(super) dominant: Rgba,
+    pub(super) secondary: Rgba,
+    pub(super) accent: Rgba,
+}
+
 struct ArtworkLayers {
+    colours: Option<ArtworkColours>,
     ambient: Arc<RenderImage>,
     glow: Arc<RenderImage>,
     featured_background: Option<Arc<RenderImage>>,
@@ -399,6 +407,10 @@ impl Default for ArtworkGlass {
 }
 
 impl ArtworkGlass {
+    pub(super) fn surface_colours(&self) -> Option<ArtworkColours> {
+        self.layers.as_ref()?.colours
+    }
+
     pub fn sample_featured_accent(&mut self, image: Option<&RenderImage>, animate: bool) {
         let previous = self.featured_accent();
         if !animate {
@@ -477,7 +489,13 @@ impl ArtworkGlass {
                     }
                     ArtworkSurface::Ambient => None,
                 };
+                let colours = featured_accent_colour(&palette).map(|accent| ArtworkColours {
+                    dominant: palette.tint.into(),
+                    secondary: palette.accent.into(),
+                    accent,
+                });
                 self.layers = Some(ArtworkLayers {
+                    colours,
                     ambient: texture(ambient_frame(Some(&palette))),
                     glow: texture(hero_glow_frame(&palette)),
                     featured_background: background,
@@ -710,7 +728,7 @@ mod tests {
     fn featured_accents_follow_the_palette_and_meet_the_readability_floor() {
         let backing = relative_luminance(rgb(SELECTED));
         for bin in 0..24 {
-            let colour = featured_accent_colour(Palette {
+            let colour = featured_accent_colour(&Palette {
                 tint: hsla(bin as f32 / 24., 0.38, 0.19, 1.),
                 accent: hsla(0., 0., 0.32, 1.),
                 main_x: 0.5,
@@ -720,7 +738,7 @@ mod tests {
             assert!((relative_luminance(colour) + 0.05) / (backing + 0.05) >= 4.5);
         }
         let grey = artwork_palette(&[155, 155, 155, 255], 1, 1);
-        assert!(featured_accent_colour(grey).is_none());
+        assert!(featured_accent_colour(&grey).is_none());
     }
 
     #[test]
