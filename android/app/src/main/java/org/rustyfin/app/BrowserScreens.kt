@@ -219,8 +219,15 @@ internal fun DiscoverScreen(model: PhoneModel) {
         Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
-        if (featured.isNotEmpty()) item("featured") {
-            FeaturedCarousel(model, featured)
+        // Keep the first visible key stable while shelves and Featured arrive independently.
+        if (featured.isNotEmpty() || state.discoverLoading) item("featured") {
+            if (featured.isNotEmpty()) {
+                FeaturedCarousel(model, featured)
+            } else {
+                Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(32.dp))
+                }
+            }
         }
         if (snapshot?.partial == true || state.discoverError != null) item("partial") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
