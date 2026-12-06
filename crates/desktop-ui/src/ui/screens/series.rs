@@ -282,7 +282,7 @@ fn technical_specs(episode: &Item, display_name: String) -> Option<Div> {
         );
     }
     let caption = match crate::jellyfin::title_summary::TitleSummary::from(episode).episode_number {
-        Some((s, e)) => format!("S{s} • E{e} · {}", episode.name),
+        Some((s, e)) => format!("S{s} • E{e} · {display_name}"),
         _ => display_name,
     };
     Some(
