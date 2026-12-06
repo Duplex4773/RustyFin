@@ -3,9 +3,9 @@ use gpui_component::Sizable;
 use std::sync::OnceLock;
 
 const MINT: u32 = 0xafd7d0;
-const PANEL: u32 = 0x0d1115;
+const PANEL: u32 = 0x0a0e12;
 const PANEL_EDGE: u32 = 0x2e3b40;
-const FIELD: u32 = 0x090d14;
+const FIELD: u32 = 0x000000;
 const CONTROL: u32 = 0x202635;
 const CONNECTION_TEXT: u32 = 0xbec7d3;
 
@@ -15,7 +15,7 @@ pub(super) fn backdrop(motion: bool) -> Div {
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .bg(rgb(0x050b12))
+        .bg(rgb(0x000000))
         .child(
             canvas(
                 |_, _, _| (),
@@ -242,6 +242,13 @@ impl Library {
                 ),
             );
         }
+        let version = format!("RustyFin {}", crate::app_version());
+        panel = panel.child(accessibility::readable_text(
+            label(version.clone(), size.scale(12.), META).text_center(),
+            "connection-version",
+            &version,
+            false,
+        ));
         div().size_full().child(
             div()
                 .id("pair-scroll")
