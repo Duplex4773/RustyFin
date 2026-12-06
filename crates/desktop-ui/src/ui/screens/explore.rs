@@ -330,39 +330,48 @@ impl Library {
             if self.explore.results.results.is_empty() {
                 body = body.child(self.empty("No titles found."));
             }
-            for (i, entry) in self.explore.results.results.iter().enumerate() {
+            for entry in &self.explore.results.results {
                 let item = entry.clone();
+                let name = entry.name();
+                let kind = if entry.media_type == "movie" {
+                    "Movie"
+                } else {
+                    "TV show"
+                };
                 let date = entry
                     .release_date
                     .as_deref()
                     .or(entry.first_air_date.as_deref())
                     .unwrap_or("");
-                body = body.child(
+                let status = entry.status_name(false);
+                let metadata = [kind, date, status]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>();
+                let id = ElementId::from(SharedString::from(format!(
+                    "seerr-result-{}-{}",
+                    entry.media_type, entry.id
+                )));
+                let focus = self.state.settings_nav.scope(id.clone(), cx).tab_stop(true);
+                let card = named_button(
                     div()
-                        .id(("explore-title", i))
+                        .id(id)
+                        .relative()
+                        .border_1()
+                        .border_color(rgba(0))
                         .p_3()
                         .rounded_md()
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(SURFACE)))
-                        .child(title(entry.name().to_owned(), 17.))
-                        .child(label(
-                            format!(
-                                "{}  ·  {}  ·  {}",
-                                if entry.media_type == "movie" {
-                                    "Movie"
-                                } else {
-                                    "TV show"
-                                },
-                                date,
-                                entry.status_name(false)
-                            ),
-                            13.,
-                            MUTED,
-                        ))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            s.navigate(Screen::ExploreTitle(Box::new(item.clone())), w, cx)
-                        })),
+                        .child(title(name.to_owned(), 17.))
+                        .child(label(metadata.join("  ·  "), 13., MUTED)),
+                    format!("Open details for {name}, {}", metadata.join(", ")),
                 );
+                body = body.child(accessibility::focus(card, &focus).on_click(cx.listener(
+                    move |s, _, w, cx| {
+                        s.navigate(Screen::ExploreTitle(Box::new(item.clone())), w, cx)
+                    },
+                )));
             }
             let mut pages = div().flex().gap_2().items_center().py_2();
             for (next, name) in [(false, "Previous"), (true, "Next")] {
