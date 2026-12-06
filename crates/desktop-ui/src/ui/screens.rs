@@ -1947,7 +1947,7 @@ impl Render for Library {
                 || matches!(self.state.screen, Screen::Discover)
                     && self.featured.get(self.hero).is_some());
         let cover = (!connecting).then(|| self.cover_frame(w)).flatten();
-        let root = root.when(connecting, |d| d.child(connection::backdrop()));
+        let root = root.when(connecting, |d| d.child(connection::backdrop(motion)));
         root.when(
             !connecting && !oled_surfaces && (!discover || self.featured.get(self.hero).is_none()),
             |d| d.child(self.artwork.glass.ambient()),

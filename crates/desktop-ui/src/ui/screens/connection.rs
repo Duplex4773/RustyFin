@@ -1,6 +1,6 @@
 use super::*;
 use gpui_component::Sizable;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 const MINT: u32 = 0xafd7d0;
 const PANEL: u32 = 0x0d1115;
@@ -9,48 +9,47 @@ const FIELD: u32 = 0x090d14;
 const CONTROL: u32 = 0x202635;
 const CONNECTION_TEXT: u32 = 0xbec7d3;
 
-pub(super) fn backdrop() -> Div {
-    // The sign-in backdrop is local and static. Build the texture once, including the soft light.
-    static IMAGE: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    let image = IMAGE.get_or_init(|| {
-        const WIDTH: u32 = 960;
-        const HEIGHT: u32 = 560;
-        let (copper_sin, copper_cos) = 0.26_f32.sin_cos();
-        let (teal_sin, teal_cos) = (-0.31_f32).sin_cos();
-        let pixels = image::RgbaImage::from_fn(WIDTH, HEIGHT, |ix, iy| {
-            let x = (ix as f32 / (WIDTH - 1) as f32 - 0.5) * 1.7;
-            let y = iy as f32 / (HEIGHT - 1) as f32;
-            let pool = |x: f32, y: f32| (-3.0 * (x * x + y * y)).exp();
-            let copper = 0.19 * pool((x + 0.31) / 0.86, (y - 0.43) / 0.52)
-                + orbit(x, y - 0.57, copper_sin, copper_cos, 1.04, 0.34);
-            let teal = 0.16 * pool((x - 0.40) / 0.83, (y - 0.62) / 0.55)
-                + orbit(x, y - 0.62, teal_sin, teal_cos, 1.24, 0.30);
-            // GPUI's colour atlas stores channels in BGRA order.
-            let channel = |warm: f32, cool: f32| (warm * copper + cool * teal).round() as u8;
-            image::Rgba([
-                channel(71., 180.),
-                channel(136., 199.),
-                channel(231., 104.),
-                255,
-            ])
-        });
-        Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
-    });
+pub(super) fn backdrop(motion: bool) -> Div {
+    static TIDE: OnceLock<gpui::Shader> = OnceLock::new();
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .bg(rgb(0))
-        .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
-}
-
-fn orbit(x: f32, y: f32, sin: f32, cos: f32, major: f32, minor: f32) -> f32 {
-    let u = (x * cos + y * sin) / major;
-    let v = (y * cos - x * sin) / minor;
-    let distance = ((u * u + v * v).sqrt() - 1.).abs();
-    let edge = 0.28 * (1. - distance / 0.004).max(0.);
-    let glow = 0.035 * (-(distance / 0.085).powi(2)).exp();
-    edge + glow
+        .bg(rgb(0x050b12))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, w, _| {
+                    let now = Instant::now();
+                    let seconds = w.with_global_id("tidal-light".into(), |id, w| {
+                        w.with_element_state(id, |start: Option<Instant>, _| {
+                            let start = start.unwrap_or(now);
+                            (now.duration_since(start).as_secs_f64(), start)
+                        })
+                    });
+                    let shader = TIDE.get_or_init(|| {
+                        gpui::Shader::new(gpui::ShaderSource::new(
+                            "Tidal Light",
+                            include_str!("tidal_light.wgsl"),
+                        ))
+                        .expect("valid bundled Tidal Light shader")
+                    });
+                    // The ribbons repeat together every 468 seconds. Keep the
+                    // shader clock precise even when sign-in stays open for days.
+                    let time = if motion { (seconds % 468.) as f32 } else { 0. };
+                    w.paint_shader(
+                        bounds,
+                        Default::default(),
+                        shader,
+                        gpui::ShaderInstance::at(time),
+                    );
+                    if motion {
+                        w.request_animation_frame();
+                    }
+                },
+            )
+            .size_full(),
+        )
 }
 
 fn connection_control(id: &'static str, size: NavSize) -> Stateful<Div> {
@@ -120,7 +119,11 @@ fn connection_action(
         .when(busy, |d| d.opacity(0.64).tab_stop(false).cursor_default())
         .when(!busy, |d| d.hover(|d| d.bg(rgb(0xc8e7e2))))
         .child(name)
-        .child(svg_icon("connection/arrow-right", size.scale(15.), 0x0c1618));
+        .child(svg_icon(
+            "connection/arrow-right",
+            size.scale(15.),
+            0x0c1618,
+        ));
     accessibility::keyboard_focus(accessibility::button(button, name, None, false), cx)
 }
 
