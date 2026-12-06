@@ -15,6 +15,7 @@ pub(super) struct Artwork {
     pub(super) glass: super::glass::ArtworkGlass,
     marquee: MarqueeArtwork,
     cache: DecodedArtwork<Arc<RenderImage>>,
+    season_accent: Cell<Option<(ImageId, Option<Rgba>)>>,
     episode_accent: Cell<Option<(ImageId, Option<Rgba>)>>,
     requests: ArtworkRequests,
 }
@@ -62,12 +63,23 @@ impl Artwork {
         self.cache.failed(key)
     }
 
+    pub fn season_accent(&self, image: &RenderImage) -> Option<Rgba> {
+        Self::cached_accent(&self.season_accent, image)
+    }
+
     pub fn episode_accent(&self, image: &RenderImage) -> Option<Rgba> {
-        if let Some((_, colour)) = self.episode_accent.get().filter(|(id, _)| *id == image.id) {
+        Self::cached_accent(&self.episode_accent, image)
+    }
+
+    fn cached_accent(
+        cache: &Cell<Option<(ImageId, Option<Rgba>)>>,
+        image: &RenderImage,
+    ) -> Option<Rgba> {
+        if let Some((_, colour)) = cache.get().filter(|(id, _)| *id == image.id) {
             return colour;
         }
         let colour = super::glass::artwork_accent(image);
-        self.episode_accent.set(Some((image.id, colour)));
+        cache.set(Some((image.id, colour)));
         colour
     }
 
@@ -307,6 +319,9 @@ impl Library {
                 }
                 if self.prefs.appearance.show_title_logos {
                     plan.extend(item.art(ArtKind::Logo));
+                }
+                if let Some((_, items)) = &self.state.next_episode_page {
+                    plan.extend(items.iter().filter_map(Item::landscape));
                 }
                 if let Some(ep) = &self.state.series_target {
                     plan.extend(ep.landscape());

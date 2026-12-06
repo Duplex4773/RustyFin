@@ -1,32 +1,71 @@
 use super::*;
 use crate::jellyfin::Stream;
 
-pub(in crate::ui) struct SeasonSwap {
-    previous: Page,
-    top: Pixels,
-    bottom: Pixels,
-    pub arrived: Option<Instant>,
+use std::sync::Arc;
+
+#[derive(IntoElement)]
+struct SpotlightBackdrop {
+    image: Option<Arc<RenderImage>>,
+    loading: bool,
+    masked: bool,
 }
 
-impl SeasonSwap {
-    pub fn new(previous: Page, rows: &ScrollHandle) -> Option<Self> {
-        let top = rows.bounds_for_item(1)?.top() - rows.bounds().top();
-        let bottom = rows.bounds_for_item(previous.items.len())?.bottom() - rows.bounds().top();
-        (!previous.items.is_empty() && bottom > top).then_some(Self {
-            previous,
-            top,
-            bottom,
-            arrived: None,
+#[derive(Default)]
+struct Dissolve {
+    current: Option<Arc<RenderImage>>,
+    previous: Option<Arc<RenderImage>>,
+    started: Option<Instant>,
+}
+
+impl RenderOnce for SpotlightBackdrop {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let motion = scrolling::animations_enabled(cx);
+        w.with_global_id("spotlight-art".into(), |id, w| {
+            w.with_element_state(id, |old: Option<Dissolve>, w| {
+                let mut state = old.unwrap_or_default();
+                if self.masked || !motion {
+                    state = Dissolve {
+                        current: self.image,
+                        ..Default::default()
+                    };
+                } else if !self.loading
+                    && state.current.as_ref().map(|i| i.id) != self.image.as_ref().map(|i| i.id)
+                {
+                    state.previous = state.current.take();
+                    state.current = self.image;
+                    state.started = Some(Instant::now());
+                }
+                let alpha = state
+                    .started
+                    .map_or(1., |t| (t.elapsed().as_secs_f32() / 0.22).min(1.));
+                if alpha < 1. {
+                    w.request_animation_frame();
+                } else {
+                    state.previous = None;
+                    state.started = None;
+                }
+                let layer = |image: &Arc<RenderImage>| {
+                    img(image.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                };
+                let art = div()
+                    .absolute()
+                    .inset_0()
+                    .children(state.previous.as_ref().map(|im| {
+                        layer(im).opacity(if state.current.is_some() {
+                            1.
+                        } else {
+                            1. - alpha
+                        })
+                    }))
+                    .children(state.current.as_ref().map(|im| layer(im).opacity(alpha)))
+                    .child(coat(180., 0x00000000, 0x080b11ee, 0.12, 1.));
+                (art, state)
+            })
         })
-    }
-
-    fn progress(&self) -> f32 {
-        self.arrived
-            .map_or(0., |at| (at.elapsed().as_secs_f32() / 0.20).min(1.))
-    }
-
-    pub fn finished(&self) -> bool {
-        self.progress() >= 1.
     }
 }
 
@@ -339,33 +378,7 @@ impl Library {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(section_heading("Seasons", 22.))
-                        .when_some(
-                            self.state.page.as_ref().filter(|page| {
-                                page.total_record_count > 0
-                                    && page.total_record_count == page.items.len()
-                            }),
-                            |d, page| {
-                                let watched = page
-                                    .items
-                                    .iter()
-                                    .filter(|ep| {
-                                        ep.user_data.as_ref().and_then(|u| u.played) == Some(true)
-                                    })
-                                    .count();
-                                d.child(label(
-                                    format!("{watched} of {} watched", page.items.len()),
-                                    13.,
-                                    BODY,
-                                ))
-                            },
-                        ),
-                )
+                .child(section_heading("Seasons", 22.))
                 .child(toggle),
         );
         if !self.state.seasons.is_empty() {
@@ -384,37 +397,107 @@ impl Library {
                 .children(self.state.seasons.iter().enumerate().map(|(i, part)| {
                     let id = part.id.clone();
                     let current = season == Some(id.as_str());
+                    let poster = self.artwork.get(part.art(ArtKind::Poster));
+                    let accent = current
+                        .then(|| {
+                            poster
+                                .as_deref()
+                                .and_then(|art| self.artwork.season_accent(art))
+                        })
+                        .flatten()
+                        .unwrap_or(rgb(0xb4deff));
+                    let stats = self
+                        .state
+                        .page
+                        .as_ref()
+                        .filter(|p| {
+                            current
+                                && p.total_record_count > 0
+                                && p.total_record_count == p.items.len()
+                        })
+                        .map(|p| {
+                            let watched = p
+                                .items
+                                .iter()
+                                .filter(|e| {
+                                    e.user_data.as_ref().and_then(|u| u.played) == Some(true)
+                                })
+                                .count();
+                            (
+                                format!("{watched} of {} watched", p.items.len()),
+                                watched as f32 / p.items.len() as f32,
+                            )
+                        })
+                        .or_else(|| {
+                            part.user_data
+                                .as_ref()?
+                                .played_percentage
+                                .filter(|n| n.is_finite())
+                                .map(|n| {
+                                    let n = n.clamp(0., 100.);
+                                    (format!("{n:.0}% watched"), n as f32 / 100.)
+                                })
+                        });
                     let tile = div()
                         .id(("season", i))
                         .focusable()
                         .tab_stop(true)
-                        .relative()
                         .flex_none()
-                        .w(px(154.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w(px(182.))
                         .h(px(86.))
+                        .p_1()
                         .rounded_md()
                         .overflow_hidden()
                         .border_2()
-                        .border_color(if current { rgb(TEXT) } else { rgba(REST_EDGE) })
+                        .border_color(if current { accent } else { rgba(REST_EDGE) })
                         .bg(rgb(SURFACE))
                         .cursor_pointer()
                         .hover(|d| d.border_color(rgb(MUTED)))
                         .focus(|d| d.border_color(rgb(FOCUS)))
-                        .children(self.artwork.get(part.art(ArtKind::Poster)).map(|art| {
-                            img(art)
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Cover)
-                        }))
-                        .child(coat(180., 0x00000010, 0x000000df, 0., 1.))
                         .child(
-                            title(part.name.clone(), 15.)
-                                .absolute()
-                                .bottom_2()
-                                .left_2()
-                                .right_2()
-                                .truncate(),
+                            div()
+                                .flex_none()
+                                .w(px(49.))
+                                .h(px(74.))
+                                .flex()
+                                .justify_center()
+                                .items_center()
+                                .map(|d| {
+                                    if let Some(art) = poster {
+                                        d.child(img(art).size_full().object_fit(ObjectFit::Contain))
+                                    } else {
+                                        d.child(icon(VIDEO, 18.))
+                                    }
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pr_1()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(title(part.name.clone(), 14.).line_clamp(2))
+                                .when_some(stats, |d, (text, progress)| {
+                                    d.child(label(text, 12., BODY)).child(
+                                        div()
+                                            .h(px(3.))
+                                            .w_full()
+                                            .rounded_full()
+                                            .overflow_hidden()
+                                            .bg(rgba(0xffffff20))
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(relative(progress))
+                                                    .bg(if current { accent } else { rgb(MUTED) }),
+                                            ),
+                                    )
+                                }),
                         );
                     accessibility::keyboard_focus(
                         accessibility::button(tile, part.name.clone(), None, current),
@@ -448,10 +531,33 @@ impl Library {
         header
     }
 
-    fn episode_spotlight(&self, episode: &Item, cx: &mut Context<Self>) -> Div {
-        let still = (!self.mask_episode(episode))
-            .then(|| self.artwork.get(episode.landscape()))
-            .flatten();
+    fn episode_spotlight(&self, episode: Option<&Item>, cx: &mut Context<Self>) -> Div {
+        let masked = episode.is_some_and(|ep| self.mask_episode(ep));
+        let key = episode.filter(|_| !masked).and_then(Item::landscape);
+        let still = self.artwork.get(key.clone());
+        let backdrop = SpotlightBackdrop {
+            image: still.clone(),
+            masked,
+            loading: episode.is_none()
+                || key.as_ref().is_some_and(|art| !self.artwork.settled(art)),
+        };
+        let panel = div()
+            .id("series-spotlight")
+            .w_full()
+            .h(px(236.))
+            .relative()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(rgba(GLASS_EDGE))
+            .bg(rgb(0x101824))
+            .child(backdrop);
+        let Some(episode) = episode else {
+            return div().child(panel);
+        };
         let accent = still
             .as_deref()
             .and_then(|art| self.artwork.episode_accent(art))
@@ -465,29 +571,8 @@ impl Library {
             ),
             _ => self.episode_display_name(episode),
         };
-        div()
-            .w_full()
-            .relative()
-            .overflow_hidden()
-            .min_h(px(236.))
-            .flex()
-            .flex_col()
-            .justify_end()
-            .rounded(px(14.))
-            .border_1()
-            .border_color(rgba(GLASS_EDGE))
-            .bg(rgb(0x101824))
-            .children(still.map(|art| {
-                div()
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .bottom_0()
-                    .w_full()
-                    .child(img(art).size_full().object_fit(ObjectFit::Cover))
-                    .child(coat(180., 0x00000000, 0x080b11ee, 0.12, 1.))
-            }))
-            .child(
+        div().child(
+            panel.child(
                 div()
                     .relative()
                     .flex()
@@ -539,51 +624,148 @@ impl Library {
                             cx.listener(move |s, _, w, cx| s.play_item(target.clone(), w, cx)),
                         ),
                     ),
-            )
+            ),
+        )
     }
 
-    fn outgoing_episode(&self, episode: &Item, width: f32) -> Div {
-        let image_width = (width * 0.20).clamp(64., 100.);
-        div()
+    fn spotlight_index(&self) -> Option<usize> {
+        let episodes = &self.state.page.as_ref()?.items;
+        let eligible = |ep: &Item| {
+            ep.playable()
+                && self.can_play_title(ep)
+                && ep.user_data.as_ref().and_then(|d| d.played) != Some(true)
+        };
+        self.state
+            .series_target
+            .as_ref()
+            .filter(|ep| eligible(ep))
+            .and_then(|target| episodes.iter().position(|e| e.id == target.id))
+            .or_else(|| episodes.iter().position(eligible))
+    }
+
+    pub(in crate::ui) fn load_next_episode_page(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let Screen::Detail(item, season) = &self.state.screen else {
+            return;
+        };
+        if item.kind != "Series" || self.busy || self.is_offline(Some(item)) {
+            return;
+        }
+        let Some(i) = self.spotlight_index() else {
+            return;
+        };
+        let page = self.state.page.as_ref().unwrap();
+        let next = self.state.offset + page.items.len();
+        if page.items.len() - i > 3 || next >= page.total_record_count {
+            return;
+        }
+        let last = page.items.last().unwrap().id.clone();
+        if self
+            .state
+            .next_episode_page
+            .as_ref()
+            .is_some_and(|(id, _)| id == &last)
+        {
+            return;
+        }
+        let Some(server) = self.source_server(item.origin.as_deref()) else {
+            return;
+        };
+        let item = item.clone();
+        let season = season.clone();
+        self.state.next_episode_page = Some((last.clone(), Vec::new()));
+        let id = item.id.clone();
+        let origin = item.origin.clone();
+        let selected_season = season.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { server.children(&item, season.as_deref(), next) });
+        cx.spawn_in(w, async move |view, cx| {
+            let Ok(page) = request.await else { return };
+            let _ = view.update_in(cx, |s, w, cx| {
+                let same_season = matches!(&s.state.screen, Screen::Detail(current, selected)
+                    if current.id == id && current.origin == origin && *selected == selected_season);
+                if same_season && let Some((key, items)) = &mut s.state.next_episode_page && *key == last {
+                    *items = page.items.into_iter().take(3).collect();
+                    s.load_artwork(w, cx);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    fn upcoming_episode(&self, ep: &Item, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let display = self.episode_display_name(ep);
+        let number = ep
+            .index_number
+            .map_or_else(|| "Episode".to_owned(), |n| format!("Episode {n}"));
+        let played = ep.user_data.as_ref().and_then(|u| u.played) == Some(true);
+        let status = if played {
+            "Watched"
+        } else if ep.position() > 0 {
+            "In progress"
+        } else {
+            "Unwatched"
+        };
+        let (time, _) = detail::episode_timing(ep);
+        let subtitle = [Some(number), time, Some(status.to_string())]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let art = (!self.mask_episode(ep))
+            .then(|| self.artwork.get(ep.landscape()))
+            .flatten();
+        let row = div()
+            .id(("following-episode", i))
+            .focusable()
+            .tab_stop(true)
             .w_full()
+            .min_w_0()
+            .h(px(62.))
             .flex()
             .items_center()
             .gap_2()
-            .p(px(7.))
+            .p_1()
+            .rounded_md()
+            .bg(rgba(0xffffff08))
             .border_1()
             .border_color(rgba(0))
-            .rounded(px(10.))
-            .bg(rgba(0xffffff08))
+            .cursor_pointer()
+            .hover(|d| d.bg(rgba(HOVER_FILL)))
+            .focus(|d| d.border_color(rgb(FOCUS)))
             .child(
                 div()
+                    .w(px(88.))
+                    .h(px(50.))
                     .flex_none()
-                    .w(px(image_width))
-                    .h(px((image_width * 9. / 16.).round()))
-                    .rounded_md()
                     .overflow_hidden()
+                    .rounded_md()
                     .bg(rgb(SURFACE))
-                    .children(
-                        (!self.mask_episode(episode))
-                            .then(|| self.artwork.get(episode.landscape()))
-                            .flatten()
-                            .map(|image| img(image).size_full().object_fit(ObjectFit::Cover)),
-                    ),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .map(|d| {
+                        if let Some(art) = art {
+                            d.child(img(art).size_full().object_fit(ObjectFit::Cover))
+                        } else {
+                            d.child(icon(VIDEO, 15.))
+                        }
+                    }),
             )
             .child(
                 div()
-                    .min_w_0()
                     .flex_1()
-                    .child(
-                        title(self.episode_display_name(episode), EPISODE_TITLE_SIZE).line_clamp(2),
-                    )
-                    .when_some(
-                        episode
-                            .overview
-                            .as_ref()
-                            .filter(|_| !self.mask_episode(episode)),
-                        |d, overview| d.child(label(overview.clone(), 13., META).line_clamp(2)),
-                    ),
+                    .min_w_0()
+                    .child(title(display.clone(), 15.).truncate())
+                    .child(label(subtitle.clone(), 12., BODY).truncate()),
             )
+            .when(!self.can_play_title(ep), |d| d.opacity(0.55));
+        let target = ep.clone();
+        accessibility::keyboard_focus(
+            accessibility::button(row, format!("Up next, {display}, {subtitle}"), None, false),
+            cx,
+        )
+        .on_click(cx.listener(move |s, _, w, cx| s.open_item(target.clone(), w, cx)))
     }
 
     fn series_episode_row(
@@ -811,88 +993,78 @@ impl Library {
             .filter(|ep| episodes.iter().any(|it| it.id == ep.id))
             .chain(episodes)
             .find_map(|ep| technical_specs(ep, self.episode_display_name(ep)));
-        let swap = self
-            .state
-            .season_swap
-            .as_ref()
-            .filter(|swap| !swap.finished() && (self.busy || swap.arrived.is_some()));
-        let spotlight = self
-            .state
-            .series_target
-            .as_ref()
-            .filter(|ep| episodes.iter().any(|row| row.id == ep.id))
-            .or_else(|| {
-                episodes
-                    .iter()
-                    .find(|ep| ep.user_data.as_ref().and_then(|d| d.played) != Some(true))
+        let spotlight = self.spotlight_index().map(|i| {
+            (
+                i,
+                self.state
+                    .series_target
+                    .as_ref()
+                    .filter(|ep| ep.id == episodes[i].id)
+                    .unwrap_or(&episodes[i]),
+            )
+        });
+        let following: Vec<_> = spotlight
+            .into_iter()
+            .flat_map(|(i, _)| {
+                episodes[i + 1..].iter().chain(
+                    self.state
+                        .next_episode_page
+                        .iter()
+                        .flat_map(|(_, items)| items),
+                )
             })
-            .filter(|ep| {
-                self.can_play_title(ep)
-                    && ep.playable()
-                    && ep.user_data.as_ref().and_then(|d| d.played) != Some(true)
-            });
-        let split = spotlight.is_some() && width >= 800.;
-        let main = if split { (width - 16.) * 0.54 } else { width };
-        let alpha = swap.map_or(1., SeasonSwap::progress);
-        if swap.is_some_and(|swap| swap.arrived.is_some()) {
-            w.request_animation_frame();
-        }
+            .take(3)
+            .collect();
+        let placeholder = self.busy && page.is_none();
+        let split = width >= 800.;
         let mut rows = div()
             .id("series-rows")
             .track_scroll(&self.state.series_rows)
             .relative()
-            .w(px(main))
+            .w(px(width))
             .flex_none()
             .min_w_0()
             .flex()
             .flex_col()
             .gap_2()
-            .child(section_heading("Episodes", 20.));
+            .child(section_heading("All episodes", 20.));
         for (i, ep) in episodes.iter().enumerate() {
-            rows = rows.child(self.series_episode_row(ep, i, main, w, cx).opacity(alpha));
+            rows = rows.child(self.series_episode_row(ep, i, width, w, cx));
         }
         rows = if episodes.is_empty() {
-            rows.when(swap.is_none() || !self.busy, |d| {
-                d.child(self.empty("No episodes in this selection.").opacity(alpha))
-            })
+            rows.child(self.empty("No episodes in this selection."))
         } else {
-            rows.child(self.paging(cx).opacity(alpha))
+            rows.child(self.paging(cx))
         };
-        if let Some(swap) = swap {
-            rows = rows.min_h(swap.bottom).child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .top(swap.top)
-                    .h(swap.bottom - swap.top)
-                    .overflow_hidden()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .opacity(1. - alpha)
-                    .children(
-                        swap.previous
-                            .items
-                            .iter()
-                            .map(|episode| self.outgoing_episode(episode, main)),
-                    ),
-            );
-        }
         let layout = div()
             .w(px(width))
             .flex()
-            .items_start()
             .gap(px(16.))
             .when(!split, |d| d.flex_col())
-            .when_some(spotlight, |d, ep| {
-                d.child(
-                    div()
-                        .w(px(if split { width - main - 16. } else { width }))
-                        .child(self.episode_spotlight(ep, cx)),
-                )
-            })
-            .child(rows);
+            .child(
+                div()
+                    .w(px(if split { (width - 16.) * 0.52 } else { width }))
+                    .child(self.episode_spotlight(spotlight.map(|(_, ep)| ep), cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(px(236.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(section_heading("Up next", 18.))
+                    .children(
+                        following
+                            .iter()
+                            .enumerate()
+                            .map(|(i, ep)| self.upcoming_episode(ep, i, cx)),
+                    )
+                    .when(following.is_empty() && !placeholder, |d| {
+                        d.child(label("No upcoming episodes available.", 13., MUTED))
+                    }),
+            );
         let facts = div()
             .w(px(width))
             .flex()
@@ -915,7 +1087,8 @@ impl Library {
                     .w(px(width))
                     .child(self.season_selector(item, season, cx)),
             )
-            .child(layout)
+            .when(spotlight.is_some() || placeholder, |d| d.child(layout))
+            .child(rows)
             .child(facts)
             .child(
                 div()

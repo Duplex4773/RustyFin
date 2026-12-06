@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.107 - 2026-12-06
+
+- Show upcoming episodes beside the series spotlight and the full episode list below. Keep season posters uncropped and distinguish movie resume positions from chapter start times. Respect reduced motion for artwork transitions.
+
 ## 0.1.106 - 2026-12-06
 
 - Movie Details adds a chapter filmstrip and a compact playback header when scrolling. Series Details adds season artwork, an episode spotlight and a per-profile option to hide unwatched episode previews.

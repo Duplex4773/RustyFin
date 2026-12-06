@@ -14,6 +14,11 @@ fn visible_chapters(
     start..(start + count).min(len)
 }
 
+fn chapter_progress(position: u64, start: u64, end: Option<u64>) -> Option<f32> {
+    let duration = end?.checked_sub(start).filter(|n| *n > 0)?;
+    Some((position.saturating_sub(start).min(duration) as f64 / duration as f64) as f32)
+}
+
 impl Library {
     pub(in crate::ui) fn chapter_window(&self, item: &Item, w: &Window) -> Range<usize> {
         let chapters = item.chapters.as_deref().unwrap_or_default();
@@ -76,94 +81,148 @@ impl Library {
                 )));
             }
         }
-        let cards = div().flex().gap(px(12.)).children(range.map(|i| {
-            let chapter = &chapters[i];
-            let at = chapter.start_seconds();
-            let stamp = clock(at);
-            let name = chapter
-                .name
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("Chapter {}", i + 1));
-            let active = Some(i) == current;
-            let still = div()
-                .relative()
-                .w_full()
-                .h(px(width * 9. / 16.))
-                .rounded_md()
-                .overflow_hidden()
-                .bg(rgb(SURFACE))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(VIDEO, 20.).text_color(rgb(MUTED)))
-                .when_some(self.artwork.get(item.art(ArtKind::Chapter(i))), |d, art| {
-                    d.child(
-                        img(art)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                })
-                .child(
-                    label(stamp.clone(), 12., TEXT)
-                        .absolute()
-                        .bottom_1()
-                        .right_1()
-                        .px_2()
-                        .rounded_md()
-                        .bg(rgba(INK_BACKING)),
-                );
-            let content = div()
-                .w(px(width))
-                .min_w_0()
-                .child(still)
-                .child(title(name.clone(), 15.).mt_1().truncate())
-                .when(active, |d| {
-                    d.child(
-                        label(
-                            format!("Resume at {}", clock(seconds_from_ticks(item.position()))),
-                            12.,
-                            TEXT,
+        let cards = div()
+            .flex()
+            .gap(px(12.))
+            .children(range.enumerate().map(|(slot, i)| {
+                let chapter = &chapters[i];
+                let at = chapter.start_seconds();
+                let stamp = clock(at);
+                let name = chapter
+                    .name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Chapter {}", i + 1));
+                let active = Some(i) == current;
+                let focus = self.chapter_focus[slot].clone();
+                let saved = active.then(|| clock(seconds_from_ticks(item.position())));
+                let progress = active
+                    .then(|| {
+                        chapter_progress(
+                            item.position(),
+                            chapter.start_position_ticks,
+                            chapters
+                                .get(i + 1)
+                                .map(|c| c.start_position_ticks)
+                                .or(item.run_time_ticks),
                         )
-                        .text_color(accent),
-                    )
-                });
-            if !can_play {
-                return content.opacity(0.65).into_any_element();
-            }
-            let control = div()
-                .id(("movie-chapter", i))
-                .focusable()
-                .tab_stop(true)
-                .rounded_md()
-                .cursor_pointer()
-                .border_2()
-                .border_color(if active { accent } else { rgba(0) })
-                .min_w_0()
-                .flex_1()
-                .max_w(px(width))
-                .overflow_hidden()
-                .hover(|d| d.border_color(rgb(MUTED)))
-                .focus(|d| d.border_color(rgb(FOCUS)))
-                .child(content);
-            let target = item.clone();
-            accessibility::keyboard_focus(
-                accessibility::button(
-                    control,
-                    format!("Play chapter {}, {name}, {stamp}", i + 1),
-                    None,
-                    false,
-                ),
-                cx,
-            )
-            .on_click(
-                cx.listener(move |s, _, w, cx| s.play_item_at(target.clone(), Some(at), w, cx)),
-            )
-            .into_any_element()
-        }));
+                    })
+                    .flatten();
+                let art = self.artwork.get(item.art(ArtKind::Chapter(i)));
+                let caption = saved.clone();
+                let accessible = format!(
+                    "Play chapter {}, {name}, from {stamp}{}",
+                    i + 1,
+                    saved
+                        .map(|s| format!(". Resume is at {s}"))
+                        .unwrap_or_default()
+                );
+                let face = MotionFace {
+                    active: false,
+                    pointer: can_play,
+                    focus: can_play.then(|| focus.clone()),
+                    duration: (0.18, 0.14),
+                    draw: Box::new(move |t, animate| {
+                        let still = div()
+                            .relative()
+                            .w_full()
+                            .h(px(width * 9. / 16.))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .bg(rgb(SURFACE))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(VIDEO, 20.).text_color(rgb(MUTED)))
+                            .when_some(art, |d, im| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .when(animate && t > 0., |d| d.layer_scale(1. + 0.035 * t))
+                                        .child(img(im).size_full().object_fit(ObjectFit::Cover)),
+                                )
+                            })
+                            .when_some(caption, |d, at| {
+                                d.child(
+                                    label(format!("You’re here · {at}"), 12., TEXT)
+                                        .absolute()
+                                        .left_1()
+                                        .top_1()
+                                        .px_2()
+                                        .rounded_md()
+                                        .bg(rgba(0x08090cee)),
+                                )
+                            })
+                            .child(
+                                label(
+                                    if t > 0.01 {
+                                        format!("Play from {stamp}")
+                                    } else {
+                                        stamp
+                                    },
+                                    12.,
+                                    TEXT,
+                                )
+                                .absolute()
+                                .bottom_2()
+                                .right_1()
+                                .px_2()
+                                .rounded_md()
+                                .bg(rgba(INK_BACKING)),
+                            )
+                            .when_some(progress, |d, fraction| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .bottom_0()
+                                        .left_0()
+                                        .right_0()
+                                        .h(px(3.))
+                                        .bg(rgba(0xffffff45))
+                                        .child(div().h_full().w(relative(fraction)).bg(accent)),
+                                )
+                            });
+                        div()
+                            .min_w_0()
+                            .w_full()
+                            .child(still)
+                            .child(title(name, 15.).mt_1().truncate())
+                    }),
+                };
+                if !can_play {
+                    return div()
+                        .id(("offline-chapter", i))
+                        .w(px(width))
+                        .opacity(0.65)
+                        .child(face)
+                        .into_any_element();
+                }
+                let control = div()
+                    .id(("movie-chapter", i))
+                    .tab_stop(true)
+                    .rounded_md()
+                    .cursor_pointer()
+                    .border_2()
+                    .border_color(if active { accent } else { rgba(0) })
+                    .min_w_0()
+                    .flex_1()
+                    .max_w(px(width))
+                    .overflow_hidden()
+                    .hover(|d| d.border_color(rgb(MUTED)))
+                    .focus(|d| d.border_color(rgb(FOCUS)))
+                    .child(face);
+                let target = item.clone();
+                accessibility::focus(
+                    accessibility::button(control, accessible, Some(focus.clone()), false),
+                    &focus,
+                )
+                .on_click(
+                    cx.listener(move |s, _, w, cx| s.play_item_at(target.clone(), Some(at), w, cx)),
+                )
+                .into_any_element()
+            }));
         Some(
             div()
                 .w_full()
@@ -183,7 +242,14 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::visible_chapters;
+    use super::{chapter_progress, visible_chapters};
+    #[test]
+    fn saved_progress_is_relative_to_this_chapter() {
+        assert_eq!(chapter_progress(347, 295, Some(420)), Some(52. / 125.));
+        assert_eq!(chapter_progress(421, 295, Some(420)), Some(1.));
+        assert_eq!(chapter_progress(347, 295, None), None);
+        assert_eq!(chapter_progress(347, 295, Some(295)), None);
+    }
     #[test]
     fn chapter_pages_follow_resume_and_clamp_after_resize() {
         assert_eq!(visible_chapters(12, 4, None, Some(7)), 5..9);

@@ -156,7 +156,7 @@ struct ViewState {
     chapter_start: Option<usize>,
     season_scroll: ScrollHandle,
     series_rows: ScrollHandle,
-    season_swap: Option<screens::SeasonSwap>,
+    next_episode_page: Option<(String, Vec<Item>)>,
     hovered_episode: Option<(String, Instant)>,
     collection_credits: Option<String>,
     cast_start: usize,
@@ -225,7 +225,7 @@ impl ViewState {
             chapter_start: None,
             season_scroll: ScrollHandle::new(),
             series_rows: ScrollHandle::new(),
-            season_swap: None,
+            next_episode_page: None,
             hovered_episode: None,
             collection_credits: None,
             cast_start: 0,
@@ -267,6 +267,7 @@ pub struct Library {
     focus: FocusHandle,
     more_focus: FocusHandle,
     synopsis_focus: FocusHandle,
+    chapter_focus: [FocusHandle; 6],
     feedback_focus: [FocusHandle; 3],
     edition_focus: FocusHandle,
     detail_panel_focus: FocusHandle,
@@ -479,6 +480,7 @@ impl Library {
             focus: cx.focus_handle(),
             more_focus: cx.focus_handle(),
             synopsis_focus: cx.focus_handle(),
+            chapter_focus: std::array::from_fn(|_| cx.focus_handle()),
             feedback_focus: std::array::from_fn(|_| cx.focus_handle()),
             edition_focus: cx.focus_handle(),
             detail_panel_focus: cx.focus_handle(),
@@ -1616,9 +1618,7 @@ impl Library {
         Self::receive_page(self, page, w, cx)
     }
     fn receive_page(&mut self, page: Page, _: &mut Window, _: &mut Context<Self>) -> Result<()> {
-        if let Some(swap) = &mut self.state.season_swap {
-            swap.arrived = Some(Instant::now());
-        }
+        self.state.next_episode_page = None;
         self.state.page = Some(page);
         Ok(())
     }

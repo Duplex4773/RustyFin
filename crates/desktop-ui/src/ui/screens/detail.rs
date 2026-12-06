@@ -758,17 +758,11 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Screen::Detail(item, season) = &mut self.state.screen else {
+        let Screen::Detail(_, season) = &mut self.state.screen else {
             return;
         };
         if season.as_deref() != Some(id) {
-            if item.kind == "Series" && scrolling::animations_enabled(cx) {
-                if let Some(page) = self.state.page.take() {
-                    self.state.season_swap = SeasonSwap::new(page, &self.state.series_rows);
-                } else if let Some(swap) = &mut self.state.season_swap {
-                    swap.arrived = None;
-                }
-            }
+            self.state.next_episode_page = None;
             *season = Some(id.to_owned());
             self.state.offset = 0;
             self.state.selection = 0;

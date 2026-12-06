@@ -33,7 +33,7 @@ mod playback_settings;
 mod search;
 pub(super) use controller_search::SearchKeyboard;
 mod series;
-pub(super) use series::SeasonSwap;
+
 mod settings;
 mod settings_navigation;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -1955,15 +1955,7 @@ impl Render for Library {
             .sample(artwork.as_deref(), surface, motion, transition_start, w, cx);
         let connecting = self.server.is_none() || self.adding_connection.is_some();
         self.state.cover_anchors.clear();
-        if self
-            .state
-            .season_swap
-            .as_ref()
-            .is_some_and(SeasonSwap::finished)
-            || !motion
-        {
-            self.state.season_swap = None;
-        }
+        self.load_next_episode_page(w, cx);
         let content = if connecting {
             self.connection(w, cx)
         } else if let Some(panel) = &self.state.organizer {
