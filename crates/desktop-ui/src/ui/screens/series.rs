@@ -47,8 +47,10 @@ impl RenderOnce for SpotlightBackdrop {
                 let layer = |image: &Arc<RenderImage>| {
                     img(image.clone())
                         .absolute()
-                        .inset_0()
-                        .size_full()
+                        .right_0()
+                        .top_0()
+                        .h_full()
+                        .w(relative(0.74))
                         .object_fit(ObjectFit::Cover)
                 };
                 let art = div()
@@ -62,7 +64,8 @@ impl RenderOnce for SpotlightBackdrop {
                         })
                     }))
                     .children(state.current.as_ref().map(|im| layer(im).opacity(alpha)))
-                    .child(coat(180., 0x00000000, 0x080b11ee, 0.12, 1.));
+                    .child(coat(90., 0x10141cff, 0x10141c00, 0.28, 0.88))
+                    .child(coat(180., 0x06090e00, 0x06090e88, 0.30, 1.));
                 (art, state)
             })
         })
@@ -531,20 +534,23 @@ impl Library {
         header
     }
 
-    fn episode_spotlight(&self, episode: Option<&Item>, cx: &mut Context<Self>) -> Div {
+    fn episode_spotlight(&self, episode: Option<&Item>, width: f32, cx: &mut Context<Self>) -> Div {
         let masked = episode.is_some_and(|ep| self.mask_episode(ep));
-        let key = episode.filter(|_| !masked).and_then(Item::landscape);
-        let still = self.artwork.get(key.clone());
+        let key = self.spotlight_art();
+        let still = self.artwork.get(key.clone()).or_else(|| {
+            self.artwork
+                .get(episode.filter(|_| !masked).and_then(Item::landscape))
+        });
         let backdrop = SpotlightBackdrop {
             image: still.clone(),
             masked,
             loading: episode.is_none()
-                || key.as_ref().is_some_and(|art| !self.artwork.settled(art)),
+                || (still.is_none() && key.as_ref().is_some_and(|art| !self.artwork.settled(art))),
         };
         let panel = div()
             .id("series-spotlight")
             .w_full()
-            .h(px(236.))
+            .h(px(250.))
             .relative()
             .overflow_hidden()
             .flex()
@@ -553,7 +559,7 @@ impl Library {
             .rounded(px(14.))
             .border_1()
             .border_color(rgba(GLASS_EDGE))
-            .bg(rgb(0x101824))
+            .bg(rgb(0x10141c))
             .child(backdrop);
         let Some(episode) = episode else {
             return div().child(panel);
@@ -564,13 +570,26 @@ impl Library {
             .unwrap_or_else(|| rgb(0xb4deff));
         let (time, progress) = detail::episode_timing(episode);
         let target = episode.clone();
-        let episode_name = match (episode.parent_index_number, episode.index_number) {
-            (Some(season), Some(number)) => format!(
-                "S{season} E{number} · {}",
-                self.episode_display_name(episode)
-            ),
-            _ => self.episode_display_name(episode),
+        let action = if episode.position() > 0 {
+            "Resume"
+        } else {
+            "Play episode"
         };
+        let context = if episode.position() > 0 {
+            "Continue watching"
+        } else {
+            "Next episode"
+        };
+        let number = match (episode.parent_index_number, episode.index_number) {
+            (Some(s), Some(e)) => format!("S{s} · E{e}"),
+            (_, Some(e)) => format!("Episode {e}"),
+            _ => String::new(),
+        };
+        let metadata = [Some(number).filter(|n| !n.is_empty()), time]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("  ·  ");
         div().child(
             panel.child(
                 div()
@@ -579,22 +598,26 @@ impl Library {
                     .flex_col()
                     .items_start()
                     .gap_2()
-                    .p_4()
-                    .max_w(px(400.))
+                    .p(px(if width < 420. { 16. } else { 22. }))
+                    .w(px((width * 0.66).clamp(270., 520.).min(width)))
                     .child(
-                        label(
-                            if progress.is_some() {
-                                "Continue watching"
-                            } else {
-                                "Next episode"
-                            },
-                            13.,
-                            TEXT,
-                        )
-                        .text_color(accent),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w(px(22.)).h(px(2.)).bg(accent))
+                            .child(label(context, 13., TEXT).font_weight(FontWeight::SEMIBOLD)),
                     )
-                    .child(title(episode_name, 23.).line_clamp(2))
-                    .when_some(time, |d, time| d.child(label(time, 13., BODY)))
+                    .child(
+                        title(
+                            self.episode_display_name(episode),
+                            if width < 480. { 24. } else { 30. },
+                        )
+                        .line_clamp(2),
+                    )
+                    .when(!metadata.is_empty(), |d| {
+                        d.child(label(metadata, 13., BODY))
+                    })
                     .when_some(progress, |d, progress| {
                         d.child(
                             div()
@@ -614,11 +637,12 @@ impl Library {
                         )
                     })
                     .child(
-                        pill(
+                        named_pill(
                             "episode-spotlight-play",
-                            episode_play_label(episode),
+                            action,
                             Some(PLAY),
-                            true,
+                            PillStyle::Primary,
+                            episode_play_label(episode),
                         )
                         .on_click(
                             cx.listener(move |s, _, w, cx| s.play_item(target.clone(), w, cx)),
@@ -628,6 +652,27 @@ impl Library {
         )
     }
 
+    fn spotlight_episode(&self) -> Option<(usize, &Item)> {
+        let episodes = &self.state.page.as_ref()?.items;
+        let i = self.spotlight_index()?;
+        let ep = self
+            .state
+            .series_target
+            .as_ref()
+            .filter(|ep| ep.id == episodes[i].id)
+            .unwrap_or(&episodes[i]);
+        Some((i, ep))
+    }
+
+    pub(in crate::ui) fn spotlight_art(&self) -> Option<crate::jellyfin::Art> {
+        let (_, episode) = self.spotlight_episode()?;
+        if self.mask_episode(episode) {
+            return None;
+        }
+        let mut art = episode.landscape()?;
+        art.max_width = 1280;
+        Some(art)
+    }
     fn spotlight_index(&self) -> Option<usize> {
         let episodes = &self.state.page.as_ref()?.items;
         let eligible = |ep: &Item| {
@@ -693,7 +738,14 @@ impl Library {
         }).detach();
     }
 
-    fn upcoming_episode(&self, ep: &Item, i: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn upcoming_episode(
+        &self,
+        ep: &Item,
+        i: usize,
+        width: f32,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let display = self.episode_display_name(ep);
         let number = ep
             .index_number
@@ -707,7 +759,7 @@ impl Library {
             "Unwatched"
         };
         let (time, _) = detail::episode_timing(ep);
-        let subtitle = [Some(number), time, Some(status.to_string())]
+        let subtitle = [Some(number.clone()), time.clone(), Some(status.to_string())]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -715,49 +767,78 @@ impl Library {
         let art = (!self.mask_episode(ep))
             .then(|| self.artwork.get(ep.landscape()))
             .flatten();
+        let image_width = if compact { 112. } else { width - 2. };
+        let image_height = (image_width * 9. / 16.).min(166.);
+        let frame = div()
+            .relative()
+            .flex_none()
+            .h(px(image_height))
+            .when(compact, |d| d.w(px(image_width)))
+            .when(!compact, |d| d.w_full())
+            .bg(rgb(SURFACE))
+            .overflow_hidden()
+            .map(|d| match art {
+                Some(image) => d
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .child(coat(180., 0x080a1000, 0x080a1080, 0.48, 1.))
+                    .child(
+                        label(number, 12., TEXT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .absolute()
+                            .bottom_1()
+                            .left_1()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded_md()
+                            .bg(rgba(0x090c12dc)),
+                    ),
+                None => d
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(coat(125., 0x303846ff, 0x10141cff, 0., 1.))
+                    .child(
+                        title(number, if compact { 14. } else { 20. })
+                            .relative()
+                            .text_color(rgb(BODY)),
+                    ),
+            });
+        let metadata = time
+            .into_iter()
+            .chain(Some(status.to_owned()))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let row = div()
             .id(("following-episode", i))
             .focusable()
             .tab_stop(true)
-            .w_full()
+            .w(px(width))
             .min_w_0()
-            .h(px(62.))
+            .flex_none()
             .flex()
-            .items_center()
-            .gap_2()
-            .p_1()
-            .rounded_md()
-            .bg(rgba(0xffffff08))
+            .when(!compact, |d| d.flex_col())
+            .when(compact, |d| d.items_center())
+            .overflow_hidden()
+            .rounded(px(10.))
+            .bg(rgb(0x151820))
             .border_1()
-            .border_color(rgba(0))
+            .border_color(rgba(GLASS_EDGE))
             .cursor_pointer()
-            .hover(|d| d.bg(rgba(HOVER_FILL)))
+            .hover(|d| d.bg(rgb(0x222834)).border_color(rgb(MUTED)))
             .focus(|d| d.border_color(rgb(FOCUS)))
+            .child(frame)
             .child(
                 div()
-                    .w(px(88.))
-                    .h(px(50.))
-                    .flex_none()
-                    .overflow_hidden()
-                    .rounded_md()
-                    .bg(rgb(SURFACE))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .map(|d| {
-                        if let Some(art) = art {
-                            d.child(img(art).size_full().object_fit(ObjectFit::Cover))
-                        } else {
-                            d.child(icon(VIDEO, 15.))
-                        }
-                    }),
-            )
-            .child(
-                div()
-                    .flex_1()
                     .min_w_0()
-                    .child(title(display.clone(), 15.).truncate())
-                    .child(label(subtitle.clone(), 12., BODY).truncate()),
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .child(title(display.clone(), 16.).line_clamp(2))
+                    .child(label(metadata, 12., BODY).truncate()),
             )
             .when(!self.can_play_title(ep), |d| d.opacity(0.55));
         let target = ep.clone();
@@ -993,16 +1074,7 @@ impl Library {
             .filter(|ep| episodes.iter().any(|it| it.id == ep.id))
             .chain(episodes)
             .find_map(|ep| technical_specs(ep, self.episode_display_name(ep)));
-        let spotlight = self.spotlight_index().map(|i| {
-            (
-                i,
-                self.state
-                    .series_target
-                    .as_ref()
-                    .filter(|ep| ep.id == episodes[i].id)
-                    .unwrap_or(&episodes[i]),
-            )
-        });
+        let spotlight = self.spotlight_episode();
         let following: Vec<_> = spotlight
             .into_iter()
             .flat_map(|(i, _)| {
@@ -1016,7 +1088,25 @@ impl Library {
             .take(3)
             .collect();
         let placeholder = self.busy && page.is_none();
-        let split = width >= 800.;
+        let split = width >= 1200. && !following.is_empty();
+        let compact = width < 720.;
+        let gap = 12.;
+        let hero_width = if split {
+            (width * 0.48).max(width - 18. - following.len() as f32 * 310.)
+        } else {
+            width
+        };
+        let rail_width = if split {
+            width - 18. - hero_width
+        } else {
+            width
+        };
+        let slots = if split { following.len() } else { 3 };
+        let card_width = if compact {
+            rail_width
+        } else {
+            ((rail_width - gap * (slots - 1) as f32) / slots as f32).min(310.)
+        };
         let mut rows = div()
             .id("series-rows")
             .track_scroll(&self.state.series_rows)
@@ -1039,32 +1129,34 @@ impl Library {
         let layout = div()
             .w(px(width))
             .flex()
-            .gap(px(16.))
+            .gap(px(18.))
             .when(!split, |d| d.flex_col())
             .child(
                 div()
-                    .w(px(if split { (width - 16.) * 0.52 } else { width }))
-                    .child(self.episode_spotlight(spotlight.map(|(_, ep)| ep), cx)),
+                    .w(px(hero_width))
+                    .flex_none()
+                    .child(self.episode_spotlight(spotlight.map(|(_, ep)| ep), hero_width, cx)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h(px(236.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(section_heading("Up next", 18.))
-                    .children(
-                        following
-                            .iter()
-                            .enumerate()
-                            .map(|(i, ep)| self.upcoming_episode(ep, i, cx)),
-                    )
-                    .when(following.is_empty() && !placeholder, |d| {
-                        d.child(label("No upcoming episodes available.", 13., MUTED))
-                    }),
-            );
+            .when(!following.is_empty(), |d| {
+                d.child(
+                    div()
+                        .w(px(rail_width))
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(section_heading("Up next", 18.))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(gap))
+                                .when(compact, |d| d.flex_col())
+                                .children(following.iter().enumerate().map(|(i, ep)| {
+                                    self.upcoming_episode(ep, i, card_width, compact, cx)
+                                })),
+                        ),
+                )
+            });
         let facts = div()
             .w(px(width))
             .flex()

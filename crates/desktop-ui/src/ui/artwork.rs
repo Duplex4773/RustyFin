@@ -300,6 +300,7 @@ impl Library {
                     );
                 }
                 if item.kind == "Series" {
+                    plan.extend(self.spotlight_art());
                     plan.extend(
                         self.state
                             .seasons

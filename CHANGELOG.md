@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.109 - 2026-12-06
+
+- Give the current episode a dedicated artwork and playback area on Series Details, and show the next three as illustrated cards that adapt to the window width.
+
 ## 0.1.108 - 2026-12-06
 
 - Movie Details uses the selected edition’s Trickplay previews when chapter artwork is missing. Chapters without a preview have numbered cards.
