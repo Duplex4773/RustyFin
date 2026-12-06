@@ -75,6 +75,9 @@ impl SettingsPage {
     }
 }
 
+const SETTINGS_RADIUS: f32 = 18.;
+// The one-pixel panel border insets the surfaces painted by its children.
+const SETTINGS_INNER_RADIUS: f32 = SETTINGS_RADIUS - 1.;
 const SETTINGS_GLASS_OPACITY: f32 = 0.72;
 const SETTINGS_SIDEBAR: u32 = (BG << 8) | 0xb8;
 const PLAYBACK_PAGES: &[SettingsPage] = &[
@@ -1007,6 +1010,7 @@ impl Library {
             .flex_none()
             .border_r_1()
             .border_color(rgba(REST_EDGE))
+            .rounded_bl(px(SETTINGS_INNER_RADIUS))
             .bg(rgba(SETTINGS_SIDEBAR))
             .child(
                 div()
@@ -1154,6 +1158,7 @@ impl Library {
         let margin = (viewport.height * 0.07).clamp(px(12.), px(46.));
         let available = viewport.height - titlebar::height(w) - 2. * margin;
         let header = div()
+            .rounded_t(px(SETTINGS_INNER_RADIUS))
             .flex_none()
             .flex()
             .items_center()
@@ -1256,7 +1261,7 @@ impl Library {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .rounded(px(18.))
+                            .rounded(px(SETTINGS_RADIUS))
                             .border_1()
                             .border_color(Rgba { a: 0.22, ..accent })
                             .bg(linear_gradient(
