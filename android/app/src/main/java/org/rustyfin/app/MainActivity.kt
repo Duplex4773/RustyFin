@@ -15,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -443,18 +444,30 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
         episodeList -> episodes.take(visibleEpisodes)
         else -> details.children
     }
+    val detailList = androidx.compose.foundation.lazy.rememberLazyListState()
+    val scrolled by remember(detailList) { derivedStateOf { detailList.firstVisibleItemIndex > 0 } }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        DestinationHeader(when (title.kind) {
+        DestinationHeader(if (scrolled) title.name else when (title.kind) {
             "BoxSet" -> "Collections"
             "Series", "Season", "Episode" -> "Shows"
             "Movie" -> "Movies"
             else -> "Details"
-        }, model::closeDetails) {
+        }, model::closeDetails, compact = scrolled) {
+            val next = details.nextEpisode
+            if (scrolled && (next != null || (singleVideo && (!details.offline || details.canPlayOffline)))) {
+                val position = next?.resumeSeconds ?: details.resumeSeconds
+                IconButton(onClick = {
+                    if (next != null) model.playSeriesEpisode(next) else model.play(false, useNative)
+                }, enabled = if (next != null) !model.busy else playEnabled) {
+                    Icon(androidx.compose.material.icons.Icons.Filled.PlayArrow,
+                        if (position > 0) "Resume ${title.name}" else "Play ${title.name}")
+                }
+            }
             if (!details.offline) CastRouteButton(model.cast)
         }
         if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(
-            Modifier.fillMaxWidth().weight(1f),
+            Modifier.fillMaxWidth().weight(1f), state = detailList,
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -475,18 +488,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     }
                     if (singleVideo) DetailsProgress(title.runtimeSeconds, details.resumeSeconds)
                     details.nextEpisode?.let { next ->
-                        Text("Next up", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                        Text(listOfNotNull(next.episodeNumber(), next.name).joinToString(" · "),
-                            style = MaterialTheme.typography.titleLarge)
-                        if (next.resumeSeconds > 0) DetailsProgress(next.runtimeSeconds, next.resumeSeconds)
-                        else next.runtimeSeconds?.let { Text(runtimeLabel(it), color = Secondary) }
-                        val label = when {
-                            details.offline && next.resumeSeconds > 0 -> "Resume offline at ${clock(next.resumeSeconds)}"
-                            details.offline -> "Play offline"
-                            next.resumeSeconds > 0 -> "Resume episode at ${clock(next.resumeSeconds)}"
-                            else -> "Play next episode"
-                        }
-                        LightButton(label, enabled = !model.busy) { model.playSeriesEpisode(next) }
+                        NextEpisode(model, details, next)
                     }
                     if (title.kind == "BoxSet") {
                         val films = details.children.filter { it.kind == "Movie" }
@@ -540,6 +542,9 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         }
                     }
                     details.overview?.takeIf { it.isNotBlank() }?.let { DetailsSynopsis(it) }
+                    if (singleVideo && details.chapters.isNotEmpty()) {
+                        ChapterStrip(model, details, playEnabled) { model.play(true, useNative, it) }
+                    }
                     if (!details.offline) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (title.kind == "Movie" || title.kind == "Series") {
@@ -594,7 +599,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                                 model.choose(chosen.copy(subtitle = if (selected == 1) -1 else subtitles.getOrNull(selected - 2)?.index))
                             }
                         }
-                    } else if (!singleVideo) {
+                    } else if (!singleVideo && seasons.isEmpty()) {
                         Text(when {
                             title.kind in listOf("BoxSet", "Person") -> "Titles"
                             else -> "Episodes"
@@ -606,21 +611,26 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
             if (details.offline && singleVideo) details.overview?.takeIf { it.isNotBlank() }?.let {
                 item("synopsis") { DetailsSynopsis(it) }
             }
-            if (season != null) item("season-picker") {
-                val seasonScroll = androidx.compose.foundation.lazy.rememberLazyListState(
-                    initialFirstVisibleItemIndex = seasons.indexOfFirst { it.key == season.key }.coerceAtLeast(0))
-                androidx.compose.foundation.lazy.LazyRow(state = seasonScroll, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(seasons.size) { index ->
-                        val entry = seasons[index]
-                        FilterChip(selected = entry.key == season.key, onClick = { selectedSeason = entry.key.id },
-                            label = { Text(entry.name) })
-                    }
+            if (details.offline && details.canPlayOffline && singleVideo && details.chapters.isNotEmpty()) item("chapters") {
+                ChapterStrip(model, details, playEnabled) { model.play(true, useNative, it) }
+            }
+            if (title.kind == "Series" || title.kind == "Season") item("spoilers") {
+                Row(Modifier.fillMaxWidth().toggleable(value = details.hideUnwatchedPreviews,
+                    enabled = !model.busy, role = androidx.compose.ui.semantics.Role.Switch,
+                    onValueChange = { model.setHiddenPreviews(title.key, it) }).heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Hide unwatched previews", Modifier.weight(1f).padding(end = 12.dp))
+                    Switch(checked = details.hideUnwatchedPreviews, onCheckedChange = null)
                 }
+            }
+            if (season != null) item("season-picker") {
+                SeasonPicker(model, seasons, season, details.offline) { selectedSeason = it.key.id }
                 TextButton(onClick = { model.open(season) }, enabled = !model.busy) { Text("Season details") }
                 when {
                     previewFailed -> Text("Episodes unavailable", color = Secondary)
                     preview == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     displayed.isEmpty() -> Text("No episodes", color = Secondary)
+                    else -> Text("Episodes", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 }
             }
             if (!singleVideo) {
@@ -628,8 +638,8 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     val child = displayed[index]
                     val download = model.downloadedCopy(child)
                     val localOnly = preview?.offline ?: details.offline
-                    DetailsChildRow(model, child, download, localOnly,
-                        offlinePlaybackLabel(child, download, localOnly))
+                    DetailsChildRow(model, child, download, localOnly, offlinePlaybackLabel(child, download, localOnly),
+                        hidePreview = episodeList && child.maskPreview(details.hideUnwatchedPreviews))
                 }
                 if (episodeList && displayed.size < episodes.size) item("more-episodes") {
                     TextButton(onClick = { visibleEpisodes += 12 }) { Text("Show more episodes") }
@@ -707,7 +717,7 @@ private fun DownloadQualityDialog(model: PhoneModel, title: Title, dismiss: () -
 }
 
 @Composable
-private fun LightButton(text: String, enabled: Boolean, click: () -> Unit) {
+internal fun LightButton(text: String, enabled: Boolean, click: () -> Unit) {
     Button(
         onClick = click, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Canvas),

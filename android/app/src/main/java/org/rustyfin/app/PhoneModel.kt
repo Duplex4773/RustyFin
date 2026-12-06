@@ -486,6 +486,23 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         client.artwork(title.key, wide && title.hasBackdrop, localOnly)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
 
+    suspend fun portrait(key: TitleKey): Bitmap? = withContext(io) {
+        client.artwork(key, false, false)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    }
+
+    suspend fun chapterArtwork(key: TitleKey, index: UInt, localOnly: Boolean): Bitmap? = withContext(io) {
+        client.chapterArtwork(key, index, localOnly)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    }
+
+    fun setHiddenPreviews(key: TitleKey, enabled: Boolean) = request {
+        withContext(io) { client.updatePhoneSettings(key.origin, org.rustyfin.bridge.SettingsChange.HideUnwatchedPreviews(enabled)) }
+        details?.takeIf { it.title.key == key }?.let { details = it.copy(hideUnwatchedPreviews = enabled) }
+        for (index in detailParents.indices) {
+            val parent = detailParents[index]
+            if (parent.title.key.origin == key.origin) detailParents[index] = parent.copy(hideUnwatchedPreviews = enabled)
+        }
+    }
+
     suspend fun downloadPoster(download: SavedDownload): Bitmap? = withContext(Dispatchers.IO) {
         client.downloadedArtwork(download.key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
@@ -623,12 +640,12 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         NativeSurface.configure(app) && NativeSurface.nativeHdrAvailable()
     }
 
-    fun play(fromBeginning: Boolean, native: Boolean? = null) {
+    fun play(fromBeginning: Boolean, native: Boolean? = null, chapter: UInt? = null) {
         val detail = details ?: return
         val title = detail.title
         val choice = selection.takeUnless { it == detail.selection }
         request {
-            playOnline(title, fromBeginning, choice, native, useSavedCopy = detail.offline)
+            playOnline(title, fromBeginning, choice, native, useSavedCopy = detail.offline, chapter = chapter)
         }
     }
 
@@ -657,13 +674,14 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         title: Title, fromBeginning: Boolean, choice: Selection?, native: Boolean?,
         queue: List<Title> = emptyList(),
         useSavedCopy: Boolean = false,
+        chapter: UInt? = null,
     ) {
         val knownOffline = useSavedCopy || title.key.origin in offlineAccounts
         if (cast.routeSelected) {
             if (knownOffline) throw BridgeException.Failed("Disconnect Cast to play a saved file on this phone.")
             val receiver = cast.receiver()
             stopDetailTheme()
-            val prepared = withContext(io) { client.prepareCast(title.key, fromBeginning, choice) }
+            val prepared = withContext(io) { client.prepareCast(title.key, fromBeginning, choice, chapter) }
             cast.play(receiver, title, prepared)
         } else {
             val beforeProbe = title.key.origin !in checkedConnections && downloadedCopy(title) != null
@@ -674,7 +692,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             }
             if (!beforeProbe && !useSavedCopy) markOffline(title.key.origin, localTitle != null)
             startPlayer(prepared, localTitle ?: title, native,
-                offline = localTitle != null, queue = queue)
+                offline = localTitle != null, queue = queue, chapter = chapter)
             pollPlayback()
         }
     }
@@ -704,6 +722,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         prepared: Prepared, title: Title, native: Boolean?, offline: Boolean,
         transition: PlayerStatus? = null,
         queue: List<Title> = emptyList(),
+        chapter: UInt? = null,
     ) {
         stopDetailTheme()
         val expected = player
@@ -719,7 +738,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                     ((BuildConfig.NATIVE_HDR_PROTOTYPE && native == true) ||
                         prepared.nativeHdrFormat()?.supportedOn(display) == true)
                 val next = prepared.player(useNative, hardware, transition?.options, framing,
-                    app.cacheDir.resolve("mpv-shaders").path, transition?.queue ?: queue)
+                    app.cacheDir.resolve("mpv-shaders").path, transition?.queue ?: queue, chapter)
                 Triple(next, next.info(), next.tracks())
             }
         } finally {

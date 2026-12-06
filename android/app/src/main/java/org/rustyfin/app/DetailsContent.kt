@@ -1,6 +1,10 @@
 package org.rustyfin.app
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyRow
@@ -78,12 +82,12 @@ private fun Details.metadata(): List<String> = buildList {
 @Composable
 internal fun DetailsHeader(model: PhoneModel, details: Details) {
     val title = details.title
-    val art = details.backdrop
+    val art = details.backdrop?.takeUnless { it.maskPreview(details.hideUnwatchedPreviews) }
     val backdrop by produceState<Bitmap?>(null, art?.key, details.offline) {
         value = art?.let { model.poster(it, wide = true, localOnly = details.offline) }
     }
     val theme = model.detailBackdropGeneration.takeUnless { details.offline || model.cast.routeSelected }
-    val image = backdrop
+    val image = backdrop.takeIf { art != null }
     val copy = details.downloads.firstOrNull { it.ready } ?: model.downloadedCopy(title)
     val largeText = LocalDensity.current.fontScale >= 1.5f
     val artworkHero = (largeText || title.kind in listOf("Movie", "BoxSet", "Episode", "Series")) && image != null
@@ -99,7 +103,7 @@ internal fun DetailsHeader(model: PhoneModel, details: Details) {
         }
     }
     if (artworkHero || theme != null) {
-        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).heightIn(min = 232.dp)) {
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).heightIn(min = 248.dp)) {
             if (theme != null) DetailThemeBackdrop(model, theme, Modifier.matchParentSize())
             else image?.let { Image(it.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(
@@ -108,7 +112,7 @@ internal fun DetailsHeader(model: PhoneModel, details: Details) {
                 verticalArrangement = Arrangement.spacedBy(6.dp)) { metadata() }
         }
     } else {
-        val cover = title.takeIf { it.hasArtwork || copy != null } ?: details.children.firstOrNull { it.hasArtwork }
+        val cover = title.takeIf { it.hasArtwork || copy != null } ?: details.children.firstOrNull { it.hasArtwork && !it.maskPreview(details.hideUnwatchedPreviews) }
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             if (cover != null) Poster(model, cover, modifier = Modifier.width(
                 if (LocalDensity.current.fontScale > 1.4f) 64.dp else 96.dp).aspectRatio(2f / 3f),
@@ -120,6 +124,97 @@ internal fun DetailsHeader(model: PhoneModel, details: Details) {
 
 internal fun Title.episodeNumber(): String? = indexNumber?.takeIf { kind == "Episode" }?.let { episode ->
     seasonNumber?.let { "S$it · E$episode" } ?: "Episode $episode"
+}
+
+internal fun Title.maskPreview(enabled: Boolean) =
+    enabled && kind == "Episode" && !watched && resumeSeconds <= 0
+
+@Composable
+internal fun ChapterStrip(model: PhoneModel, details: Details, enabled: Boolean, play: (UInt) -> Unit) {
+    val chapters = remember(details.chapters) { details.chapters.sortedBy { it.position } }
+    val current = chapters.indexOfLast { details.resumeSeconds > 0 && it.position <= details.resumeSeconds }
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = current.coerceAtLeast(0))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Chapters", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(chapters, key = { it.index.toLong() }) { cue ->
+                val active = current >= 0 && cue.index == chapters[current].index
+                val shape = MaterialTheme.shapes.medium
+                Surface(onClick = { play(cue.index) }, enabled = enabled, shape = shape, color = Panel,
+                    modifier = Modifier.width(if (LocalDensity.current.fontScale >= 1.5f) 188.dp else 148.dp)) {
+                    Column {
+                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Raised)) {
+                            if (cue.hasImage) {
+                                val image by produceState<Bitmap?>(null, details.title.key, cue.index, details.offline) {
+                                    value = model.chapterArtwork(details.title.key, cue.index, details.offline)
+                                }
+                                image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            }
+                            Text(clock(cue.position), Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                .background(Canvas.copy(alpha = .9f), shape).padding(horizontal = 6.dp, vertical = 2.dp),
+                                color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Column(Modifier.padding(10.dp)) {
+                            Text(cue.name?.takeIf { it.isNotBlank() } ?: "Chapter ${cue.index + 1u}",
+                                style = MaterialTheme.typography.titleSmall)
+                            if (active) Text("Current chapter", color = Secondary, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SeasonPicker(model: PhoneModel, seasons: List<Title>, current: Title, offline: Boolean, select: (Title) -> Unit) {
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = seasons.indexOf(current).coerceAtLeast(0))
+    Text("Seasons", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+    LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(seasons, key = { it.key.id }) { season ->
+            val selected = season.key == current.key
+            val shape = MaterialTheme.shapes.medium
+            Column(Modifier.width(if (LocalDensity.current.fontScale >= 1.5f) 136.dp else 100.dp)
+                .clip(shape).background(Panel)
+                .then(if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier)
+                .selectable(selected = selected, role = Role.Tab, onClick = { select(season) })) {
+                if (season.hasArtwork || season.hasBackdrop) {
+                    Poster(model, season, wide = !season.hasArtwork, localOnly = offline,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+                } else Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(Raised), contentAlignment = Alignment.Center) {
+                    season.indexNumber?.let { Text(it.toString(), style = MaterialTheme.typography.headlineMedium, color = Secondary) }
+                }
+                Text(season.name, Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NextEpisode(model: PhoneModel, details: Details, next: Title) {
+    val masked = next.maskPreview(details.hideUnwatchedPreviews)
+    val label = when {
+        details.offline && next.resumeSeconds > 0 -> "Resume offline at ${clock(next.resumeSeconds)}"
+        details.offline -> "Play offline"
+        next.resumeSeconds > 0 -> "Resume episode at ${clock(next.resumeSeconds)}"
+        else -> "Play next episode"
+    }
+    Surface(color = Panel, shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth()) {
+            if (!masked && (next.hasBackdrop || next.hasArtwork)) {
+                Poster(model, next, wide = next.hasBackdrop, localOnly = details.offline,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(2.5f))
+            }
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Next up", Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = Secondary)
+                Text(listOfNotNull(next.episodeNumber(), next.name.takeUnless { masked }).joinToString(" · ")
+                    .ifEmpty { "Next episode" }, style = MaterialTheme.typography.titleLarge)
+                if (next.resumeSeconds > 0) DetailsProgress(next.runtimeSeconds, next.resumeSeconds)
+                else next.runtimeSeconds?.let { Text(runtimeLabel(it), color = Secondary) }
+                LightButton(label, enabled = !model.busy) { model.playSeriesEpisode(next) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -164,9 +259,17 @@ internal fun CreditsRow(model: PhoneModel, details: Details) {
             items(details.credits) { credit ->
                 Surface(onClick = { model.open(credit.key) }, enabled = !model.busy, color = Panel,
                     shape = MaterialTheme.shapes.medium) {
-                    Column(Modifier.widthIn(min = 96.dp, max = 180.dp).padding(12.dp)) {
-                        Text(credit.name, style = MaterialTheme.typography.titleSmall)
-                        credit.role?.let { Text(it, color = Secondary, style = MaterialTheme.typography.bodySmall) }
+                    Column(Modifier.width(if (LocalDensity.current.fontScale >= 1.5f) 148.dp else 106.dp)) {
+                        if (credit.hasPortrait) {
+                            val portrait by produceState<Bitmap?>(null, credit.key) { value = model.portrait(credit.key) }
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f).background(Raised)) {
+                                portrait?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            }
+                        }
+                        Column(Modifier.padding(10.dp)) {
+                            Text(credit.name, style = MaterialTheme.typography.titleSmall)
+                            credit.role?.let { Text(it, color = Secondary, style = MaterialTheme.typography.bodySmall) }
+                        }
                     }
                 }
             }
@@ -198,6 +301,7 @@ internal fun DetailsChildRow(
     download: SavedDownload?,
     offline: Boolean,
     availability: String?,
+    hidePreview: Boolean = false,
 ) {
     Surface(
         color = Panel, shape = RoundedCornerShape(8.dp), onClick = { model.open(child) },
@@ -206,7 +310,7 @@ internal fun DetailsChildRow(
         val stacked = LocalDensity.current.fontScale >= 1.5f
         val wide = child.hasBackdrop && (child.kind == "Episode" || !child.hasArtwork)
         val artwork: @Composable () -> Unit = {
-            if (child.hasArtwork || child.hasBackdrop || download != null) {
+            if (!hidePreview && (child.hasArtwork || child.hasBackdrop || download != null)) {
                 val bounds = when {
                     stacked && wide -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
                     wide -> Modifier.size(96.dp, 54.dp)
@@ -218,9 +322,9 @@ internal fun DetailsChildRow(
             }
         }
         val caption: @Composable () -> Unit = {
-            Text(child.name, style = MaterialTheme.typography.titleMedium)
+            Text(if (hidePreview) child.episodeNumber() ?: "Unwatched episode" else child.name, style = MaterialTheme.typography.titleMedium)
             val metadata = listOfNotNull(
-                child.episodeNumber(),
+                child.episodeNumber().takeUnless { hidePreview },
                 child.year?.takeIf { child.kind == "Movie" }?.toString(),
                 child.runtimeSeconds?.takeIf { child.kind != "Season" }?.let(::runtimeLabel),
                 "Watched".takeIf { child.watched },

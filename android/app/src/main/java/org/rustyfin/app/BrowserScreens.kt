@@ -399,10 +399,11 @@ internal fun ShelfScreen(model: PhoneModel) {
 }
 
 @Composable
-internal fun DestinationHeader(title: String, back: () -> Unit, trailing: @Composable RowScope.() -> Unit = {}) {
+internal fun DestinationHeader(title: String, back: () -> Unit, compact: Boolean = false, trailing: @Composable RowScope.() -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
-        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall,
+        Text(title, Modifier.weight(1f).semantics { heading() }, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
+            maxLines = if (compact) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Bold)
         trailing()
     }

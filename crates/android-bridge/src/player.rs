@@ -954,9 +954,15 @@ impl Prepared {
         default_framing: PictureFraming,
         shader_directory: String,
         queue: Vec<Title>,
-    ) -> Arc<Player> {
+        chapter: Option<u32>,
+    ) -> Result<Arc<Player>, BridgeError> {
         let mut request = self.request.clone();
-        let resume_checkpoint = if request.seekable {
+        let resume_checkpoint = if let Some(index) = chapter {
+            let cue = self.chapters.get(index as usize).filter(|_| request.seekable)
+                .ok_or_else(|| failure("This chapter is unavailable for the selected edition."))?;
+            request.resume = cue.start_seconds();
+            ResumeCheckpoint::default()
+        } else if request.seekable {
             let (position, checkpoint) = self.playback_defaults.resume_rewind.start(request.resume);
             request.resume = position;
             checkpoint
@@ -979,7 +985,7 @@ impl Prepared {
             PictureFraming::Fit
         };
         options.zoom = 1.0;
-        Arc::new(Player(Mutex::new(Session {
+        Ok(Arc::new(Player(Mutex::new(Session {
             renderer: None,
             online: self.online.clone(),
             stream_policy: self.stream_policy,
@@ -1028,7 +1034,7 @@ impl Prepared {
             subtitle_position: 80.0,
             native_caption_to_restore: None,
             duration: 0.0,
-        })))
+        }))))
     }
 }
 
