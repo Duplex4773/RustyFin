@@ -341,6 +341,7 @@ mod tests {
             show_rating_badges: false,
             ambient_shelf_lighting: false,
             show_title_logos: false,
+            hide_unwatched_previews: true,
             reduce_motion: true,
             blur_player_dock: false,
             artwork_accent_colours: true,

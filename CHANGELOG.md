@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.106 - 2026-12-06
+
+- Movie Details adds a chapter filmstrip and a compact playback header when scrolling. Series Details adds season artwork, an episode spotlight and a per-profile option to hide unwatched episode previews.
+
 ## 0.1.105 - 2026-12-06
 
 - Fade the desktop sign-in waves into true black and show the running RustyFin version beneath the sign-in controls.

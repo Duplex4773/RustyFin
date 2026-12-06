@@ -11,6 +11,7 @@ mod collection;
 mod connection;
 mod credits;
 pub(super) use credits::credit_ranges;
+mod chapter_programme;
 mod detail;
 use detail::detail_tool;
 mod discover;
@@ -105,7 +106,11 @@ impl ViewState {
         let nav = NavSize::for_width(w.viewport_size().width);
         if matches!(&self.screen, Screen::Detail(item, _) if item.kind == "Series") {
             // These bounds already include the outer page's scroll offset.
-            if let Some(row) = self.series_rows.bounds_for_item(index) {
+            if let Some(row) = if index == 0 {
+                Some(self.season_scroll.bounds())
+            } else {
+                self.series_rows.bounds_for_item(index)
+            } {
                 let viewport = self.scroll.bounds();
                 let top = viewport.top() + px(nav.clearance());
                 let delta = if row.top() < top {
@@ -281,7 +286,6 @@ fn icon_button_surface(id: impl Into<ElementId>, glyph: Div) -> Stateful<Div> {
 enum PillStyle {
     Neutral,
     Glass,
-    Season(bool),
     Selected,
     ArtworkSelected(Rgba),
     Primary,
@@ -386,17 +390,6 @@ fn pill_with_icon(
             .text_color(rgb(TEXT))
             .border_color(rgba(GLASS_EDGE))
             .hover(|s| s.bg(rgba(0xffffff32))),
-        PillStyle::Season(true) => control
-            .bg(rgb(TEXT))
-            .text_color(rgb(BG))
-            .font_weight(FontWeight::BOLD)
-            .border_color(rgb(TEXT))
-            .hover(|s| s.bg(rgb(0xe9ecf1))),
-        PillStyle::Season(false) => control
-            .bg(rgba(0xffffff0f))
-            .text_color(rgb(BODY))
-            .border_color(rgba(REST_EDGE))
-            .hover(|s| s.bg(rgba(GLASS_FILL))),
         PillStyle::Selected => control
             .bg(rgb(SURFACE))
             .text_color(rgb(TEXT))
@@ -935,6 +928,17 @@ impl Library {
         let name = item.series_name.as_ref().unwrap_or(&item.name);
         let wordmark = self.title_logo(item, width, height).unwrap_or_else(|| {
             title(name.clone(), (width / 7.).clamp(30., 48.))
+                .when(
+                    item.kind == "Movie" && matches!(self.state.screen, Screen::Detail(..)),
+                    |d| {
+                        d.font_family(if cfg!(target_os = "windows") {
+                            "Georgia"
+                        } else {
+                            "DejaVu Serif"
+                        })
+                        .font_weight(FontWeight::MEDIUM)
+                    },
+                )
                 .line_height(px(49.))
                 .line_clamp(2)
                 .text_ellipsis()
@@ -1414,7 +1418,9 @@ impl Library {
         if item.kind == "Series" {
             return self.series_detail(item, season, head, supplements, w, cx);
         }
-        head = head.child(self.credits_extras(item, w, cx));
+        head = head
+            .children(self.chapter_programme(item, w, cx))
+            .child(self.credits_extras(item, w, cx));
         if !item.playable() {
             let section = div()
                 .px(px(CONTENT_GUTTER))
@@ -1541,7 +1547,42 @@ impl Library {
             );
         }
         body = body.when_some(self.similar_section(w, cx), |d, row| d.child(row));
-        div().size_full().min_h_0().child(body)
+        let nav = NavSize::for_width(w.viewport_size().width);
+        let scrolled = item.kind == "Movie"
+            && self
+                .state
+                .detail_hero
+                .bounds_for_item(0)
+                .is_some_and(|hero| {
+                    -self.state.scroll.offset().y >= hero.size.height - px(nav.height())
+                });
+        div()
+            .relative()
+            .size_full()
+            .min_h_0()
+            .child(body)
+            .when(scrolled, |d| {
+                d.child(
+                    div()
+                        .id("compact-movie-header")
+                        .absolute()
+                        .top(px(nav.height()))
+                        .left_0()
+                        .right_0()
+                        .occlude()
+                        .px(px(CONTENT_GUTTER))
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .bg(rgba(0x0b0d10fa))
+                        .border_b_1()
+                        .border_color(rgba(GLASS_EDGE))
+                        .child(title(item.name.clone(), 18.).min_w_0().truncate())
+                        .child(self.play_button(item, cx)),
+                )
+            })
     }
 }
 

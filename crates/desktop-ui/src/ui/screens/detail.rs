@@ -381,9 +381,10 @@ impl Library {
         let mut episode_context = None;
         if let Some(ep) = target.filter(|_| is_series) {
             let (time, progress) = episode_timing(ep);
+            let episode_title = self.episode_display_name(ep);
             let caption = match time {
-                Some(time) => format!("{} · {time}", ep.name),
-                None => ep.name.clone(),
+                Some(time) => format!("{episode_title} · {time}"),
+                None => episode_title,
             };
             let play_label = episode_play_label(ep);
             let button = named_pill(
@@ -613,7 +614,12 @@ impl Library {
                         .child(copy),
                 )
         };
-        let mut head = div().child(hero);
+        let mut head = div().child(
+            div()
+                .id("detail-hero-bounds")
+                .track_scroll(&self.state.detail_hero)
+                .child(hero),
+        );
         match self.state.detail_panel {
             Some(DetailPanel::Editions) => {
                 head = head.child(reveal_panel(

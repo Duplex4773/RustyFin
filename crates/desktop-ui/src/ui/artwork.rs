@@ -278,6 +278,20 @@ impl Library {
                 plan.extend(self.collection_artwork(item, w));
             }
             Screen::Detail(item, _) => {
+                if item.kind == "Movie" {
+                    plan.extend(
+                        self.chapter_window(item, w)
+                            .filter_map(|i| item.art(ArtKind::Chapter(i))),
+                    );
+                }
+                if item.kind == "Series" {
+                    plan.extend(
+                        self.state
+                            .seasons
+                            .iter()
+                            .filter_map(|s| s.art(ArtKind::Poster)),
+                    );
+                }
                 if let Some(cover) = &self.state.catalog_cover {
                     plan.extend(item.art(cover.kind));
                 }

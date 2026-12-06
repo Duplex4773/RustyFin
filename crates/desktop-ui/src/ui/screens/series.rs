@@ -254,7 +254,7 @@ fn track_specs(streams: &[Stream], kind: &str, label: &str) -> Option<Div> {
     spec_row(format!("{label} ({})", values.len()), values)
 }
 
-fn technical_specs(episode: &Item) -> Option<Div> {
+fn technical_specs(episode: &Item, display_name: String) -> Option<Div> {
     let specs = crate::jellyfin::title_summary::SeriesSpecs::for_episode(episode)?;
     let mut video = specs
         .video_formats
@@ -283,7 +283,7 @@ fn technical_specs(episode: &Item) -> Option<Div> {
     }
     let caption = match crate::jellyfin::title_summary::TitleSummary::from(episode).episode_number {
         Some((s, e)) => format!("S{s} • E{e} · {}", episode.name),
-        _ => episode.name.clone(),
+        _ => display_name,
     };
     Some(
         panel()
@@ -296,8 +296,78 @@ fn technical_specs(episode: &Item) -> Option<Div> {
 }
 
 impl Library {
+    fn mask_episode(&self, ep: &Item) -> bool {
+        self.prefs.appearance.hide_unwatched_previews
+            && ep.position() == 0
+            && !ep
+                .user_data
+                .as_ref()
+                .and_then(|data| data.played)
+                .unwrap_or(false)
+    }
+
+    pub(super) fn episode_display_name(&self, ep: &Item) -> String {
+        if self.mask_episode(ep) {
+            "Unwatched episode".into()
+        } else {
+            ep.name.clone()
+        }
+    }
+
     fn season_selector(&self, item: &Item, season: Option<&str>, cx: &mut Context<Self>) -> Div {
-        let mut header = div().child(section_heading("Episodes", 22.));
+        let hidden = self.prefs.appearance.hide_unwatched_previews;
+        let toggle = pill(
+            "spoiler-previews",
+            if hidden {
+                "Show unwatched previews"
+            } else {
+                "Hide unwatched previews"
+            },
+            None,
+            false,
+        )
+        .on_click(cx.listener(|s, _, _, cx| {
+            s.prefs.appearance.hide_unwatched_previews =
+                !s.prefs.appearance.hide_unwatched_previews;
+            s.save_preferences(cx);
+            cx.notify();
+        }));
+        let mut header = div().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(section_heading("Seasons", 22.))
+                        .when_some(
+                            self.state.page.as_ref().filter(|page| {
+                                page.total_record_count > 0
+                                    && page.total_record_count == page.items.len()
+                            }),
+                            |d, page| {
+                                let watched = page
+                                    .items
+                                    .iter()
+                                    .filter(|ep| {
+                                        ep.user_data.as_ref().and_then(|u| u.played) == Some(true)
+                                    })
+                                    .count();
+                                d.child(label(
+                                    format!("{watched} of {} watched", page.items.len()),
+                                    13.,
+                                    BODY,
+                                ))
+                            },
+                        ),
+                )
+                .child(toggle),
+        );
         if !self.state.seasons.is_empty() {
             let seasons = div()
                 .id(SharedString::from(format!(
@@ -314,11 +384,41 @@ impl Library {
                 .children(self.state.seasons.iter().enumerate().map(|(i, part)| {
                     let id = part.id.clone();
                     let current = season == Some(id.as_str());
-                    pill(
-                        ("season", i),
-                        part.name.clone(),
-                        None,
-                        PillStyle::Season(current),
+                    let tile = div()
+                        .id(("season", i))
+                        .focusable()
+                        .tab_stop(true)
+                        .relative()
+                        .flex_none()
+                        .w(px(154.))
+                        .h(px(86.))
+                        .rounded_md()
+                        .overflow_hidden()
+                        .border_2()
+                        .border_color(if current { rgb(TEXT) } else { rgba(REST_EDGE) })
+                        .bg(rgb(SURFACE))
+                        .cursor_pointer()
+                        .hover(|d| d.border_color(rgb(MUTED)))
+                        .focus(|d| d.border_color(rgb(FOCUS)))
+                        .children(self.artwork.get(part.art(ArtKind::Poster)).map(|art| {
+                            img(art)
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                        }))
+                        .child(coat(180., 0x00000010, 0x000000df, 0., 1.))
+                        .child(
+                            title(part.name.clone(), 15.)
+                                .absolute()
+                                .bottom_2()
+                                .left_2()
+                                .right_2()
+                                .truncate(),
+                        );
+                    accessibility::keyboard_focus(
+                        accessibility::button(tile, part.name.clone(), None, current),
+                        cx,
                     )
                     .when(
                         current && self.keyboard && self.state.series_focus == SeriesFocus::Seasons,
@@ -349,7 +449,9 @@ impl Library {
     }
 
     fn episode_spotlight(&self, episode: &Item, cx: &mut Context<Self>) -> Div {
-        let still = self.artwork.get(episode.landscape());
+        let still = (!self.mask_episode(episode))
+            .then(|| self.artwork.get(episode.landscape()))
+            .flatten();
         let accent = still
             .as_deref()
             .and_then(|art| self.artwork.episode_accent(art))
@@ -357,13 +459,20 @@ impl Library {
         let (time, progress) = detail::episode_timing(episode);
         let target = episode.clone();
         let episode_name = match (episode.parent_index_number, episode.index_number) {
-            (Some(season), Some(number)) => format!("S{season} E{number} · {}", episode.name),
-            _ => episode.name.clone(),
+            (Some(season), Some(number)) => format!(
+                "S{season} E{number} · {}",
+                self.episode_display_name(episode)
+            ),
+            _ => self.episode_display_name(episode),
         };
         div()
             .w_full()
             .relative()
             .overflow_hidden()
+            .min_h(px(236.))
+            .flex()
+            .flex_col()
+            .justify_end()
             .rounded(px(14.))
             .border_1()
             .border_color(rgba(GLASS_EDGE))
@@ -374,9 +483,9 @@ impl Library {
                     .right_0()
                     .top_0()
                     .bottom_0()
-                    .w(relative(0.70))
+                    .w_full()
                     .child(img(art).size_full().object_fit(ObjectFit::Cover))
-                    .child(coat(90., 0x101824ff, 0x10182400, 0., 0.82))
+                    .child(coat(180., 0x00000000, 0x080b11ee, 0.12, 1.))
             }))
             .child(
                 div()
@@ -399,7 +508,7 @@ impl Library {
                         )
                         .text_color(accent),
                     )
-                    .child(title(episode_name, 20.).line_clamp(2))
+                    .child(title(episode_name, 23.).line_clamp(2))
                     .when_some(time, |d, time| d.child(label(time, 13., BODY)))
                     .when_some(progress, |d, progress| {
                         d.child(
@@ -434,13 +543,13 @@ impl Library {
     }
 
     fn outgoing_episode(&self, episode: &Item, width: f32) -> Div {
-        let image_width = EPISODE_IMAGE_WIDTH.min((width * 0.34).max(72.));
+        let image_width = (width * 0.20).clamp(64., 100.);
         div()
             .w_full()
             .flex()
             .items_center()
-            .gap_4()
-            .p(px(12.))
+            .gap_2()
+            .p(px(7.))
             .border_1()
             .border_color(rgba(0))
             .rounded(px(10.))
@@ -454,8 +563,9 @@ impl Library {
                     .overflow_hidden()
                     .bg(rgb(SURFACE))
                     .children(
-                        self.artwork
-                            .get(episode.landscape())
+                        (!self.mask_episode(episode))
+                            .then(|| self.artwork.get(episode.landscape()))
+                            .flatten()
                             .map(|image| img(image).size_full().object_fit(ObjectFit::Cover)),
                     ),
             )
@@ -463,10 +573,16 @@ impl Library {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .child(title(episode.name.clone(), EPISODE_TITLE_SIZE).line_clamp(2))
-                    .when_some(episode.overview.as_ref(), |d, overview| {
-                        d.child(label(overview.clone(), 13., META).line_clamp(2))
-                    }),
+                    .child(
+                        title(self.episode_display_name(episode), EPISODE_TITLE_SIZE).line_clamp(2),
+                    )
+                    .when_some(
+                        episode
+                            .overview
+                            .as_ref()
+                            .filter(|_| !self.mask_episode(episode)),
+                        |d, overview| d.child(label(overview.clone(), 13., META).line_clamp(2)),
+                    ),
             )
     }
 
@@ -478,7 +594,7 @@ impl Library {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let image_width = EPISODE_IMAGE_WIDTH.min((width * 0.34).max(72.));
+        let image_width = (width * 0.20).clamp(64., 100.);
         let selected = self.keyboard
             && self.focus.is_focused(w)
             && self.state.series_focus == SeriesFocus::Episodes
@@ -506,7 +622,9 @@ impl Library {
             }
         }
         let play = play_target.clone();
-        let play_label = format!("{} · {}", episode_action(play_target), episode.name);
+        let masked = self.mask_episode(play_target);
+        let display_name = self.episode_display_name(play_target);
+        let play_label = format!("{} · {display_name}", episode_action(play_target));
         let overlay = tip(
             div()
                 .id(("play-episode", index))
@@ -540,24 +658,28 @@ impl Library {
             .bg(rgb(SURFACE))
             .border_1()
             .border_color(rgba(REST_EDGE))
-            .when_some(self.artwork.get(episode.landscape()), |d, art| {
-                d.child(
-                    img(art)
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .rounded(px(8.))
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
+            .when_some(
+                (!masked)
+                    .then(|| self.artwork.get(episode.landscape()))
+                    .flatten(),
+                |d, art| {
+                    d.child(
+                        img(art)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .rounded(px(8.))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                },
+            )
             .when(self.can_play_title(play_target), |still| {
                 still.child(overlay)
             })
             .children(self.card_format_strip(episode, &("episode", index).into(), image_width, cx));
-        let heading = episode.index_number.map_or_else(
-            || episode.name.clone(),
-            |n| format!("{n}. {}", episode.name),
-        );
+        let heading = episode
+            .index_number
+            .map_or_else(|| display_name.clone(), |n| format!("{n}. {display_name}"));
         let copy = div()
             .flex_1()
             .min_w_0()
@@ -585,7 +707,10 @@ impl Library {
                     }),
             )
             .when_some(
-                episode.overview.as_ref().filter(|s| !s.trim().is_empty()),
+                episode
+                    .overview
+                    .as_ref()
+                    .filter(|s| !masked && !s.trim().is_empty()),
                 |d, desc| {
                     d.child(
                         label(desc.clone(), 13., META)
@@ -596,22 +721,30 @@ impl Library {
             );
         let target = episode.clone();
         let id = episode.id.clone();
-        let row = accessibility::title_button(
-            div()
-                .id(("episode", index))
-                .relative()
-                .focusable()
-                .tab_stop(true),
-            episode,
-            None,
-            selected,
-        );
+        let row = div()
+            .id(("episode", index))
+            .relative()
+            .focusable()
+            .tab_stop(true);
+        let row = if masked {
+            accessibility::button(
+                row,
+                format!(
+                    "Episode {}, unwatched",
+                    episode.index_number.unwrap_or_default()
+                ),
+                None,
+                selected,
+            )
+        } else {
+            accessibility::title_button(row, episode, None, selected)
+        };
         accessibility::keyboard_focus(row, cx)
             .w_full()
             .flex()
             .items_center()
-            .gap_4()
-            .p(px(12.))
+            .gap_2()
+            .p(px(7.))
             .rounded(px(10.))
             .bg(rgba(0xffffff08))
             .border_1()
@@ -667,7 +800,6 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Div {
         let width = content_width(w);
-        let wide = width >= SERIES_SPLIT_MIN;
         let page = self.state.page.as_ref();
         let episodes = page.map(|p| p.items.as_slice()).unwrap_or_default();
         let cast = self.cast_cards(item, w, cx).map(|cast| panel().child(cast));
@@ -678,23 +810,29 @@ impl Library {
             .iter()
             .filter(|ep| episodes.iter().any(|it| it.id == ep.id))
             .chain(episodes)
-            .find_map(technical_specs);
+            .find_map(|ep| technical_specs(ep, self.episode_display_name(ep)));
         let swap = self
             .state
             .season_swap
             .as_ref()
             .filter(|swap| !swap.finished() && (self.busy || swap.arrived.is_some()));
-        let has_sidebar = cast.is_some() || info.is_some();
-        let gap = if wide && has_sidebar {
-            width * SERIES_GAP_FRACTION
-        } else {
-            0.
-        };
-        let main = if wide && has_sidebar {
-            width - sidebar_width(w) - gap
-        } else {
-            width
-        };
+        let spotlight = self
+            .state
+            .series_target
+            .as_ref()
+            .filter(|ep| episodes.iter().any(|row| row.id == ep.id))
+            .or_else(|| {
+                episodes
+                    .iter()
+                    .find(|ep| ep.user_data.as_ref().and_then(|d| d.played) != Some(true))
+            })
+            .filter(|ep| {
+                self.can_play_title(ep)
+                    && ep.playable()
+                    && ep.user_data.as_ref().and_then(|d| d.played) != Some(true)
+            });
+        let split = spotlight.is_some() && width >= 800.;
+        let main = if split { (width - 16.) * 0.54 } else { width };
         let alpha = swap.map_or(1., SeasonSwap::progress);
         if swap.is_some_and(|swap| swap.arrived.is_some()) {
             w.request_animation_frame();
@@ -709,7 +847,7 @@ impl Library {
             .flex()
             .flex_col()
             .gap_2()
-            .child(self.season_selector(item, season, cx));
+            .child(section_heading("Episodes", 20.));
         for (i, ep) in episodes.iter().enumerate() {
             rows = rows.child(self.series_episode_row(ep, i, main, w, cx).opacity(alpha));
         }
@@ -741,42 +879,29 @@ impl Library {
                     ),
             );
         }
-        let main_column = div()
-            .w(px(main))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .children(
-                self.state
-                    .series_target
-                    .as_ref()
-                    .filter(|episode| {
-                        episode.playable()
-                            && episode.user_data.as_ref().and_then(|d| d.played) != Some(true)
-                    })
-                    .map(|episode| self.episode_spotlight(episode, cx)),
-            )
-            .child(rows);
         let layout = div()
             .w(px(width))
             .flex()
             .items_start()
-            .gap(px(if wide { gap } else { 24. }))
-            .when(!wide, |d| d.flex_col())
-            .child(main_column)
-            .when(has_sidebar, |d| {
+            .gap(px(16.))
+            .when(!split, |d| d.flex_col())
+            .when_some(spotlight, |d, ep| {
                 d.child(
                     div()
-                        .w(px(sidebar_width(w)))
-                        .flex_none()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .children(cast)
-                        .children(info),
+                        .w(px(if split { width - main - 16. } else { width }))
+                        .child(self.episode_spotlight(ep, cx)),
                 )
+            })
+            .child(rows);
+        let facts = div()
+            .w(px(width))
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap_3()
+            .when_some(cast, |d, c| d.child(div().w(px(sidebar_width(w))).child(c)))
+            .when_some(info, |d, info| {
+                d.child(div().w(px(sidebar_width(w))).child(info))
             });
         let content = div()
             .w_full()
@@ -785,7 +910,13 @@ impl Library {
             .items_center()
             .py_4()
             .gap_4()
+            .child(
+                div()
+                    .w(px(width))
+                    .child(self.season_selector(item, season, cx)),
+            )
             .child(layout)
+            .child(facts)
             .child(
                 div()
                     .w(px(width))
