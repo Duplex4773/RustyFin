@@ -1,3 +1,4 @@
+mod chapter_tiles;
 mod disk;
 
 use super::{Library, Screen};
@@ -11,6 +12,7 @@ pub(super) const FEATURED_DISSOLVE: f32 = 0.42;
 
 #[derive(Default)]
 pub(super) struct Artwork {
+    pub(super) chapter_tiles: chapter_tiles::ChapterTiles,
     pub(super) trickplay: super::trickplay::Trickplay,
     pub(super) glass: super::glass::ArtworkGlass,
     marquee: MarqueeArtwork,
@@ -173,6 +175,7 @@ impl Artwork {
         for image in self.cache.clear() {
             cx.drop_image(image, Some(w));
         }
+        self.chapter_tiles.clear(w, cx);
         self.trickplay.clear(w, cx);
         self.glass.clear(w, cx);
         self.reset_marquee();

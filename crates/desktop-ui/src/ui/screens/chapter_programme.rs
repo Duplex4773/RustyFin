@@ -109,7 +109,11 @@ impl Library {
                         )
                     })
                     .flatten();
-                let art = self.artwork.get(item.art(ArtKind::Chapter(i)));
+                let art = self
+                    .artwork
+                    .get(item.art(ArtKind::Chapter(i)))
+                    .or_else(|| self.artwork.chapter_tiles.get(i));
+                let title_art = art.is_none().then(|| self.marquee_image(item, w)).flatten();
                 let caption = saved.clone();
                 let accessible = format!(
                     "Play chapter {}, {name}, from {stamp}{}",
@@ -134,7 +138,29 @@ impl Library {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(VIDEO, 20.).text_color(rgb(MUTED)))
+                            .when(art.is_none(), |d| {
+                                d.when_some(title_art, |d, im| {
+                                    d.child(
+                                        img(im)
+                                            .absolute()
+                                            .inset_0()
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover)
+                                            .opacity(0.17),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(label("CHAPTER", 11., BODY))
+                                        .child(
+                                            title(format!("{:02}", i + 1), 32.).text_color(accent),
+                                        ),
+                                )
+                            })
                             .when_some(art, |d, im| {
                                 d.child(
                                     div()

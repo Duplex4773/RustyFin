@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.108 - 2026-12-06
+
+- Movie Details uses the selected edition’s Trickplay previews when chapter artwork is missing. Chapters without a preview have numbered cards.
+
 ## 0.1.107 - 2026-12-06
 
 - Show upcoming episodes beside the series spotlight and the full episode list below. Keep season posters uncropped and distinguish movie resume positions from chapter start times. Respect reduced motion for artwork transitions.

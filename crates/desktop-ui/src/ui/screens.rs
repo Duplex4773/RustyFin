@@ -1642,6 +1642,7 @@ impl Render for Library {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         scrolling::apply_motion_preference(self.prefs.appearance.reduce_motion, cx);
         self.sync_gallery(w, cx);
+        self.sync_chapter_tiles(w, cx);
         if self.gallery.session.is_some() {
             self.sync_theme_media(w, cx);
             self.load_artwork(w, cx);
