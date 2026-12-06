@@ -280,6 +280,7 @@ impl Track {
 pub enum NativeHdrFormat {
     Hdr10,
     Hdr10Plus,
+    Hlg,
 }
 
 #[derive(uniffi::Record)]
@@ -297,18 +298,25 @@ fn native_hdr_format(source: &rustyfin_core::jellyfin::Source) -> Option<NativeH
         .iter()
         .flatten()
         .find(|stream| stream.kind == "Video")?;
-    if !matches!(video.codec.as_deref(), Some("hevc" | "h265")) {
+    if video.is_dolby_vision() || !matches!(video.codec.as_deref(), Some("hevc" | "h265")) {
         return None;
     }
-    match video.video_range_type.as_deref()?.to_ascii_lowercase().as_str() {
+    let range = video.video_range_type.as_deref().unwrap_or_default().to_ascii_lowercase();
+    match range.as_str() {
         "hdr10" => Some(NativeHdrFormat::Hdr10),
         "hdr10plus" => Some(NativeHdrFormat::Hdr10Plus),
+        "hlg" => Some(NativeHdrFormat::Hlg),
+        "" | "unknown" | "hdr" if video.color_transfer.as_deref()
+            .is_some_and(|transfer| transfer.eq_ignore_ascii_case("arib-std-b67")) =>
+        {
+            Some(NativeHdrFormat::Hlg)
+        }
         _ => None,
     }
 }
 
 #[test]
-fn native_hdr_requires_explicit_hevc_hdr10_or_hdr10_plus() {
+fn native_hdr_matches_the_hevc_transfer_and_excludes_dolby_vision() {
     let source = |codec, range| {
         serde_json::from_value(serde_json::json!({
             "Id": "fixture",
@@ -320,6 +328,13 @@ fn native_hdr_requires_explicit_hevc_hdr10_or_hdr10_plus() {
     assert_eq!(native_hdr_format(&source("h265", "HDR10")), Some(NativeHdrFormat::Hdr10));
     assert_eq!(native_hdr_format(&source("hevc", "DOVIWithHDR10Plus")), None);
     assert_eq!(native_hdr_format(&source("hevc", "SDR")), None);
+    assert_eq!(native_hdr_format(&source("hevc", "HLG")), Some(NativeHdrFormat::Hlg));
+    let mut tagged = source("hevc", "Unknown");
+    let video = &mut tagged.media_streams.as_mut().unwrap()[0];
+    video.color_transfer = Some("arib-std-b67".into());
+    assert_eq!(native_hdr_format(&tagged), Some(NativeHdrFormat::Hlg));
+    tagged.media_streams.as_mut().unwrap()[0].dv_profile = Some(8);
+    assert_eq!(native_hdr_format(&tagged), None);
     assert_eq!(native_hdr_format(&source("av1", "HDR10Plus")), None);
 }
 
@@ -995,6 +1010,10 @@ impl Client {
 
 #[uniffi::export]
 impl Prepared {
+    pub fn native_hdr_format(&self) -> Option<NativeHdrFormat> {
+        native_hdr_format(&self.request.source)
+    }
+
     pub fn resume_seconds(&self) -> f64 {
         self.request.resume
     }

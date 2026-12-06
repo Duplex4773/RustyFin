@@ -84,6 +84,8 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
+            val display = LocalView.current.display
+            SideEffect { model.playbackDisplay = display }
             MaterialTheme(colorScheme = RustyFinColorScheme, typography = CinemaType, shapes = CinemaShapes) {
                 val movieGrid = rememberLazyGridState()
                 val showGrid = rememberLazyGridState()
@@ -391,12 +393,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     var visibleCollectionTitles by rememberSaveable { mutableIntStateOf(36) }
     val singleVideo = title.kind in listOf("Movie", "Episode", "Video", "MusicVideo")
     val display = LocalView.current.display
-    val hdrType = when (edition?.nativeHdr) {
-        NativeHdrFormat.HDR10 -> Display.HdrCapabilities.HDR_TYPE_HDR10
-        NativeHdrFormat.HDR10_PLUS -> Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS
-        null -> null
-    }
-    val supportedHdr = hdrType != null && supportsHdrType(display, hdrType)
+    val supportedHdr = edition?.nativeHdr?.supportedOn(display) == true
     val nativeRequested = nativeOverride ?: supportedHdr
     val nativeEligible = singleVideo && !details.offline && !model.cast.routeSelected &&
         model.videoDecodeMode == VideoDecodeMode.HARDWARE &&
@@ -405,7 +402,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
         produceState<Boolean?>(null, model) { value = model.canUseNativeHdr() }.value
     } else false
     val playEnabled = !model.busy && (!nativeRequested || nativeAvailable != null)
-    val useNative = nativeRequested && nativeAvailable == true
+    val useNative = if (BuildConfig.NATIVE_HDR_PROTOTYPE) nativeRequested && nativeAvailable == true else nativeOverride
     if (!details.offline && !model.cast.routeSelected) {
         LaunchedEffect(model, title.key) { model.showDetailTheme(title.key) }
     }
@@ -507,11 +504,8 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     if (singleVideo && !details.offline) {
                         val resume = details.resumeSeconds > 0.0
                         if (nativeAvailable == true) {
-                            val label = when {
-                                BuildConfig.NATIVE_HDR_PROTOTYPE -> "Native MediaCodec"
-                                edition?.nativeHdr == NativeHdrFormat.HDR10 -> "Native HDR10"
-                                else -> "Native HDR10+"
-                            }
+                            val label = if (BuildConfig.NATIVE_HDR_PROTOTYPE) "Native MediaCodec"
+                                else "Native ${requireNotNull(edition?.nativeHdr).label}"
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(label, Modifier.weight(1f))
                                 Switch(
@@ -765,7 +759,9 @@ private fun VideoScreen(
     val native = model.nativePlayback
     var aspect by remember { mutableStateOf<Float?>(null) }
     val view = LocalView.current
-    val displayHdr10Plus = if (native) supportsHdrType(view.display, Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS) else false
+    val displayHdr = if (native) model.playbackInfo?.nativeHdrFormat?.let { format ->
+        "${format.label} ${if (format.supportedOn(view.display)) "advertised" else "unavailable"}"
+    } else null
     LaunchedEffect(status?.videoAspect) {
         status?.videoAspect?.takeIf { it.isFinite() && it > 0.0 }?.let { aspect = it.toFloat() }
     }
@@ -817,13 +813,25 @@ private fun VideoScreen(
                 )
             }
         }
-        PlaybackOverlay(model, title, displayHdr10Plus, pictureHeight.takeUnless { fullscreen }, onToggleFullscreen)
+        PlaybackOverlay(model, title, displayHdr, pictureHeight.takeUnless { fullscreen }, onToggleFullscreen)
     }
 }
 
 @Suppress("DEPRECATION")
-private fun supportsHdrType(display: Display?, type: Int): Boolean {
+internal fun NativeHdrFormat.supportedOn(display: Display?): Boolean {
+    val type = when (this) {
+        NativeHdrFormat.HDR10 -> Display.HdrCapabilities.HDR_TYPE_HDR10
+        NativeHdrFormat.HDR10_PLUS -> Display.HdrCapabilities.HDR_TYPE_HDR10_PLUS
+        NativeHdrFormat.HLG -> Display.HdrCapabilities.HDR_TYPE_HLG
+    }
     val types = if (android.os.Build.VERSION.SDK_INT >= 34) display?.mode?.supportedHdrTypes
         else display?.hdrCapabilities?.supportedHdrTypes
     return types?.contains(type) == true
 }
+
+private val NativeHdrFormat.label: String
+    get() = when (this) {
+        NativeHdrFormat.HDR10 -> "HDR10"
+        NativeHdrFormat.HDR10_PLUS -> "HDR10+"
+        NativeHdrFormat.HLG -> "HLG"
+    }

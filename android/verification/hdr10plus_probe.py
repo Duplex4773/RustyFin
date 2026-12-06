@@ -161,7 +161,7 @@ def pixel_hdr_output(surface, display, package):
     """Correlate the app's scanout rectangle with the internal Pixel display's current state."""
     surface = surface.replace("\r\n", "\n")
     display = display.replace("\r\n", "\n")
-    frames = set()
+    frames = {}
     display_sections = re.split(r"(?m)^Display (?=\d+ \((?:physical|virtual)\b)", surface)[1:]
     for section in display_sections:
         header, *layers = re.split(r"(?m)^\s*- Output Layer ", section)
@@ -174,7 +174,7 @@ def pixel_hdr_output(surface, display, package):
                 r"(?m)^\s*forceClientComposition=false .*?displayFrame=\[([\d -]+)\].*?\bdataspace=(\w+)",
                 layer,
             )
-            if not state or state[2] not in ("BT2020_ITU_PQ", "BT2020_PQ"):
+            if not state or state[2] not in ("BT2020_ITU_PQ", "BT2020_PQ", "BT2020_ITU_HLG", "BT2020_HLG"):
                 continue
             if not re.search(r"hwc: layer=\S+ composition=DEVICE\b", layer):
                 continue
@@ -183,8 +183,8 @@ def pixel_hdr_output(surface, display, package):
             if visible and len(rect) == 4:
                 left, top, right, bottom = map(int, visible.groups())
                 if right > left and bottom > top and rect[2] > rect[0] and rect[3] > rect[1]:
-                    frames.add(rect)
-    pq_rows = []
+                    frames.setdefault(rect, set()).add("HLG" if state[2].endswith("HLG") else "ST2084")
+    by_transfer = {"HLG": [], "ST2084": []}
     # Exynos labels the display immediately *after* its mini-dump table.
     table = re.search(
         r"(?m)^=+\s*Mini dump\s*=+[ \t]*\n((?:[ \t]*\|[^\n]*\n|[ \t]*\n)+)"
@@ -193,10 +193,14 @@ def pixel_hdr_output(surface, display, package):
     primary_rows = table[1].splitlines() if table else []
     for line in primary_rows:
         fields = [part.strip() for part in line.strip().strip("|").split("|")]
-        if len(fields) > 11 and "P010" in fields[2] and fields[3].replace(" ", "").startswith("BT2020,ST2084,"):
-            composition = {value.strip() for value in fields[10].split(",")}
-            if composition == {"DEV"} and tuple(map(int, re.findall(r"-?\d+", fields[9]))) in frames:
-                pq_rows.append(line.strip())
+        if len(fields) <= 11 or "P010" not in fields[2]:
+            continue
+        components = [part.strip() for part in fields[3].split(",")]
+        rect = tuple(map(int, re.findall(r"-?\d+", fields[9])))
+        composition = {value.strip() for value in fields[10].split(",")}
+        if (len(components) >= 2 and components[0] == "BT2020" and
+                components[1] in frames.get(rect, ()) and composition == {"DEV"}):
+            by_transfer[components[1]].append(line.strip())
 
     # Ignore other displays, old brightness events, supported modes, and desired HDR ratios.
     controller = next((part for part in re.split(r"(?m)^Display Power Controller:\s*$", display)[1:]
@@ -207,13 +211,13 @@ def pixel_hdr_output(surface, display, package):
         value = re.search(rf"(?m)^\s*{name}=(\S+)", state[1]) if state else None
         return value[1] if value else None
 
-    return {"hardware_composer_pq": pq_rows, "hdr_layer_present": field("mIsHdrLayerPresent"),
+    return {"hardware_composer_pq": by_transfer["ST2084"], "hardware_composer_hlg": by_transfer["HLG"], "hdr_layer_present": field("mIsHdrLayerPresent"),
             "brightness_mode": field("mHbmMode")}
 
 
-def pixel_hdr_active(evidence):
+def pixel_hdr_active(evidence, transfer="pq"):
     return (
-        bool(evidence["hardware_composer_pq"])
+        bool(evidence[{"pq": "hardware_composer_pq", "hlg": "hardware_composer_hlg"}[transfer]])
         and evidence["hdr_layer_present"] == "true"
         and evidence["brightness_mode"] == "hdr"
     )

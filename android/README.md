@@ -147,9 +147,9 @@ python -B android/verification/phone_layout.py --adb adb --serial emulator-5554 
 
 Use `--profile compact`, `--profile medium` or `--profile large-text` to repeat one layout. With the references supplied, a full run saves a side-by-side comparison with the two standard-text layouts. Use the real TalkBack service for focus and activation checks. The layout probe inspects Android's accessibility nodes for labels and touch bounds.
 
-## Native HDR10 and HDR10+ in the standard APK
+## Native HLG, HDR10 and HDR10+ in the standard APK
 
-In both debug and release APKs, **Native HDR10** or **Native HDR10+** starts on in Details when the selected online HEVC edition matches the phone display, hardware decoding is selected, and the native renderer is available. Play and Resume respect the switch. Turn it off on that edition to use the regular GPU renderer, including if a subtitle cue disappears on the native path. The switch controls local playback. The Pixel audit confirmed native HDR output for both formats. Per-scene HDR10+ processing by the panel remains unverified.
+In both debug and release APKs, **Native HLG**, **Native HDR10** or **Native HDR10+** starts on in Details when the selected online HEVC edition matches the phone display, hardware decoding is selected, and the native renderer is available. Play and Resume respect the switch. Continue Watching, series and collection playback check the prepared edition against the current display when starting an online item. Turn it off on that edition to use the regular GPU renderer, including if a subtitle cue disappears on the native path. The switch controls local playback. The Pixel audit confirmed native HDR output for both formats. Per-scene HDR10+ processing by the panel remains unverified.
 
 ## Native HDR10+ prototype
 

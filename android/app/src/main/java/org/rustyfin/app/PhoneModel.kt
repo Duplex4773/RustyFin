@@ -135,7 +135,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var libraryGeneration = 0
     private var openedFrom: GridAnchor? = null
     private var playingOffline = false
-    private var preferNativePlayback = false
+    var playbackDisplay: android.view.Display? = null
+    private var preferNativePlayback: Boolean? = null
     private var maintenanceWorker: Job? = null
     private var catalogWarmup: Job? = null
     private var refreshDownloadsJob: Job? = null
@@ -622,7 +623,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         NativeSurface.configure(app) && NativeSurface.nativeHdrAvailable()
     }
 
-    fun play(fromBeginning: Boolean, native: Boolean = false) {
+    fun play(fromBeginning: Boolean, native: Boolean? = null) {
         val detail = details ?: return
         val title = detail.title
         val choice = selection.takeUnless { it == detail.selection }
@@ -639,21 +640,21 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun resumeFromDiscover(title: Title) = request {
-        playOnline(title, false, null, native = false)
+        playOnline(title, false, null, native = null)
     }
 
     fun playSeriesEpisode(episode: Title) = request {
-        playOnline(episode, false, null, native = false, useSavedCopy = details?.offline == true)
+        playOnline(episode, false, null, native = null, useSavedCopy = details?.offline == true)
     }
 
     fun playCollection(titles: List<Title>) = request {
         if (cast.routeSelected) throw BridgeException.Failed("Disconnect Cast to play the collection queue.")
         val first = titles.firstOrNull() ?: return@request
-        playOnline(first, false, null, native = false, queue = titles.drop(1), useSavedCopy = details?.offline == true)
+        playOnline(first, false, null, native = null, queue = titles.drop(1), useSavedCopy = details?.offline == true)
     }
 
     private suspend fun playOnline(
-        title: Title, fromBeginning: Boolean, choice: Selection?, native: Boolean,
+        title: Title, fromBeginning: Boolean, choice: Selection?, native: Boolean?,
         queue: List<Title> = emptyList(),
         useSavedCopy: Boolean = false,
     ) {
@@ -672,7 +673,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                 resolved to resolved.downloadedTitle()
             }
             if (!beforeProbe && !useSavedCopy) markOffline(title.key.origin, localTitle != null)
-            startPlayer(prepared, localTitle ?: title, native && localTitle == null,
+            startPlayer(prepared, localTitle ?: title, native,
                 offline = localTitle != null, queue = queue)
             pollPlayback()
         }
@@ -700,20 +701,24 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     private suspend fun startPlayer(
-        prepared: Prepared, title: Title, native: Boolean, offline: Boolean,
+        prepared: Prepared, title: Title, native: Boolean?, offline: Boolean,
         transition: PlayerStatus? = null,
         queue: List<Title> = emptyList(),
     ) {
         stopDetailTheme()
         val expected = player
         val hardware = videoDecodeMode == VideoDecodeMode.HARDWARE
+        val display = playbackDisplay
         val framing = defaultPictureFraming
         val (current, info, tracks) = try {
             withContext(playerIo) {
                 if (!NativeSurface.configure(app)) {
                     throw BridgeException.Failed("Android could not initialize the native media libraries.")
                 }
-                val next = prepared.player(native, hardware, transition?.options, framing,
+                val useNative = !offline && hardware && native != false &&
+                    ((BuildConfig.NATIVE_HDR_PROTOTYPE && native == true) ||
+                        prepared.nativeHdrFormat()?.supportedOn(display) == true)
+                val next = prepared.player(useNative, hardware, transition?.options, framing,
                     app.cacheDir.resolve("mpv-shaders").path, transition?.queue ?: queue)
                 Triple(next, next.info(), next.tracks())
             }
@@ -787,7 +792,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                                 prepared.close()
                                 break
                             }
-                            startPlayer(prepared, localTitle ?: next, native && localTitle == null,
+                            startPlayer(prepared, localTitle ?: next, native,
                                 offline = localTitle != null, transition = frame)
                         } finally {
                             if (player !== current && player != null) current.close()
