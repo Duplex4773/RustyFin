@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.103 - 2026-12-06
+
+- Match the player dock’s filled Play icon with two solid, softly rounded Pause bars.
+
 ## 0.1.102 - 2026-12-06
 
 - Animate the desktop sign-in backdrop with two flowing Tidal Light ribbons. Reduced motion keeps the waves still.

@@ -139,10 +139,22 @@ fn floating(bounds: Bounds<Pixels>) -> Div {
 }
 
 fn transport_button(id: &'static str, code: &'static str) -> Stateful<Div> {
-    player_tip(icon_button_surface(id, icon(code, OSD_ICON)), id)
+    transport_control(id, icon(code, OSD_ICON))
+}
+
+fn transport_control(id: &'static str, glyph: Div) -> Stateful<Div> {
+    player_tip(icon_button_surface(id, glyph), id)
         .size(px(OSD_TARGET))
         .text_color(rgb(BODY))
         .hover(|d| d.bg(rgba(0xffffff2a)).text_color(rgb(TEXT)))
+}
+
+fn play_pause_button(paused: bool) -> Stateful<Div> {
+    if paused {
+        return transport_button("Play", "\u{f5b0}");
+    }
+    let bar = || div().w(px(4.)).h(px(14.4)).rounded(px(1.)).bg(rgb(BG));
+    transport_control("Pause", div().flex().gap(px(3.2)).child(bar()).child(bar()))
 }
 
 fn player_tip(button: Stateful<Div>, text: &'static str) -> Stateful<Div> {
@@ -911,13 +923,10 @@ impl Library {
         }
         playback = playback.child(
             accessibility::focus(
-                transport_button(
-                    if p.status.paused { "Play" } else { "Pause" },
-                    if p.status.paused { "\u{f5b0}" } else { PAUSE },
-                )
-                .bg(rgb(TEXT))
-                .text_color(rgb(BG))
-                .hover(|d| d.bg(rgb(0xe9edf3)).text_color(rgb(BG))),
+                play_pause_button(p.status.paused)
+                    .bg(rgb(TEXT))
+                    .text_color(rgb(BG))
+                    .hover(|d| d.bg(rgb(0xe9edf3)).text_color(rgb(BG))),
                 &self.menu_focus.play_pause,
             )
             .focus(|d| d.border_2().border_color(rgb(BG)))
