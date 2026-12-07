@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.112 - 2026-12-07
+
+- Use a neutral charcoal fade behind the episode spotlight on Series Details so the episode artwork supplies its colour.
+
 ## 0.1.111 - 2026-12-06
 
 - Keep artwork and shading inside rounded corners on episode spotlights, upcoming episodes, chapter previews, collection cards, search results, title thumbnails, seek previews and transitioning posters.

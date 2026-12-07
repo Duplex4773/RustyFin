@@ -4,6 +4,7 @@ use crate::jellyfin::Stream;
 use std::sync::Arc;
 
 const SPOTLIGHT_RADIUS: f32 = 14.;
+const SPOTLIGHT_CHARCOAL: u32 = 0x161616;
 const UPCOMING_RADIUS: f32 = 10.;
 
 // GPUI's overflow clip is rectangular. Round each edge-to-edge paint layer
@@ -69,6 +70,7 @@ impl RenderOnce for SpotlightBackdrop {
                         .object_fit(ObjectFit::Cover)
                 };
                 let radius = px(SPOTLIGHT_RADIUS - 1.);
+                let charcoal = SPOTLIGHT_CHARCOAL << 8;
                 let art = div()
                     .absolute()
                     .inset_0()
@@ -80,8 +82,8 @@ impl RenderOnce for SpotlightBackdrop {
                         })
                     }))
                     .children(state.current.as_ref().map(|im| layer(im).opacity(alpha)))
-                    .child(coat(90., 0x10141cff, 0x10141c00, 0.28, 0.88).rounded(radius))
-                    .child(coat(180., 0x06090e00, 0x06090e88, 0.30, 1.).rounded(radius));
+                    .child(coat(90., charcoal | 0xff, charcoal, 0.28, 0.88).rounded(radius))
+                    .child(coat(180., 0x00000000, 0x00000088, 0.30, 1.).rounded(radius));
                 (art, state)
             })
         })
@@ -576,7 +578,7 @@ impl Library {
             .rounded(px(SPOTLIGHT_RADIUS))
             .border_1()
             .border_color(rgba(GLASS_EDGE))
-            .bg(rgb(0x10141c))
+            .bg(rgb(SPOTLIGHT_CHARCOAL))
             .child(backdrop);
         let Some(episode) = episode else {
             return div().child(panel);
@@ -584,7 +586,7 @@ impl Library {
         let accent = still
             .as_deref()
             .and_then(|art| self.artwork.episode_accent(art))
-            .unwrap_or_else(|| rgb(0xb4deff));
+            .unwrap_or_else(|| rgb(0xd6d6d6));
         let (time, progress) = detail::episode_timing(episode);
         let target = episode.clone();
         let action = if episode.position() > 0 {
