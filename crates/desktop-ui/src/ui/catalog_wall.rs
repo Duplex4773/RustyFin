@@ -3,6 +3,7 @@ use crate::jellyfin::{LIBRARY_PAGE_SIZE, catalog_initial, catalog_pages::Catalog
 use std::ops::Range;
 
 pub(super) struct CatalogWall {
+    pub picks: super::library_picks::LibraryPicks,
     pub pages: CatalogPages,
     pub scroll: UniformListScrollHandle,
     pub rail_scroll: ScrollHandle,
@@ -22,6 +23,7 @@ pub(super) struct CatalogWall {
 impl Default for CatalogWall {
     fn default() -> Self {
         Self {
+            picks: Default::default(),
             pages: Default::default(),
             scroll: UniformListScrollHandle::new(),
             rail_scroll: ScrollHandle::new(),
@@ -59,6 +61,9 @@ impl CatalogWall {
         self.page_job = None;
         self.index_job = None;
         self.rail_focus = None;
+        self.picks.hovered = false;
+        self.picks.clock.advance(false, Instant::now());
+        self.picks.dirty = true;
     }
 
     // Preserve the viewport while refreshing membership or metadata.
@@ -66,6 +71,7 @@ impl CatalogWall {
         self.suspend();
         self.cached = false;
         self.pages.invalidate();
+        self.picks = Default::default();
         self.page_error = None;
         self.index_error = None;
     }
@@ -112,8 +118,25 @@ impl CatalogWall {
         }
     }
 
+    fn record_pick_page(&mut self, offset: usize) {
+        let count = if self.pages.whole_result {
+            self.pages.total.unwrap_or(0)
+        } else {
+            LIBRARY_PAGE_SIZE
+        };
+        self.picks.members.extend(
+            (offset..offset + count).filter_map(|i| self.pages.item(i).map(|it| it.id.clone())),
+        );
+        self.picks.dirty = true;
+    }
+
     pub fn update_items(&mut self, q: &CatalogQuery, update: &impl Fn(&mut Item)) {
         self.needs_prefetch = true;
+        self.picks.dirty = true;
+        self.picks
+            .entries
+            .iter_mut()
+            .for_each(|p| update(&mut p.item));
         if self.pages.update_items(q, update) {
             self.invalidate();
         }
@@ -174,6 +197,7 @@ impl Library {
         let shortlist_servers =
             (q.filters.watch_later && q.library.is_none()).then(|| self.browse_servers());
         let alphabetical = self.state.screen.alphabetical();
+        let picks = self.state.screen.library_pick_kind().is_some();
         let offline = self.is_offline(None);
         let wall = &mut self.state.wall;
         if offline {
@@ -181,6 +205,7 @@ impl Library {
                 return;
             }
             wall.suspend();
+            wall.picks = Default::default();
             wall.cached = true;
             wall.pages = CatalogPages::default();
             wall.pages.whole_result = true;
@@ -196,6 +221,9 @@ impl Library {
                     wall.page_job = None;
                     if let Some(page) = page {
                         wall.receive(0, page, alphabetical, s.state.selection);
+                        if picks {
+                            wall.record_pick_page(0);
+                        }
                         s.state.selection = s
                             .state
                             .selection
@@ -257,6 +285,9 @@ impl Library {
                                 );
                             }
                             wall.receive(offset, page, alphabetical, s.state.selection);
+                            if picks {
+                                wall.record_pick_page(offset);
+                            }
                             s.state.selection = s
                                 .state
                                 .selection
@@ -272,7 +303,7 @@ impl Library {
                 });
             }));
         }
-        if alphabetical
+        if (alphabetical || picks)
             && !wall.pages.whole_result
             && wall.index_job.is_none()
             && wall.index_error.is_none()
@@ -281,7 +312,7 @@ impl Library {
             let offset = wall.pages.scanned;
             let worker = cx
                 .background_executor()
-                .spawn(async move { server.catalog_letters(&q, offset) });
+                .spawn(async move { server.catalog_index(&q, offset) });
             wall.index_job = Some(cx.spawn_in(w, async move |view, cx| {
                 let result = worker.await;
                 let _ = view.update(cx, |s, cx| {
@@ -294,7 +325,14 @@ impl Library {
                                 wall.pages.total = Some(total);
                             }
                             Ok((letters, _)) if !letters.is_empty() => {
-                                wall.pages.index_letters(letters)
+                                if picks {
+                                    wall.picks
+                                        .members
+                                        .extend(letters.iter().map(|(id, _)| id.clone()));
+                                    wall.picks.dirty = true;
+                                }
+                                wall.pages
+                                    .index_letters(letters.into_iter().map(|(_, letter)| letter))
                             }
                             Ok(_) => {
                                 wall.index_error =
@@ -339,7 +377,7 @@ impl Library {
         let can_play = self
             .state
             .wall
-            .item(self.state.selection)
+            .preview_item(&self.state.screen, self.state.selection)
             .is_some_and(|item| item.playable() || item.kind == "Series");
         match key {
             "left" if can_play => self.preview_play_focus.focus(w, cx),
@@ -411,7 +449,7 @@ impl Library {
         if preview
             && ((top_preview && key == "up" && selected < columns)
                 || (!top_preview && key == "down" && selected / columns == (count - 1) / columns))
-            && let Some(item) = wall.item(selected)
+            && let Some(item) = wall.preview_item(&self.state.screen, selected)
         {
             let handle = if item.playable() || item.kind == "Series" {
                 &self.preview_play_focus

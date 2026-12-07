@@ -362,7 +362,10 @@ impl Library {
                 )
                 .poster;
                 if self.state.screen.catalog_preview()
-                    && let Some(item) = self.state.wall.item(self.state.selection)
+                    && let Some(item) = self
+                        .state
+                        .wall
+                        .preview_item(&self.state.screen, self.state.selection)
                 {
                     plan.extend(super::screens::preview_art(item, &self.state.screen, w));
                     plan.extend(self.artwork.marquee.current.iter().cloned());

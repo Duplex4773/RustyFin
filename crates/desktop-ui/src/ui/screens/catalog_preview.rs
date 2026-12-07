@@ -104,6 +104,8 @@ fn entering(layer: Div, key: &str, stage: &'static str, delay: f32, cx: &App) ->
 impl Library {
     pub(in crate::ui) fn catalog_preview_visible(&self) -> bool {
         self.state.screen.catalog_preview()
+            && (self.state.screen.library_pick_kind().is_none()
+                || !self.state.wall.picks.entries.is_empty())
             && !self.filters_open
             && self.state.wall.pages.total.unwrap_or(0) > 0
     }
@@ -114,6 +116,8 @@ impl Library {
         }
         let screen = &self.state.screen;
         let spot = screen.spotlight();
+        let feed = screen.library_pick_kind().is_some();
+        let picks = &self.state.wall.picks;
         let viewport_height = f32::from(w.viewport_size().height);
         let short = viewport_height < 600.;
         let height = if spot {
@@ -127,6 +131,12 @@ impl Library {
             f32::from(w.viewport_size().width) - if spot { 0. } else { 2. * CONTENT_GUTTER };
         let mut panel = div()
             .id("catalog-spotlight-surface")
+            .when(feed, |d| {
+                d.track_focus(&self.library_preview_focus)
+                    .on_hover(cx.listener(|s, inside, _, _| {
+                        s.state.wall.picks.hovered = *inside;
+                    }))
+            })
             .relative()
             .flex_none()
             .h(px(height))
@@ -146,7 +156,7 @@ impl Library {
                     .border_color(rgba(0xffffff1a))
                     .shadow(vec![panel_shadow()])
             });
-        let Some(item) = self.state.wall.item(self.state.selection) else {
+        let Some(item) = self.state.wall.preview_item(screen, self.state.selection) else {
             // Keep the wall's visible range stable while the selected page loads.
             return Some(div().flex_none().child(panel));
         };
@@ -231,6 +241,9 @@ impl Library {
             .flex()
             .flex_col()
             .gap(px(3.))
+            .when(feed, |d| {
+                d.child(label(picks.entries[picks.index].reason.clone(), 12., BODY).truncate())
+            })
             .child(heading)
             .child(meta)
             .when(!summary.is_empty() && !short, |d| {
@@ -251,6 +264,7 @@ impl Library {
             } else {
                 "Play"
             };
+            let target = item.clone();
             let play = named_pill(
                 "catalog-preview-play",
                 action,
@@ -259,13 +273,12 @@ impl Library {
                 format!("{action} {name}"),
             )
             .h(px(if short { 27. } else { 33. }))
-            .on_click(cx.listener(|s, _, w, cx| {
-                if let Some(item) = s.state.wall.item(s.state.selection).cloned() {
-                    s.play_item(item, w, cx);
-                }
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.play_item(target.clone(), w, cx);
             }));
             actions = actions.child(accessibility::focus(play, &self.preview_play_focus));
         }
+        let target = item.clone();
         let details = named_pill(
             "catalog-preview-details",
             "Details",
@@ -274,14 +287,55 @@ impl Library {
             format!("Details for {name}"),
         )
         .h(px(if short { 27. } else { 33. }))
-        .on_click(cx.listener(|s, _, w, cx| {
-            if let Some(item) = s.state.wall.item(s.state.selection).cloned() {
-                s.open_item(item, w, cx);
-            }
+        .on_click(cx.listener(move |s, _, w, cx| {
+            s.open_item(target.clone(), w, cx);
         }));
         actions = actions.child(accessibility::focus(details, &self.preview_details_focus));
         if item.playable() || item.kind == "Series" {
             actions = actions.child(self.organize_button(item, cx));
+        }
+        if feed && picks.entries.len() > 1 {
+            let mut controls = div()
+                .absolute()
+                .right_3()
+                .bottom_3()
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded_full()
+                .bg(rgba(ART_CONTROL_BG))
+                .px_1();
+            for (title, icon, forward) in
+                [("Previous pick", PREV, false), ("Next pick", NEXT, true)]
+            {
+                controls = controls.child(glyph_button(title, icon).size(px(30.)).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        s.state.wall.picks.advance(forward);
+                        s.state.wall.needs_prefetch = true;
+                        cx.notify();
+                    }),
+                ));
+            }
+            if scrolling::animations_enabled(cx) {
+                controls = controls.child(
+                    glyph_button(
+                        if picks.paused {
+                            "Start library slideshow"
+                        } else {
+                            "Pause library slideshow"
+                        },
+                        if picks.paused { PLAY } else { PAUSE },
+                    )
+                    .size(px(30.))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        let picks = &mut s.state.wall.picks;
+                        picks.paused = !picks.paused;
+                        picks.clock.reset();
+                        cx.notify();
+                    })),
+                );
+            }
+            panel = panel.child(controls);
         }
         let inset = if spot {
             CONTENT_GUTTER

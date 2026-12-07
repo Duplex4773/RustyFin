@@ -782,9 +782,23 @@ impl Server {
 
     /// Read only sort labels for the alphabet rail, in exactly the order of the poster grid.
     pub fn catalog_letters(&self, q: &CatalogQuery, offset: usize) -> Result<(Vec<char>, usize)> {
+        let (entries, total) = self.catalog_index(q, offset)?;
+        Ok((
+            entries.into_iter().map(|(_, letter)| letter).collect(),
+            total,
+        ))
+    }
+
+    /// Lightweight membership and alphabet index for the exact filtered query.
+    pub fn catalog_index(
+        &self,
+        q: &CatalogQuery,
+        offset: usize,
+    ) -> Result<(Vec<(String, char)>, usize)> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "PascalCase")]
         struct Entry {
+            id: String,
             name: String,
             sort_name: Option<String>,
         }
@@ -802,8 +816,8 @@ impl Server {
         Ok((
             entries
                 .items
-                .iter()
-                .map(|e| catalog_initial(e.sort_name.as_deref(), &e.name))
+                .into_iter()
+                .map(|i| (i.id, catalog_initial(i.sort_name.as_deref(), &i.name)))
                 .collect(),
             entries.total_record_count,
         ))

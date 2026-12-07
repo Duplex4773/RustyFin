@@ -25,6 +25,10 @@ impl CatalogPages {
         }
     }
 
+    pub fn loaded_items(&self) -> impl Iterator<Item = &Item> {
+        self.items.values()
+    }
+
     pub fn item(&self, index: usize) -> Option<&Item> {
         self.items.get(&index)
     }

@@ -1851,6 +1851,7 @@ impl Render for Library {
         if matches!(self.state.screen, Screen::Discover) && self.adding_connection.is_none() {
             self.advance_shelf(motion, w);
         }
+        self.sync_library_picks();
         if !self.state.screen.poster_library()
             || self.player.is_some()
             || self
@@ -1923,7 +1924,7 @@ impl Render for Library {
                 let poster = CatalogGrid::for_wall(w, screen, self.prefs.poster_size).poster;
                 self.state
                     .wall
-                    .item(self.state.selection)
+                    .preview_item(screen, self.state.selection)
                     .and_then(|item| self.artwork.update_preview(item, screen, poster, w, motion))
             }
             _ => {

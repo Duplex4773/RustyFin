@@ -45,7 +45,13 @@ impl Library {
                         }),
                 ),
             ),
-            Screen::Library(..) => Box::new(self.state.wall.near_items()),
+            Screen::Library(..) => Box::new(
+                self.state
+                    .wall
+                    .preview_item(&self.state.screen, self.state.selection)
+                    .into_iter()
+                    .chain(self.state.wall.near_items()),
+            ),
             Screen::Search(_) => {
                 Box::new(self.state.search.groups.iter().flat_map(|g| {
                     &g.page.items[g.visible(screens::search_grid(g.kind, w).columns)]

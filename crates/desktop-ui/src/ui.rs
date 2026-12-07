@@ -20,6 +20,7 @@ mod gamepad;
 mod glass;
 mod history;
 mod home;
+mod library_picks;
 mod offline;
 mod scrolling;
 mod services;
@@ -309,6 +310,7 @@ pub struct Library {
     hdr: Option<crate::player::HdrSettings>,
     dwell: home::DwellClock,
     hero_focus: FocusHandle,
+    library_preview_focus: FocusHandle,
     preview_play_focus: FocusHandle,
     preview_details_focus: FocusHandle,
     artwork: Artwork,
@@ -526,6 +528,7 @@ impl Library {
             hdr: None,
             dwell: Default::default(),
             hero_focus: cx.focus_handle(),
+            library_preview_focus: cx.focus_handle(),
             preview_play_focus: cx.focus_handle(),
             preview_details_focus: cx.focus_handle(),
             artwork: Artwork::default(),
@@ -604,6 +607,7 @@ impl Library {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if view
                     .update_in(cx, |s, w, cx| {
+                        s.tick_library_picks(w, cx);
                         s.download_tick(w, cx);
                         s.refresh_library_connection(w, cx);
                         s.refresh_live_shelf(w, cx);

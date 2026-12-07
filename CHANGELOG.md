@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.113 - 2026-12-07
+
+- Cycle through library-specific Discover picks beneath the Movies and Shows grids, with manual navigation and motion-aware rotation.
+
 ## 0.1.112 - 2026-12-07
 
 - Use a neutral charcoal fade behind the episode spotlight on Series Details so the episode artwork supplies its colour.

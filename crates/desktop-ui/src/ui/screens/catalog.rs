@@ -215,7 +215,9 @@ impl Library {
         for i in indices {
             line = if let Some(item) = self.state.wall.item(i) {
                 let id = ("poster", i).into();
-                let selected = (focused || preview) && self.state.selection == i;
+                let selected = (focused
+                    || (preview && self.state.screen.library_pick_kind().is_none()))
+                    && self.state.selection == i;
                 let mut face = self.catalog_face(
                     item,
                     layout.card_width,

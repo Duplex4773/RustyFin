@@ -242,6 +242,7 @@ impl Library {
             self.downloads.cleared =
                 preferences::load(&path.join(ACTIVITY_FILE)).unwrap_or_default();
             self.downloads.scan = scan_downloads(&self.downloads.records, &path);
+            self.state.wall.picks.dirty = true;
             self.downloads.profile = Some(path);
         }
     }
@@ -618,6 +619,7 @@ impl Library {
                     s.downloads.availability_job = None;
                     if s.downloads.scan != available {
                         s.downloads.scan = available;
+                        s.state.wall.picks.dirty = true;
                         if matches!(s.state.screen, Screen::Downloads) {
                             s.state.wall.invalidate();
                         }

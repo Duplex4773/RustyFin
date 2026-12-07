@@ -563,6 +563,7 @@ impl Library {
             })
             .collect();
         self.shelves = shelves;
+        self.state.wall.picks.dirty = true;
     }
 }
 
