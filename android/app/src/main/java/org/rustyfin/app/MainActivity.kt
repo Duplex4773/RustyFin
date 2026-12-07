@@ -537,7 +537,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                         labels.forEach { label ->
                             Surface(shape = RoundedCornerShape(4.dp), color = Raised) {
                                 Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = technical))
+                                    style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }

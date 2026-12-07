@@ -371,7 +371,11 @@ impl Library {
                 .items_center()
                 .gap_2()
                 .when(!meta.is_empty(), |d| {
-                    d.child(label(meta.join("   ·   "), 14., BODY).min_w_0().truncate())
+                    d.child(
+                        metadata_label(meta.join("   ·   "), 14., BODY)
+                            .min_w_0()
+                            .truncate(),
+                    )
                 })
                 .children(scores)
         });
@@ -412,7 +416,7 @@ impl Library {
                                 .child(div().h_full().w(relative(fraction)).bg(rgb(TEXT))),
                         )
                     })
-                    .child(label(caption, 14., BODY).min_w_0().truncate())
+                    .child(metadata_label(caption, 14., BODY).min_w_0().truncate())
                     .children(
                         self.formats
                             .for_item(ep)

@@ -227,7 +227,11 @@ impl Library {
             .flex()
             .items_center()
             .gap(px(9.))
-            .child(label(metadata(item), 12., BODY).min_w_0().truncate())
+            .child(
+                metadata_label(metadata(item), 12., BODY)
+                    .min_w_0()
+                    .truncate(),
+            )
             .children(self.downloaded_badge(item))
             .children(
                 self.formats
@@ -242,7 +246,9 @@ impl Library {
             .flex_col()
             .gap(px(3.))
             .when(feed, |d| {
-                d.child(label(picks.entries[picks.index].reason.clone(), 12., BODY).truncate())
+                d.child(
+                    metadata_label(picks.entries[picks.index].reason.clone(), 12., BODY).truncate(),
+                )
             })
             .child(heading)
             .child(meta)

@@ -680,7 +680,7 @@ mod tests {
         let platform = gpui_platform::current_platform(cfg!(target_os = "linux"));
         let text = TextSystem::new(platform.text_system());
         text.add_fonts(vec![Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/selawksb.ttf"
+            "../../../assets/fonts/Manrope-SemiBold.ttf"
         ))])
         .unwrap();
         let text = WindowTextSystem::new(Arc::new(text));

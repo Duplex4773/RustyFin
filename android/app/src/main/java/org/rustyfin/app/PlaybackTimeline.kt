@@ -85,7 +85,7 @@ internal fun PlaybackTimeline(
     val elapsed = clock(displayed)
     val chapterIndex = chapters.indexOfLast { it.position <= displayed }
     val chapter = chapters.getOrNull(chapterIndex)?.label(chapterIndex)
-    val clockStyle = MaterialTheme.typography.labelMedium.copy(fontFamily = technical, fontFeatureSettings = "tnum")
+    val clockStyle = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
     val interactions = remember { MutableInteractionSource() }
     val hasFocus by interactions.collectIsFocusedAsState()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl

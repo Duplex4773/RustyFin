@@ -36,22 +36,22 @@ private fun family(resource: Int) = FontFamily(
         Font(resource, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
     }.toTypedArray()
 )
-private val display = family(R.font.redhattext)
-private val body = family(R.font.instrumentsans)
-internal val technical = family(R.font.splinesansmono)
-private fun type(face: FontFamily, size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
-    TextStyle(fontFamily = face, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight)
+private val manrope = family(R.font.manrope)
+private fun type(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
+    TextStyle(fontFamily = manrope, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight)
 internal val CinemaType = Typography(
-    displayLarge = type(display, 36, 42, FontWeight.Bold),
-    headlineLarge = type(display, 28, 34, FontWeight.Bold),
-    headlineMedium = type(display, 24, 30, FontWeight.Bold),
-    headlineSmall = type(display, 20, 26, FontWeight.SemiBold),
-    titleLarge = type(display, 18, 24, FontWeight.SemiBold),
-    titleMedium = type(body, 16, 22, FontWeight.SemiBold),
-    titleSmall = type(body, 14, 20, FontWeight.SemiBold),
-    bodyLarge = type(body, 16, 24), bodyMedium = type(body, 14, 21), bodySmall = type(body, 12, 18),
-    labelLarge = type(body, 14, 20, FontWeight.SemiBold),
-    labelMedium = type(body, 12, 16, FontWeight.SemiBold), labelSmall = type(body, 11, 14, FontWeight.Medium),
+    displayLarge = type(36, 42, FontWeight.Bold),
+    displayMedium = type(32, 38, FontWeight.Bold),
+    displaySmall = type(30, 36, FontWeight.Bold),
+    headlineLarge = type(28, 34, FontWeight.Bold),
+    headlineMedium = type(24, 30, FontWeight.Bold),
+    headlineSmall = type(20, 26, FontWeight.Bold),
+    titleLarge = type(18, 24, FontWeight.Bold),
+    titleMedium = type(16, 22, FontWeight.Bold),
+    titleSmall = type(14, 20, FontWeight.Bold),
+    bodyLarge = type(16, 24), bodyMedium = type(14, 21), bodySmall = type(12, 18),
+    labelLarge = type(14, 20, FontWeight.SemiBold),
+    labelMedium = type(12, 16, FontWeight.Medium), labelSmall = type(11, 14, FontWeight.Medium),
 )
 internal val CinemaShapes = Shapes(extraSmall = RoundedCornerShape(4.dp), small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(12.dp), extraLarge = RoundedCornerShape(16.dp))

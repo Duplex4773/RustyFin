@@ -4,18 +4,27 @@ use gpui_component::Theme;
 use std::sync::{Arc, OnceLock};
 
 // Opaque colours are RGB. Edges and the artwork control fill use RGBA.
-pub(crate) const UI_FONT: &str = "Selawik";
+pub(crate) const UI_FONT: &str = "Manrope";
 pub(super) const ICON_FONT: &str = "RustyFin Desktop Icons";
 const ICON_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/RustyFinDesktopIcons.ttf");
 
+const UI_FACES: [&[u8]; 4] = [
+    include_bytes!("../../assets/fonts/Manrope-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Manrope-Medium.ttf"),
+    include_bytes!("../../assets/fonts/Manrope-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/Manrope-Bold.ttf"),
+];
+
 pub(crate) fn register_fonts(cx: &App) -> anyhow::Result<()> {
     use std::borrow::Cow;
-    cx.text_system().add_fonts(vec![
-        Cow::Borrowed(include_bytes!("../../assets/fonts/selawk.ttf")),
-        Cow::Borrowed(include_bytes!("../../assets/fonts/selawksb.ttf")),
-        Cow::Borrowed(include_bytes!("../../assets/fonts/selawkb.ttf")),
-        Cow::Borrowed(ICON_FONT_BYTES),
-    ])
+    cx.text_system().add_fonts(
+        UI_FACES
+            .iter()
+            .copied()
+            .chain([ICON_FONT_BYTES])
+            .map(Cow::Borrowed)
+            .collect(),
+    )
 }
 
 pub(super) const BG: u32 = 0x0b0d12;
@@ -54,6 +63,7 @@ pub(super) const PLAYER_TRANSPORT_FILL: u32 = 0x080a1030;
 pub(super) fn tabular_font() -> Font {
     static FONT: OnceLock<Font> = OnceLock::new();
     FONT.get_or_init(|| Font {
+        weight: FontWeight::MEDIUM,
         features: FontFeatures(Arc::new(vec![("tnum".into(), 1)])),
         ..font(UI_FONT)
     })
@@ -190,7 +200,7 @@ pub(super) fn poster_edge(frame: Div, selected: bool, radius: Pixels) -> Div {
 pub(super) fn primary_action(button: Stateful<Div>) -> Stateful<Div> {
     button
         .bg(rgb(TEXT))
-        .font_weight(FontWeight::BOLD)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(BG))
         .border_color(rgba(REST_EDGE))
         .shadow(vec![panel_shadow()])
@@ -223,6 +233,7 @@ pub(super) fn glass_panel(panel: Div) -> Div {
 pub(crate) fn apply(cx: &mut App) {
     let theme = Theme::global_mut(cx);
     theme.font_family = UI_FONT.into();
+    theme.mono_font_family = UI_FONT.into();
     // Video is composited below GPUI. Only browsing pages paint an opaque canvas.
     theme.background = transparent_black();
     theme.tokens.background = transparent_black().into();
@@ -308,6 +319,31 @@ mod tests {
     use gpui::{FontFallbacks, FontRun};
     use gpui::{RenderGlyphParams, font, point, px};
     use std::borrow::Cow;
+
+    #[test]
+    fn each_manrope_weight_resolves_to_its_bundled_face() {
+        use gpui::FontWeight;
+        let text = gpui_platform::current_platform(cfg!(target_os = "linux")).text_system();
+        text.add_fonts(super::UI_FACES.iter().copied().map(Cow::Borrowed).collect())
+            .unwrap();
+        for (weight, expected) in [
+            (FontWeight::NORMAL, 1871.),
+            (FontWeight::MEDIUM, 1898.),
+            (FontWeight::SEMIBOLD, 1925.),
+            (FontWeight::BOLD, 1951.),
+        ] {
+            let mut face = font(super::UI_FONT);
+            face.weight = weight;
+            let id = text.font_id(&face).unwrap();
+            let glyph = text.glyph_for_char(id, 'W').unwrap();
+            // Distinct design-unit advances in the four shipped Manrope files.
+            assert_eq!(
+                text.advance(id, glyph).unwrap().width,
+                expected,
+                "{weight:?}"
+            );
+        }
+    }
 
     fn desktop_icons() -> impl Iterator<Item = char> {
         include_str!("../../assets/fonts/glyphs.txt")

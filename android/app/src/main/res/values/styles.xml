@@ -1,6 +1,8 @@
 <resources>
     <color name="rustyfin_background">#0b0d12</color>
     <style name="Theme.RustyFin" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:fontFamily">@font/manrope</item>
+        <item name="fontFamily">@font/manrope</item>
         <item name="android:windowBackground">@color/rustyfin_background</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>

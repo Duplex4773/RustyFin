@@ -60,7 +60,11 @@ impl Library {
             .gap_2()
             .child(section_heading("Chapters", 22.))
             .when_some(current, |d, i| {
-                d.child(label(format!("{} of {}", i + 1, chapters.len()), 13., BODY))
+                d.child(metadata_label(
+                    format!("{} of {}", i + 1, chapters.len()),
+                    13.,
+                    BODY,
+                ))
             });
         for (name, glyph, start, show) in [
             (
@@ -192,7 +196,7 @@ impl Library {
                             })
                             .when_some(caption, |d, at| {
                                 d.child(
-                                    label(format!("You’re here · {at}"), 12., TEXT)
+                                    metadata_label(format!("You’re here · {at}"), 12., TEXT)
                                         .absolute()
                                         .left_1()
                                         .top_1()

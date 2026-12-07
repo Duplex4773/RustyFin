@@ -364,7 +364,7 @@ impl Library {
                         .cursor_pointer()
                         .hover(|d| d.bg(rgb(SURFACE)))
                         .child(title(name.to_owned(), 17.))
-                        .child(label(metadata.join("  ·  "), 13., MUTED)),
+                        .child(metadata_label(metadata.join("  ·  "), 13., MUTED)),
                     format!("Open details for {name}, {}", metadata.join(", ")),
                 );
                 body = body.child(accessibility::focus(card, &focus).on_click(cx.listener(

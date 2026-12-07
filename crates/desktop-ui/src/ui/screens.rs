@@ -166,8 +166,11 @@ fn label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
         .text_color(rgb(color))
         .child(text.into())
 }
+fn metadata_label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
+    label(text, size, color).font_weight(FontWeight::MEDIUM)
+}
 fn title(text: impl Into<SharedString>, size: f32) -> Div {
-    label(text, size, TEXT).font_weight(FontWeight::SEMIBOLD)
+    label(text, size, TEXT).font_weight(FontWeight::BOLD)
 }
 fn page_heading(text: impl Into<SharedString>, size: f32) -> Div {
     let text = text.into();
@@ -856,10 +859,9 @@ impl Library {
                 years
             }
         };
-        let name = title(primary.clone(), CARD_TITLE_SIZE)
-            .font_weight(FontWeight::SEMIBOLD)
-            .truncate();
-        let detail = label(secondary, CARD_META_SIZE, META).line_height(px(CARD_META_LINE));
+        let name = title(primary.clone(), CARD_TITLE_SIZE).truncate();
+        let detail =
+            metadata_label(secondary, CARD_META_SIZE, META).line_height(px(CARD_META_LINE));
         let quick = (item.playable() && !live && self.can_play_title(item)).then(|| {
             let target = item.clone();
             quick_play_button(
@@ -928,17 +930,6 @@ impl Library {
         let name = item.series_name.as_ref().unwrap_or(&item.name);
         let wordmark = self.title_logo(item, width, height).unwrap_or_else(|| {
             title(name.clone(), (width / 7.).clamp(30., 48.))
-                .when(
-                    item.kind == "Movie" && matches!(self.state.screen, Screen::Detail(..)),
-                    |d| {
-                        d.font_family(if cfg!(target_os = "windows") {
-                            "Georgia"
-                        } else {
-                            "DejaVu Serif"
-                        })
-                        .font_weight(FontWeight::MEDIUM)
-                    },
-                )
                 .line_height(px(49.))
                 .line_clamp(2)
                 .text_ellipsis()

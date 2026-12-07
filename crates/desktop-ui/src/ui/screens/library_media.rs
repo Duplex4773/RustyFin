@@ -308,7 +308,7 @@ impl Library {
                         .flex_1()
                         .min_w(px(160.))
                         .child(label(name, 16., TEXT).font_weight(FontWeight::SEMIBOLD))
-                        .child(label(spec, 13., MUTED)),
+                        .child(metadata_label(spec, 13., MUTED)),
                 )
                 .child(
                     pill(

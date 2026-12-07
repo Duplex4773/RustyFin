@@ -604,7 +604,7 @@ impl Library {
                     .items_center()
                     .gap_2()
                     .child(
-                        label(hero_metadata(item), 14., BODY)
+                        metadata_label(hero_metadata(item), 14., BODY)
                             .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate(),
@@ -625,7 +625,7 @@ impl Library {
                         .flex()
                         .flex_col()
                         .children(item.featured_reason.as_ref().map(|reason| {
-                            label(reason.caption(), 13., TEXT)
+                            metadata_label(reason.caption(), 13., TEXT)
                                 .line_height(px(17.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
@@ -642,7 +642,13 @@ impl Library {
             })
             .when_some(
                 item.featured_reason.as_ref().filter(|_| compact),
-                |d, reason| d.child(label(reason.caption(), 13., BODY).mt_1().truncate()),
+                |d, reason| {
+                    d.child(
+                        metadata_label(reason.caption(), 13., BODY)
+                            .mt_1()
+                            .truncate(),
+                    )
+                },
             )
             .child(
                 div()

@@ -333,7 +333,11 @@ impl Library {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(title(name.clone(), 15.).line_height(px(20.)))
+                    .child(
+                        label(name.clone(), 15., TEXT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(px(20.)),
+                    )
                     .when(!description.is_empty(), |d| {
                         d.child(label(description, 14., BODY).line_height(px(19.)))
                     }),
@@ -1103,7 +1107,11 @@ impl Library {
                 )
                 .flex_1()
                 .min_w_0()
-                .when(selected, |label| label.font_weight(FontWeight::SEMIBOLD)),
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                }),
             )
             .when_some(expanded, |d, expanded| {
                 d.child(
@@ -1193,6 +1201,7 @@ impl Library {
                         .flex_none()
                         .text_sm()
                         .text_color(rgb(BODY))
+                        .font_weight(FontWeight::MEDIUM)
                         .child(format!("RustyFin {}", crate::app_version())),
                 )
             })

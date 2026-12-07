@@ -181,7 +181,7 @@ fn fact(key: &'static str, value: String) -> Div {
         .items_start()
         .gap_2()
         .child(
-            label(key, 12., META)
+            metadata_label(key, 12., META)
                 .w(px(88.))
                 .flex_none()
                 .line_height(px(18.)),
@@ -243,7 +243,7 @@ fn spec_row(key: String, values: Vec<String>) -> Option<Div> {
         .flex_wrap()
         .gap(px(4.))
         .children(values.into_iter().map(|value| {
-            label(value, 12., BODY)
+            metadata_label(value, 12., BODY)
                 .flex_none()
                 .max_w_full()
                 .line_height(px(17.))
@@ -259,7 +259,7 @@ fn spec_row(key: String, values: Vec<String>) -> Option<Div> {
             .items_start()
             .gap_2()
             .child(
-                label(key, 12., META)
+                metadata_label(key, 12., META)
                     .w(px(88.))
                     .flex_none()
                     .line_height(px(19.)),
@@ -348,7 +348,7 @@ fn technical_specs(episode: &Item, display_name: String) -> Option<Div> {
     Some(
         panel()
             .child(section_heading("Technical specs", 18.))
-            .child(label(caption, 13., META))
+            .child(metadata_label(caption, 13., META))
             .children(spec_row("Video".into(), video))
             .children(track_specs(specs.streams, "Audio", "Audio"))
             .children(track_specs(specs.streams, "Subtitle", "Subtitles")),
@@ -635,7 +635,7 @@ impl Library {
                         .line_clamp(2),
                     )
                     .when(!metadata.is_empty(), |d| {
-                        d.child(label(metadata, 13., BODY))
+                        d.child(metadata_label(metadata, 13., BODY))
                     })
                     .when_some(progress, |d, progress| {
                         d.child(
@@ -867,7 +867,7 @@ impl Library {
                     .px_3()
                     .py_2()
                     .child(title(display.clone(), 16.).line_clamp(2))
-                    .child(label(metadata, 12., BODY).truncate()),
+                    .child(metadata_label(metadata, 12., BODY).truncate()),
             )
             .when(!self.can_play_title(ep), |d| d.opacity(0.55));
         let target = ep.clone();
@@ -984,14 +984,10 @@ impl Library {
                     .items_center()
                     .flex_wrap()
                     .gap_2()
-                    .child(
-                        title(heading, EPISODE_TITLE_SIZE)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_clamp(2),
-                    )
+                    .child(title(heading, EPISODE_TITLE_SIZE).line_clamp(2))
                     .when_some(episode.run_time_ticks.filter(|n| *n > 0), |d, ticks| {
                         d.child(
-                            label(format!("{}m", ticks.div_ceil(600_000_000)), 12., BODY)
+                            metadata_label(format!("{}m", ticks.div_ceil(600_000_000)), 12., BODY)
                                 .px_2()
                                 .rounded_full()
                                 .bg(rgba(0xffffff0f)),

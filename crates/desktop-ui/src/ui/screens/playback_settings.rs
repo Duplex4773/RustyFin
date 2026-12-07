@@ -20,7 +20,7 @@ fn setting_choices(name: &'static str, description: &'static str, choices: Div) 
         .flex()
         .flex_col()
         .gap_2()
-        .child(title(name, 15.))
+        .child(label(name, 15., TEXT).font_weight(FontWeight::SEMIBOLD))
         .when(!description.is_empty(), |d| {
             d.child(label(description, 14., BODY).line_height(px(19.)))
         })

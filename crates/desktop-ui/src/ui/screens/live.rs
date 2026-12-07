@@ -167,7 +167,7 @@ impl Library {
                         div()
                             .flex_1()
                             .child(title(item.name.clone(), 16.))
-                            .child(label(time, 13., MUTED)),
+                            .child(metadata_label(time, 13., MUTED)),
                     );
                     for (kind, active) in item.programme().recording_options() {
                         let series = kind == RecordingKind::Series;

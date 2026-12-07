@@ -58,7 +58,7 @@ impl Library {
                         .min_w_0()
                         .flex_1()
                         .child(title(item.name.clone(), 29.).line_clamp(2))
-                        .child(label(item.caption(), 15., MUTED)),
+                        .child(metadata_label(item.caption(), 15., MUTED)),
                 ),
             );
         }

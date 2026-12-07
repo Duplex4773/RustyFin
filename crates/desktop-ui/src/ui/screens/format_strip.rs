@@ -22,13 +22,8 @@ pub(super) fn strip(formats: &Formats, compact: bool) -> Option<Div> {
             bar = bar.child(div().w(px(1.)).h(px(9.)).bg(rgba(0xffffff47)));
         }
         bar = bar.child(
-            label(value.to_owned(), if compact { 10. } else { 11. }, 0xf6f7f6)
+            metadata_label(value.to_owned(), if compact { 10. } else { 11. }, 0xf6f7f6)
                 .line_height(px(13.))
-                .font_weight(if index == 0 {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::SEMIBOLD
-                })
                 .px(px(if compact { 3. } else { 4. })),
         );
     }

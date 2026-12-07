@@ -557,7 +557,7 @@ impl Library {
             .flex_col()
             .items_start()
             .gap_1()
-            .child(label(info.join("  ·  "), 12., MUTED))
+            .child(metadata_label(info.join("  ·  "), 12., MUTED))
             .child(title(item.name.clone(), if height < 140. { 23. } else { 29. }).line_clamp(1));
         let result = item.clone();
         let details_button = named_pill(
@@ -727,7 +727,7 @@ impl Library {
                         .when(person, |d| d.text_center()),
                 )
                 .when(item.kind == "Episode", |d| {
-                    d.child(label(item.caption(), 12., MUTED).line_clamp(1))
+                    d.child(metadata_label(item.caption(), 12., MUTED).line_clamp(1))
                 })
         } else {
             let face = self.catalog_face(item, width, layout.poster, selected, play);
@@ -873,10 +873,14 @@ impl Library {
                     .pt_2()
                     .pb_1()
                     .child(section_heading(group.kind.label(), 19.).flex_none())
-                    .child(label(group.page.total_record_count.to_string(), 12., MUTED))
+                    .child(metadata_label(
+                        group.page.total_record_count.to_string(),
+                        12.,
+                        MUTED,
+                    ))
                     .when(state.federated, |heading| {
                         heading.child(tip(
-                            label(group.source_label.clone(), 12., MUTED)
+                            metadata_label(group.source_label.clone(), 12., MUTED)
                                 .id(("search-source", g))
                                 .min_w_0()
                                 .max_w(px(240.))
