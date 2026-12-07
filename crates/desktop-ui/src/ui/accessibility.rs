@@ -468,7 +468,25 @@ pub(super) fn switch(
     on: bool,
     focus: Option<FocusHandle>,
 ) -> Stateful<Div> {
-    control_button(control, name, focus, Target::Button, false, Some(on))
+    control_button(
+        control,
+        name,
+        focus,
+        Target::Button,
+        false,
+        Some((Role::Switch, on)),
+    )
+}
+
+pub(super) fn checkbox(control: Stateful<Div>, name: &'static str, on: bool) -> Stateful<Div> {
+    control_button(
+        control,
+        name.into(),
+        None,
+        Target::Button,
+        false,
+        Some((Role::CheckBox, on)),
+    )
 }
 
 pub(super) fn window_button(
@@ -492,19 +510,15 @@ fn control_button(
     focus: Option<FocusHandle>,
     target: Target,
     selected: bool,
-    toggled: Option<bool>,
+    toggled: Option<(Role, bool)>,
 ) -> Stateful<Div> {
     if !active() {
         return control;
     }
     let key = Element::id(&control).expect("accessible control has an ID");
-    let mut node = Node::new(if toggled.is_some() {
-        Role::Switch
-    } else {
-        Role::Button
-    });
+    let mut node = Node::new(toggled.map_or(Role::Button, |(role, _)| role));
     node.set_label(name.as_str());
-    if let Some(on) = toggled {
+    if let Some((_, on)) = toggled {
         node.set_toggled(if on { Toggled::True } else { Toggled::False });
     }
     node.add_action(Action::Focus);

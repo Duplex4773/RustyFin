@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.115 - 2026-12-07
+
+- Show hardware decoding support with ticks and let users show or hide the driver-reported profiles in desktop Settings.
+
 ## 0.1.114 - 2026-12-07
 
 - Use bundled Manrope throughout the desktop and Android interfaces, with distinct weights for titles, controls, metadata and body text.
