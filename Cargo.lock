@@ -5579,6 +5579,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "ttf-parser",
  "url",
  "uuid 1.29.3",
  "windows 0.61.3",

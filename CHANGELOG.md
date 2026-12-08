@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.117 - 2026-12-08
+
+- Smooth desktop control icons at fractional display scaling and soften the bright button focus outline.
+
 ## 0.1.116 - 2026-12-08
 
 - Give Continue Watching a borderless shelf with a heading divider and an optional halo sampled from its first visible title.

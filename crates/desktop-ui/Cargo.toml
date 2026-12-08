@@ -6,6 +6,9 @@ description = "Shared GPUI desktop interface for the RustyFin Windows and Linux 
 repository = "https://github.com/Duplex4773/RustyFin"
 license = "MIT"
 
+[build-dependencies]
+ttf-parser = "0.25.1"
+
 [dependencies]
 rustyfin-mpv = { path = "../mpv" }
 rustyfin-core = { path = "../core" }

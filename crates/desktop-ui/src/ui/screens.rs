@@ -139,6 +139,24 @@ impl ViewState {
 }
 
 pub(super) fn icon(code: &'static str, size: f32) -> Div {
+    if let Some(outline) = crate::navigation_icons::desktop_icon_outline(code) {
+        return div().flex_none().size(px(size)).child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, w, cx| {
+                    let _ = w.paint_svg(
+                        bounds,
+                        code.into(),
+                        Some(outline.as_bytes()),
+                        TransformationMatrix::unit(),
+                        w.text_style().color,
+                        cx,
+                    );
+                },
+            )
+            .size_full(),
+        );
+    }
     div()
         .flex_none()
         .size(px(size))
@@ -206,7 +224,7 @@ fn named_button(button: Stateful<Div>, name: impl Into<SharedString>) -> Statefu
     accessibility::button(button, name, None, false)
         .focusable()
         .tab_stop(true)
-        .focus(|d| d.border_1().border_color(rgb(TEXT)))
+        .focus(|d| d.border_1().border_color(rgb(0xcdcdcd)))
 }
 
 fn tip(button: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {

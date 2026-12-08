@@ -2,6 +2,9 @@ use gpui::{AssetSource, Image, ImageFormat, Img, SharedString, Styled, img, px};
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 
+// Scalable outlines from the bundled Fluent subset, indexed by its existing code points.
+include!(concat!(env!("OUT_DIR"), "/desktop_icon_paths.rs"));
+
 pub struct NavigationIcons;
 
 pub fn waterline(width: f32, height: f32) -> Img {
@@ -190,6 +193,39 @@ impl AssetSource for NavigationIcons {
 mod tests {
     use super::*;
     use gpui::SvgRenderer;
+
+    #[test]
+    fn fluent_masks_keep_transparent_margins_and_smooth_edges_at_display_scales() {
+        let renderer = SvgRenderer::new(Arc::new(NavigationIcons));
+        for line in include_str!("../assets/fonts/glyphs.txt").lines() {
+            let hex = line.split_whitespace().next().unwrap();
+            let code = char::from_u32(u32::from_str_radix(hex, 16).unwrap()).unwrap();
+            let svg = desktop_icon_outline(&code.to_string()).unwrap();
+            let parsed = renderer.parse_svg(svg.as_bytes()).unwrap();
+            for scale in [1., 1.25, 1.5, 2.] {
+                let image = renderer
+                    .render_parsed(&parsed, 13. * scale / 1024.)
+                    .unwrap();
+                let width = image.size(0).width.0 as usize;
+                let mut min = (width, width);
+                let mut max = (0, 0);
+                let mut has_edge = false;
+                for (i, p) in image.as_bytes(0).unwrap().chunks_exact(4).enumerate() {
+                    has_edge |= (1..255).contains(&p[3]);
+                    if p[3] >= 128 {
+                        min = (min.0.min(i % width), min.1.min(i / width));
+                        max = (max.0.max(i % width + 1), max.1.max(i / width + 1));
+                    }
+                }
+                assert!(
+                    has_edge && min.0 < max.0 && min.1 < max.1,
+                    "{hex} at {scale}"
+                );
+                assert!((min.0 + max.0).abs_diff(width) <= 2, "{hex} horizontal");
+                assert!((min.1 + max.1).abs_diff(width) <= 2, "{hex} vertical");
+            }
+        }
+    }
 
     #[test]
     fn button_artwork_is_centered_in_its_svg_viewbox() {
