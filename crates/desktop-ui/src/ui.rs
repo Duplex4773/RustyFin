@@ -344,7 +344,6 @@ pub struct Library {
     keyboard: bool,
     rebind: Option<&'static str>,
     shelf_scroll: Vec<ScrollHandle>,
-    continue_hover: Option<SharedString>,
     scrub: Option<f32>,
     volume: f64,
     unmuted_volume: f64,
@@ -561,7 +560,6 @@ impl Library {
             anime: anime::Anime::new(window, cx),
             downloads: Default::default(),
             shelf_scroll: vec![],
-            continue_hover: None,
             keyboard: false,
             rebind: None,
             scrub: None,
@@ -1095,7 +1093,6 @@ impl Library {
         self.state.wheel_motion = None;
         self.state.shelf_motion = None;
         self.state.continue_reflow = None;
-        self.continue_hover = None;
         let has_search_results =
             matches!(self.state.screen, Screen::Search(_)) && !self.state.search.groups.is_empty();
         self.state.reload_on_return |= !has_search_results

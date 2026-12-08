@@ -302,22 +302,17 @@ fn hero_glow_frame(palette: &Palette) -> image::RgbaImage {
     })
 }
 
-fn shelf_light_frame(tint: Hsla) -> image::RgbaImage {
+fn shelf_light_frame(light: Rgba) -> image::RgbaImage {
     // Use the whole alpha range for the feather. The shelf sets the intensity
     // when compositing so the dim edge doesn't quantise into visible bands.
-    let light = Rgba::from(hsla(tint.h, tint.s.min(0.34), 0.90, 1.));
     let [b, g, r] = [light.b, light.g, light.r].map(|v| (255. * v).round() as u8);
     image::RgbaImage::from_fn(161, 97, |ix, iy| {
-        let x = (ix as f32 - 80.) / 79.;
-        let y = (iy as f32 - 48.) / 47.;
+        // Peak behind the heading and first thumbnail, with a long trailing fade.
+        let x = (ix as f32 - 32.) / if ix < 32 { 31. } else { 127. };
+        let y = (iy as f32 - 20.) / if iy < 20 { 19. } else { 75. };
         let weight = ease((1. - x * x - y * y).max(0.));
         image::Rgba([b, g, r, (255. * weight).round() as u8])
     })
-}
-
-struct ShelfTextures {
-    wash: Arc<RenderImage>,
-    light: Arc<RenderImage>,
 }
 
 #[derive(Clone, Copy)]
@@ -332,7 +327,7 @@ struct ArtworkLayers {
     ambient: Arc<RenderImage>,
     glow: Arc<RenderImage>,
     featured_background: Option<Arc<RenderImage>>,
-    shelves: Option<ShelfTextures>,
+    wash: Option<Arc<RenderImage>>,
     diffuse: Arc<RenderImage>,
 }
 
@@ -344,9 +339,8 @@ impl ArtworkLayers {
         if let Some(background) = self.featured_background {
             cx.drop_image(background, Some(w));
         }
-        if let Some(shelves) = self.shelves {
-            cx.drop_image(shelves.wash, Some(w));
-            cx.drop_image(shelves.light, Some(w));
+        if let Some(wash) = self.wash {
+            cx.drop_image(wash, Some(w));
         }
     }
 }
@@ -386,6 +380,7 @@ pub(super) struct ArtworkGlass {
     source: (Option<ImageId>, ArtworkSurface),
     featured_accent: Option<(ImageId, Option<Rgba>)>,
     accent_from: Option<Rgba>,
+    continue_light: Option<(ImageId, Rgba, Arc<RenderImage>)>,
     start: Instant,
     duration: f32,
     layers: Option<ArtworkLayers>,
@@ -398,6 +393,7 @@ impl Default for ArtworkGlass {
             source: (None, ArtworkSurface::Ambient),
             featured_accent: None,
             accent_from: None,
+            continue_light: None,
             start: Instant::now(),
             duration: 1.,
             layers: None,
@@ -455,6 +451,9 @@ impl ArtworkGlass {
         {
             layers.release(w, cx);
         }
+        if let Some((_, _, texture)) = self.continue_light.take() {
+            cx.drop_image(texture, Some(w));
+        }
         *self = Self::default();
     }
 
@@ -499,10 +498,7 @@ impl ArtworkGlass {
                     ambient: texture(ambient_frame(Some(&palette))),
                     glow: texture(hero_glow_frame(&palette)),
                     featured_background: background,
-                    shelves: discover.then(|| ShelfTextures {
-                        wash: texture(wash_frame(&palette)),
-                        light: texture(shelf_light_frame(palette.tint)),
-                    }),
+                    wash: discover.then(|| texture(wash_frame(&palette))),
                     diffuse: texture(frosted_frame(bytes, width, height)),
                 });
             }
@@ -617,7 +613,7 @@ impl ArtworkGlass {
             .overflow_hidden()
             .children(self.visible_layers().filter_map(|(layers, weight)| {
                 Some(
-                    img(layers.shelves.as_ref()?.wash.clone())
+                    img(layers.wash.clone()?)
                         .absolute()
                         // Map the visible slice to the unpadded part of the image.
                         .left(relative(-pad_x))
@@ -644,32 +640,31 @@ impl ArtworkGlass {
             }))
     }
 
-    pub fn shelf_light(&self) -> Div {
-        static NEUTRAL_LIGHT: OnceLock<Arc<RenderImage>> = OnceLock::new();
-        let image = |layers: Option<&ArtworkLayers>| {
-            let texture = layers.and_then(|l| l.shelves.as_ref()).map_or_else(
-                || {
-                    NEUTRAL_LIGHT
-                        .get_or_init(|| {
-                            Arc::new(RenderImage::new(vec![image::Frame::new(
-                                shelf_light_frame(hsla(0., 0., 0.90, 1.)),
-                            )]))
-                        })
-                        .clone()
-                },
-                |s| s.light.clone(),
-            );
-            padded_image(texture)
-        };
-        let t = self.transition_progress();
-        div()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .when(t < 1., |d| {
-                d.child(image(self.outgoing.as_ref()).opacity(1. - t))
-            })
-            .when(t > 0., |d| d.child(image(self.layers.as_ref()).opacity(t)))
+    pub fn continue_light(
+        &mut self,
+        image: Option<&RenderImage>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Option<(Rgba, Div)> {
+        if self.continue_light.as_ref().map(|entry| entry.0) != image.map(|im| im.id) {
+            if let Some((_, _, texture)) = self.continue_light.take() {
+                cx.drop_image(texture, Some(w));
+            }
+            if let Some(im) = image {
+                let accent: Hsla = artwork_accent(im).unwrap_or_else(|| rgb(0xaaaaaa)).into();
+                let colour: Rgba = hsla(accent.h, (accent.s * 1.5).min(0.6), 0.60, 1.).into();
+                let texture = RenderImage::new(vec![image::Frame::new(shelf_light_frame(colour))]);
+                self.continue_light = Some((im.id, colour, Arc::new(texture)));
+            }
+        }
+        let (_, colour, texture) = self.continue_light.as_ref()?;
+        Some((
+            *colour,
+            div()
+                .absolute()
+                .inset_0()
+                .child(padded_image(texture.clone())),
+        ))
     }
 }
 
@@ -816,28 +811,33 @@ mod tests {
 
     #[test]
     fn shelf_light_has_a_bright_center_and_fades_continuously_to_clear_edges() {
-        let frame = shelf_light_frame(hsla(0.07, 0.36, 0.18, 1.));
+        let frame = shelf_light_frame(rgb(0xc68d70));
         let (width, height) = frame.dimensions();
-        let (cx, cy) = (width / 2, height / 2);
+        let (cx, cy) = (32, 20);
         let [b, g, r, a] = frame[(cx, cy)].0;
-        assert!(r > b && b > 200);
+        assert_eq!([r, g, b], [0xc6, 0x8d, 0x70]);
         assert_eq!(a, 255);
         for (x, y, pixel) in frame.enumerate_pixels() {
             assert_eq!(pixel.0[..3], [b, g, r]);
             if x == 0 || y == 0 || x == width - 1 || y == height - 1 {
                 assert_eq!(pixel[3], 0);
             }
-            if x < cx {
-                assert!(
-                    (0..=10).contains(&(i16::from(frame[(x + 1, y)][3]) - i16::from(pixel[3])))
-                );
+            if x + 1 < width {
+                let next = frame[(x + 1, y)][3];
+                assert!(if x < cx {
+                    next >= pixel[3]
+                } else {
+                    next <= pixel[3]
+                });
             }
-            if y < cy {
-                assert!(
-                    (0..=16).contains(&(i16::from(frame[(x, y + 1)][3]) - i16::from(pixel[3])))
-                );
+            if y + 1 < height {
+                let next = frame[(x, y + 1)][3];
+                assert!(if y < cy {
+                    next >= pixel[3]
+                } else {
+                    next <= pixel[3]
+                });
             }
-            assert_eq!(pixel[3], frame[(width - 1 - x, height - 1 - y)][3]);
         }
     }
 

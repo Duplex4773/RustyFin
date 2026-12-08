@@ -49,6 +49,12 @@ impl ShelfLayout {
         }
     }
 
+    pub fn first_visible(&self, offset: Pixels) -> usize {
+        let left = (-f32::from(offset)).max(0.);
+        // Once the trailing edge disappears, the gap belongs to the next card.
+        ((left + SHELF_GAP) / (self.width + SHELF_GAP)).floor() as usize
+    }
+
     pub fn range(&self, offset: Pixels, count: usize) -> std::ops::Range<usize> {
         let left = (-f32::from(offset)).max(0.);
         let stride = self.width + SHELF_GAP;
@@ -295,7 +301,6 @@ impl Library {
         };
         self.capture_continue_positions(cx);
         self.home_undo = Some(edit);
-        self.continue_hover = None;
         self.save_home(cx);
         if self.keyboard {
             let view = cx.weak_entity();
@@ -569,12 +574,23 @@ impl Library {
 
 #[cfg(test)]
 mod shelf_layout_tests {
-    use super::{DwellClock, ShelfKind, ShelfLayout, shelf_near_viewport};
+    use super::{DwellClock, SHELF_GAP, ShelfKind, ShelfLayout, shelf_near_viewport};
     use gpui::{Bounds, point, px, size};
     use std::time::{Duration, Instant};
 
     fn item(id: &str) -> super::Item {
         serde_json::from_value(serde_json::json!({"Id":id,"Name":id})).unwrap()
+    }
+
+    #[test]
+    fn leading_card_changes_at_its_trailing_edge_independently_of_prefetch() {
+        let layout = ShelfLayout::new(ShelfKind::Continue, 1200.);
+        let width = layout.width;
+        assert_eq!(layout.first_visible(px(0.)), 0);
+        assert_eq!(layout.first_visible(px(-width + 0.25)), 0);
+        assert_eq!(layout.first_visible(px(-width)), 1);
+        assert_eq!(layout.first_visible(px(-width - SHELF_GAP)), 1);
+        assert_eq!(layout.range(px(-width - SHELF_GAP), 8).start, 0);
     }
 
     #[test]
