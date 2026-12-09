@@ -554,7 +554,7 @@ pub struct PlayerStatus {
     pub source_transfer: Option<String>,
     pub video_aspect: Option<f64>,
     pub native_video_rect: Option<VideoRect>,
-    pub reported_output_transfer: Option<String>,
+    pub renderer_target_transfer: Option<String>,
     pub audio_label: Option<String>,
     pub subtitle_label: String,
     pub track_warning: Option<String>,
@@ -1654,7 +1654,7 @@ impl Player {
             native_video_rect: renderer.filter(|_| session.output.is_native())
                 .and_then(|mpv| mpv.text(c"android-video-rect"))
                 .and_then(|value| VideoRect::parse(&value)),
-            reported_output_transfer: renderer.and_then(|mpv| mpv.text(c"video-out-params/gamma")),
+            renderer_target_transfer: renderer.and_then(|mpv| mpv.text(c"video-target-params/gamma")),
             audio_label: request.audio_index.and_then(|index| {
                 request
                     .source

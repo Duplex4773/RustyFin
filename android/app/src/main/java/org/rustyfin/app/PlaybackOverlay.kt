@@ -759,9 +759,9 @@ private fun PlaybackSheet(
                             status?.let { playing ->
                                 val readout = listOfNotNull(
                                     playing.sourceTransfer?.let { "Source transfer · $it" },
-                                    playing.videoOutput?.let { "Video output · $it" },
+                                    playing.videoOutput?.let { "Renderer · $it" },
                                     playing.hardwareDecoder?.let { "Decoder · $it" },
-                                    playing.reportedOutputTransfer?.let { "Renderer transfer · $it" },
+                                    playing.rendererTargetTransfer?.let { "Renderer target transfer · $it" },
                                 )
                                 readout.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                                     style = MaterialTheme.typography.bodySmall, color = Secondary) }
