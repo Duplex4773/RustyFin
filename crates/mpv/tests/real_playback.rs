@@ -634,6 +634,22 @@ fn embedded_renderer_stays_responsive_and_finishes_without_an_audio_device() -> 
             .is_err()
     );
 
+    let defaults = [
+        c"sub-scale",
+        c"sub-border-style",
+        c"sub-back-color",
+        c"sub-ass-override",
+    ]
+    .map(|name| property_bytes(&player, name).map(|value| (name, value)));
+    player.adjust_subtitle_style(140, Some(60))?;
+    expect_property(&player, c"sub-border-style", b"background-box")?;
+    let scale = String::from_utf8(property_bytes(&player, c"sub-scale")?)?.parse::<f64>()?;
+    ensure!(
+        (scale - 1.4).abs() < 0.001,
+        "Live subtitle size did not apply"
+    );
+    player.set_numeric(rustyfin_mpv::NumericProperty::SubtitleDelay, 0.1)?;
+
     for (position, expected_cue) in [(fixture_media::SUBTITLE_SEEK_SECONDS, true), (11., false)] {
         player.seek_to(position)?;
         play_until(
@@ -647,6 +663,12 @@ fn embedded_renderer_stays_responsive_and_finishes_without_an_audio_device() -> 
         )?;
     }
 
+    player.adjust_subtitle_style(100, None)?;
+    for entry in defaults {
+        let (name, value) = entry?;
+        expect_property(&player, name, &value)?;
+    }
+    player.set_numeric(rustyfin_mpv::NumericProperty::SubtitleDelay, 0.)?;
     player.toggle()?;
     play_until(
         &mut player,

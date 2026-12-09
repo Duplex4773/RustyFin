@@ -155,6 +155,9 @@ struct ViewState {
     series_focus: SeriesFocus,
     detail_hero: ScrollHandle,
     chapter_start: Option<usize>,
+    season_segments: Option<(String, std::sync::Arc<Vec<Item>>)>,
+    segment_handles: std::cell::RefCell<Vec<FocusHandle>>,
+    reveal_episode: Option<String>,
     season_scroll: ScrollHandle,
     series_rows: ScrollHandle,
     next_episode_page: Option<(String, Vec<Item>)>,
@@ -224,6 +227,9 @@ impl ViewState {
             series_focus: SeriesFocus::Hero,
             detail_hero: ScrollHandle::new(),
             chapter_start: None,
+            season_segments: None,
+            segment_handles: Default::default(),
+            reveal_episode: None,
             season_scroll: ScrollHandle::new(),
             series_rows: ScrollHandle::new(),
             next_episode_page: None,
@@ -1390,6 +1396,7 @@ impl Library {
                     cx.notify();
                     return;
                 };
+                let previous_segments = self.state.season_segments.clone();
                 let known = self.state.seasons.clone();
                 let hydrate = self.state.page.is_none() && offset == 0 && known.is_empty();
                 let origin = item
@@ -1457,9 +1464,23 @@ impl Library {
                                 );
                             }
                         }
-                        Ok((page, seasons, season, item, target, start))
+                        let segments = season
+                            .as_ref()
+                            .filter(|_| {
+                                item.kind == "Series" && page.total_record_count > page.items.len()
+                            })
+                            .and_then(|id| {
+                                previous_segments.filter(|(old, _)| old == id).or_else(|| {
+                                    server
+                                        .season_episodes(&item.id, Some(id))
+                                        .ok()
+                                        .map(|episodes| (id.clone(), std::sync::Arc::new(episodes)))
+                                })
+                            });
+                        Ok((page, seasons, season, item, target, start, segments))
                     },
-                    move |s, (page, seasons, season, item, target, start), w, cx| {
+                    move |s, (page, seasons, season, item, target, start, segments), w, cx| {
+                        s.state.season_segments = segments;
                         s.state.screen = Screen::Detail(item, season);
                         s.state.seasons = seasons;
                         if let Screen::Detail(_, Some(id)) = &s.state.screen
@@ -1621,6 +1642,14 @@ impl Library {
         Self::receive_page(self, page, w, cx)
     }
     fn receive_page(&mut self, page: Page, _: &mut Window, _: &mut Context<Self>) -> Result<()> {
+        if let Some(id) = &self.state.reveal_episode {
+            if let Some(index) = page.items.iter().position(|ep| &ep.id == id) {
+                self.state.selection = index;
+                self.state.series_focus = SeriesFocus::Episodes;
+            } else {
+                self.state.reveal_episode = None;
+            }
+        }
         self.state.next_episode_page = None;
         self.state.page = Some(page);
         Ok(())
@@ -1647,6 +1676,7 @@ impl Library {
         }
         if matches!(&self.state.screen, Screen::Detail(i, _) if i.kind == "Series") {
             self.series_target_job = None;
+            self.state.season_segments = None;
             self.state.reload_series_target = true;
             self.state.series_target = None;
             self.home_dirty = true;
@@ -1809,6 +1839,8 @@ impl Library {
             let _ = player.zoom(self.controls.zoom);
             let _ = player.audio_delay(self.controls.delay);
             let _ = player.subtitle_delay(self.controls.subtitle_delay);
+            let style = self.controls.subtitle_style;
+            let _ = player.subtitle_style(style.size, style.opacity);
             self.menu_focus.entering.set(panel_open);
         }
         Ok(())
@@ -2221,6 +2253,8 @@ impl Library {
                             let _ = p.zoom(this.controls.zoom);
                             let _ = p.audio_delay(this.controls.delay);
                             let _ = p.subtitle_delay(this.controls.subtitle_delay);
+                            let style = this.controls.subtitle_style;
+                            let _ = p.subtitle_style(style.size, style.opacity);
                         }
                         Ok(())
                     }
@@ -2252,6 +2286,8 @@ impl Library {
                 let _ = p.zoom(self.controls.zoom);
                 let _ = p.audio_delay(self.controls.delay);
                 let _ = p.subtitle_delay(self.controls.subtitle_delay);
+                let style = self.controls.subtitle_style;
+                let _ = p.subtitle_style(style.size, style.opacity);
             }
         } else if request.route.native_profile().is_some()
             && let Some(output) = error.downcast_ref::<crate::player::SdrOutput>()

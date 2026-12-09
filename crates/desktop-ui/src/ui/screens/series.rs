@@ -355,6 +355,26 @@ fn technical_specs(episode: &Item, display_name: String) -> Option<Div> {
     )
 }
 
+fn season_episode_fill(
+    watched: bool,
+    position: u64,
+    runtime: Option<u64>,
+    percent: Option<f64>,
+) -> f32 {
+    if watched {
+        return 1.;
+    }
+    let ratio = match (position, runtime) {
+        (p, Some(n)) if p > 0 && n > 0 => p as f64 / n as f64,
+        _ => percent.filter(|v| v.is_finite()).unwrap_or(0.) / 100.,
+    };
+    if ratio > 0. || position > 0 {
+        (ratio as f32).clamp(0.04, 0.96)
+    } else {
+        0.
+    }
+}
+
 impl Library {
     fn mask_episode(&self, ep: &Item) -> bool {
         self.prefs.appearance.hide_unwatched_previews
@@ -372,6 +392,157 @@ impl Library {
         } else {
             ep.name.clone()
         }
+    }
+
+    fn season_progress(
+        &self,
+        episodes: &[Item],
+        season: Option<&str>,
+        width: f32,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let full = self
+            .state
+            .season_segments
+            .as_ref()
+            .filter(|(id, _)| Some(id.as_str()) == season);
+        let items = full.map_or(episodes, |(_, items)| items.as_slice());
+        let mut handles = self.state.segment_handles.borrow_mut();
+        handles.resize_with(items.len(), || cx.focus_handle().tab_stop(true));
+        let mut caption = String::from("Season progress");
+        let mut rail = div().flex().flex_wrap().gap(px(3.));
+        let per_line = items.len().min(((width / 22.) as usize).max(1));
+        let cell = ((width + 3.) / per_line.max(1) as f32 - 3.)
+            .min(64.)
+            .floor();
+        for (i, ep) in items.iter().enumerate() {
+            // Prefer the current page's refreshed watch state over the season index.
+            let ep = full
+                .and_then(|_| i.checked_sub(self.state.offset))
+                .and_then(|j| episodes.get(j))
+                .filter(|current| current.id == ep.id)
+                .unwrap_or(ep);
+            let ep = self
+                .state
+                .series_target
+                .as_ref()
+                .filter(|t| t.id == ep.id)
+                .unwrap_or(ep);
+            let id = ep.id.clone();
+            let index = if full.is_some() {
+                i
+            } else {
+                self.state.offset + i
+            };
+            let title = format!(
+                "Episode {} · {}",
+                ep.index_number
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| (index + 1).to_string()),
+                self.episode_display_name(ep)
+            );
+            let watched = ep.user_data.as_ref().and_then(|d| d.played) == Some(true);
+            let fraction = season_episode_fill(
+                watched,
+                ep.position(),
+                ep.run_time_ticks,
+                ep.user_data.as_ref().and_then(|d| d.played_percentage),
+            );
+            let state = if watched {
+                "Watched"
+            } else if fraction > 0. {
+                "In progress"
+            } else {
+                "Unwatched"
+            };
+            let name = format!("{title} · {state}");
+            let handle = &handles[i];
+            if handle.is_focused(w) {
+                caption = name.clone();
+            }
+            let segment = div()
+                .id(("season-progress", i))
+                .w(px(cell))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .rounded(px(3.))
+                .hover(|d| d.bg(rgba(0xffffff20)))
+                .focus_visible(|d| d.bg(rgba(0xffffff44)))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(8.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(rgba(0xffffff70))
+                        .when(fraction > 0., |d| {
+                            d.child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded(px(2.))
+                                    .bg(rgb(TEXT)),
+                            )
+                        }),
+                );
+            rail = rail.child(
+                accessibility::focus(
+                    accessibility::button(segment, name.clone(), Some(handle.clone()), false),
+                    handle,
+                )
+                .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
+                .on_click(
+                    cx.listener(move |s, _, w, cx| s.reveal_season_episode(index, &id, w, cx)),
+                )
+                .on_key_down({
+                    cx.listener(move |s, event: &KeyDownEvent, w, cx| {
+                        let next = match event.keystroke.key.as_str() {
+                            "left" => i.saturating_sub(1),
+                            "right" => i.saturating_add(1),
+                            _ => return,
+                        };
+                        if let Some(handle) = s.state.segment_handles.borrow().get(next) {
+                            handle.focus(w, cx);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    })
+                }),
+            );
+        }
+        div().mt_2().child(label(caption, 13., BODY)).child(rail)
+    }
+
+    fn reveal_season_episode(
+        &mut self,
+        index: usize,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.wheel_motion = None;
+        self.keyboard = true;
+        self.focus.focus(w, cx);
+        if let Some(i) = self
+            .state
+            .page
+            .as_ref()
+            .and_then(|page| page.items.iter().position(|ep| ep.id == id))
+        {
+            self.state.series_focus = SeriesFocus::Episodes;
+            self.state.selection = i;
+            self.state.reveal_row(i + 1, w);
+        } else {
+            let size = self.state.screen.page_size();
+            self.state.offset = index / size * size;
+            self.state.reveal_episode = Some(id.to_owned());
+            self.state.page = None;
+            self.load(w, cx);
+        }
+        cx.notify();
     }
 
     fn season_selector(&self, item: &Item, season: Option<&str>, cx: &mut Context<Self>) -> Div {
@@ -1192,7 +1363,28 @@ impl Library {
             .when_some(info, |d, info| {
                 d.child(div().w(px(sidebar_width(w))).child(info))
             });
+        let pending = self.state.reveal_episode.clone().filter(|id| {
+            episodes
+                .get(self.state.selection)
+                .is_some_and(|ep| &ep.id == id)
+        });
         let content = div()
+            .when_some(pending, |d, id| {
+                let view = cx.weak_entity();
+                d.on_children_prepainted(move |_, w, _| {
+                    let view = view.clone();
+                    let id = id.clone();
+                    w.on_next_frame(move |w, cx| {
+                        let _ = view.update(cx, |s, cx| {
+                            if s.state.reveal_episode.as_ref() == Some(&id) {
+                                s.state.reveal_episode = None;
+                                s.state.reveal_row(s.state.selection + 1, w);
+                                cx.notify();
+                            }
+                        });
+                    });
+                })
+            })
             .w_full()
             .flex()
             .flex_col()
@@ -1202,7 +1394,10 @@ impl Library {
             .child(
                 div()
                     .w(px(width))
-                    .child(self.season_selector(item, season, cx)),
+                    .child(self.season_selector(item, season, cx))
+                    .when(!episodes.is_empty(), |d| {
+                        d.child(self.season_progress(episodes, season, width, w, cx))
+                    }),
             )
             .when(spotlight.is_some() || placeholder, |d| d.child(layout))
             .child(rows)
@@ -1224,5 +1419,18 @@ impl Library {
                 .child(content)
                 .children(self.similar_section(w, cx)),
         )
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::season_episode_fill as fill;
+    #[test]
+    fn episode_fill_distinguishes_finished_partial_and_future() {
+        assert_eq!(fill(true, 0, None, None), 1.);
+        assert_eq!(fill(false, 0, Some(40), None), 0.);
+        assert_eq!(fill(false, 10, Some(40), None), 0.25);
+        assert_eq!(fill(false, 0, None, Some(50.)), 0.5);
+        assert!(fill(false, 40, Some(40), None) < 1.);
     }
 }

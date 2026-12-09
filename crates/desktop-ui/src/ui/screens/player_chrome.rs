@@ -3,7 +3,7 @@ use crate::jellyfin::Route;
 use crate::ui::playback::{EpisodeDirection, PlayerMenu};
 mod episode_transport;
 mod performance_overlay;
-mod playback_badges;
+pub(super) mod playback_badges;
 #[cfg(target_os = "linux")]
 mod poll_redraw;
 #[cfg(target_os = "linux")]
@@ -111,6 +111,16 @@ fn menu_bounds(
         _ => (width * 0.35).clamp(380., 460.),
     }
     .min((width - 2. * edge).max(1.));
+    if page == PlayerMenu::PlaybackDetails {
+        let top = EDGE + PLAYBACK_TITLE_MAX_HEIGHT + 8.;
+        return Bounds::new(
+            point(px(OSD_MARGIN_X), px(top)),
+            size(
+                px(panel_width),
+                px(preferred_height.min((height - CONTROLS_HEIGHT - top).max(1.))),
+            ),
+        );
+    }
     let left = width - edge - panel_width;
     let title_right = OSD_MARGIN_X + playback_title_width(width);
     let top = if title_visible && left < title_right + 8. {
@@ -331,6 +341,10 @@ impl Library {
     pub(in crate::ui) fn back_player_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.controls.menu == PlayerMenu::EpisodeSeasons {
             self.enter_player_menu(PlayerMenu::Episodes, cx);
+        } else if self.controls.menu == PlayerMenu::SubtitleSync
+            && self.menu_focus.origin == PlayerMenu::Subtitles
+        {
+            self.enter_player_menu(PlayerMenu::Subtitles, cx);
         } else if self.controls.menu == PlayerMenu::Settings
             || self.controls.menu == self.menu_focus.origin
         {
@@ -820,7 +834,12 @@ impl Library {
                 info = info.child(label(detail, 13., BODY).line_height(px(17.)).truncate());
             }
             if p.status.ready && p.status.video_presented {
-                info = info.child(playback_badges::strip(p));
+                info = info.child(playback_badges::strip(
+                    p,
+                    self.menu_focus.launcher(PlayerMenu::PlaybackDetails),
+                    p.panel_open && self.controls.menu == PlayerMenu::PlaybackDetails,
+                    cx,
+                ));
             }
             let status = if self.controls.remote_scrub {
                 Some("← → preview   Enter / A seek   Esc / B cancel")
@@ -1185,8 +1204,15 @@ impl Library {
                             .justify_center()
                             .child(
                                 outlined_text(text, |d| d.text_center().line_clamp(2))
-                                    .w_full()
-                                    .text_size(px(self.prefs.playback.subtitle_size as f32 * 0.8)),
+                                    .max_w(px(cw))
+                                    .when_some(
+                                        self.controls.subtitle_style.opacity,
+                                        |d, opacity| d.bg(rgba(u32::from(opacity) * 255 / 100)),
+                                    )
+                                    .text_size(px(self.prefs.playback.subtitle_size as f32
+                                        * 0.8
+                                        * f32::from(self.controls.subtitle_style.size)
+                                        / 100.)),
                             ),
                     );
                 }

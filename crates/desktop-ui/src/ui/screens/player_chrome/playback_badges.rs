@@ -97,10 +97,18 @@ fn badge(text: &str) -> Div {
         .border_color(rgba(0xffffff52))
 }
 
-pub(super) fn strip(p: &Player) -> impl IntoElement {
+struct Formats {
+    delivery: Delivery,
+    source_size: Option<String>,
+    source_range: Option<String>,
+    size: Option<String>,
+    range: Option<&'static str>,
+}
+
+fn formats(p: &Player) -> Formats {
     let request = &p.opening_request;
     let delivery = Delivery::for_session(request.server_tone_mapped(), p.local_file);
-    let (method, glyph, tint) = delivery.presentation();
+
     let track = request
         .source
         .media_streams
@@ -115,12 +123,73 @@ pub(super) fn strip(p: &Player) -> impl IntoElement {
         track,
         p.compositor_manages_video_colour(),
     );
+    Formats {
+        delivery,
+        source_size: resolution(VideoFormat::default(), track, Delivery::Direct),
+        source_range: track.and_then(Stream::range),
+        size,
+        range,
+    }
+}
+
+fn format_label(size: Option<&str>, range: Option<&str>) -> String {
+    let range = range.map(|r| if r == "DV" { "Dolby Vision" } else { r });
+    let text = [size, range]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        "Not reported".into()
+    } else {
+        text
+    }
+}
+
+pub(in crate::ui::screens) fn detail_rows(p: &Player) -> Vec<(&'static str, String)> {
+    let f = formats(p);
+    let source = format_label(f.source_size.as_deref(), f.source_range.as_deref());
+    let actual = format_label(f.size.as_deref(), f.range);
+    let mut rows = vec![
+        ("Source", source),
+        ("Playback", actual),
+        (
+            "Delivery",
+            match f.delivery {
+                Delivery::Direct => "Playing the original stream",
+                Delivery::Transcode => "Jellyfin is converting the stream",
+                Delivery::Local => "Playing the downloaded file",
+            }
+            .to_owned(),
+        ),
+    ];
+    if let Some(reason) = p.opening_request.transcode_reason_label() {
+        rows.push(("Reason", reason.to_owned()));
+    }
+    rows
+}
+
+pub(super) fn strip(
+    p: &Player,
+    focus: &FocusHandle,
+    active: bool,
+    cx: &mut Context<Library>,
+) -> impl IntoElement {
+    let request = &p.opening_request;
+    let Formats {
+        delivery,
+        size,
+        range,
+        source_range,
+        ..
+    } = formats(p);
+    let (method, glyph, tint) = delivery.presentation();
     let mut details = vec![method.to_owned()];
     details.extend(size.iter().cloned());
     if let Some(range) = range {
         details.push(if range == "DV" { "Dolby Vision" } else { range }.to_owned());
     }
-    if let Some(original) = track.and_then(Stream::range) {
+    if let Some(original) = source_range {
         if range != Some(original.as_str()) {
             details.push(format!("Source: {original}"));
         }
@@ -151,9 +220,24 @@ pub(super) fn strip(p: &Player) -> impl IntoElement {
         })
         .children(size.as_deref().map(badge))
         .children(range.map(badge));
-    accessibility::readable_text(row, "playback-badges", &description, false)
-        .id("playback-badges-tip")
-        .tooltip(move |w, cx| player_tooltip(Tooltip::new(description.clone())).build(w, cx))
+    let row = row
+        .id("playback-badges")
+        .cursor_pointer()
+        .rounded(px(4.))
+        .px(px(2.))
+        .hover(|d| d.bg(rgba(0xffffff22)))
+        .focus_visible(|d| d.bg(rgba(0xffffff40)));
+    accessibility::focus(
+        accessibility::button(
+            row,
+            format!("Playback details, {description}"),
+            Some(focus.clone()),
+            active,
+        ),
+        focus,
+    )
+    .on_click(cx.listener(|s, _, w, cx| s.toggle_player_menu(PlayerMenu::PlaybackDetails, w, cx)))
+    .tooltip(move |w, cx| player_tooltip(Tooltip::new(description.clone())).build(w, cx))
 }
 
 #[cfg(test)]

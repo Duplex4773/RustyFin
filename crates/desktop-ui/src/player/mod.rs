@@ -769,6 +769,13 @@ impl Player {
         }
     }
 
+    pub fn subtitle_style(&self, size: u16, opacity: Option<u8>) -> Result<()> {
+        if let Engine::Mpv(p) = &self.engine {
+            p.adjust_subtitle_style(size, opacity)?;
+        }
+        Ok(())
+    }
+
     pub fn subtitle_delay(&self, seconds: f64) -> Result<()> {
         if let Engine::Mpv(p) = &self.engine {
             p.set_numeric(NumericProperty::SubtitleDelay, seconds)?;

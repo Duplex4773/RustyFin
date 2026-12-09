@@ -21,6 +21,7 @@ pub(super) enum PlayerMenu {
     AudioOutput,
     AudioSync,
     SubtitleSync,
+    PlaybackDetails,
     Audio,
     Subtitles,
     Chapters,
@@ -40,7 +41,7 @@ pub(super) struct MenuFocus {
     pub scope: FocusHandle,
     pub current: FocusHandle,
     pub close: FocusHandle,
-    launchers: [FocusHandle; 4],
+    launchers: [FocusHandle; 5],
     pub volume: FocusHandle,
     pub timeline: FocusHandle,
     pub play_pause: FocusHandle,
@@ -85,6 +86,7 @@ impl MenuFocus {
             PlayerMenu::Subtitles => 1,
             PlayerMenu::Audio => 2,
             PlayerMenu::Episodes => 3,
+            PlayerMenu::PlaybackDetails => 4,
             _ => 0,
         }]
     }
@@ -127,6 +129,21 @@ impl SeekRail {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct SubtitleStyleAdjustment {
+    pub size: u16,
+    pub opacity: Option<u8>,
+}
+
+impl Default for SubtitleStyleAdjustment {
+    fn default() -> Self {
+        Self {
+            size: 100,
+            opacity: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Controls {
     pub segments: Vec<Segment>,
@@ -150,6 +167,7 @@ pub(super) struct Controls {
     pub zoom: f64,
     pub delay: f64,
     pub subtitle_delay: f64,
+    pub subtitle_style: SubtitleStyleAdjustment,
     pub menu: PlayerMenu,
     pub menu_page_motion: Option<(Instant, f32)>,
     pub menu_revealed_at: Option<Instant>,
@@ -913,6 +931,7 @@ impl Library {
         self.controls.zoom = 1.;
         self.controls.delay = 0.;
         self.controls.subtitle_delay = 0.;
+        self.controls.subtitle_style = Default::default();
         self.controls.menu = PlayerMenu::Settings;
         self.start_player(prepared.request, w, cx)
     }
@@ -1178,7 +1197,12 @@ impl Library {
             player.caption_height = if player.mpv() || self.controls.captions.is_empty() {
                 0.
             } else {
-                (self.prefs.playback.subtitle_size as f32 * 1.7 + 12.).max(52.)
+                (self.prefs.playback.subtitle_size as f32
+                    * f32::from(self.controls.subtitle_style.size)
+                    / 100.
+                    * 1.7
+                    + 12.)
+                    .max(52.)
             };
         }
     }
@@ -1476,6 +1500,7 @@ impl Library {
                     s.controls.delay,
                     s.controls.subtitle_delay,
                 );
+                let subtitle_style = s.controls.subtitle_style;
                 s.release_player();
                 s.controls.retry_failed_adaptation = matches!(change, StreamChange::Adaptive(_));
                 s.play_prepared(prepared, w, cx)?;
@@ -1483,6 +1508,10 @@ impl Library {
                     p.panel_open = open;
                     s.controls.menu = menu;
                     s.menu_focus.entering.set(open);
+                    if p.subtitle_delay(subtitle_delay).is_ok() { s.controls.subtitle_delay = subtitle_delay; }
+                    if p.subtitle_style(subtitle_style.size, subtitle_style.opacity).is_ok() {
+                        s.controls.subtitle_style = subtitle_style;
+                    }
                     if matches!(change, StreamChange::Quality(_) | StreamChange::Adaptive(_)) {
                         if p.speed(speed).is_ok() {
                             s.controls.speed = speed;
@@ -1493,11 +1522,10 @@ impl Library {
                         if p.audio_delay(delay).is_ok() {
                             s.controls.delay = delay;
                         }
-                        if p.subtitle_delay(subtitle_delay).is_ok() {
-                            s.controls.subtitle_delay = subtitle_delay;
-                        }
+                        s.update_caption_height();
                         return Ok(());
                     }
+                    s.update_caption_height();
                     preferences::save(
                         &preferences::item_path(&destination.profile_path()?, &id),
                         &choice,

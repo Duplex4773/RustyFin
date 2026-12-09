@@ -53,7 +53,8 @@ impl PlayerMenu {
             Timer => "Sleep Timer",
             AudioOutput => "Audio output",
             AudioSync => "Audio Sync",
-            SubtitleSync => "Subtitle Sync",
+            SubtitleSync => "Adjust subtitles",
+            PlaybackDetails => "Playback details",
             Audio => "Audio Tracks",
             Subtitles => "Subtitles",
             Chapters => "Chapters",
@@ -77,7 +78,7 @@ impl PlayerMenu {
             Chapters => "\u{e8fd}",
             Episodes | EpisodeSeasons => "\u{e8fd}",
             Queue => "\u{e8ef}",
-            Info => "\u{e946}",
+            PlaybackDetails | Info => "\u{e946}",
         }
     }
 }
@@ -567,6 +568,12 @@ impl Library {
                 }
             }
         }
+        if !audio && !p.audio_only {
+            rows.push(
+                self.navigate_setting(SubtitleSync, "", cx)
+                    .into_any_element(),
+            );
+        }
         if self.downloads.playing.is_none()
             && self
                 .playing
@@ -583,6 +590,185 @@ impl Library {
                     .into_any_element(),
             );
         }
+        rows
+    }
+
+    fn live_readout(id: &'static str, name: &str, value: String) -> Div {
+        accessibility::readable_text(
+            readout(name, value.clone()).py_0(),
+            id,
+            &format!("{name}, {value}"),
+            false,
+        )
+    }
+
+    fn subtitle_step(id: &'static str, name: &'static str, symbol: &'static str) -> Stateful<Div> {
+        let button = div()
+            .id(id)
+            .size(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .rounded_md()
+            .bg(rgba(0xffffff12))
+            .hover(|d| d.bg(rgba(0xffffff28)))
+            .focus_visible(|d| d.bg(rgb(ACTIVE)))
+            .child(label(symbol, 18., TEXT));
+        tip(button, name)
+    }
+
+    fn subtitle_adjustment_rows(&self, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let req = &p.opening_request;
+        if req.server_tone_mapped()
+            && req.subtitle_index.is_some_and(|i| i >= 0)
+            && req.external_subtitle.is_none()
+        {
+            return vec![
+                readout(
+                    "Subtitles",
+                    "Jellyfin renders these subtitles into the picture.",
+                )
+                .into_any_element(),
+            ];
+        }
+        let bitmap = self
+            .controls
+            .choice
+            .subtitle
+            .or(req.subtitle_index)
+            .or(req.source.default_subtitle_stream_index)
+            .is_some_and(|index| {
+                req.source
+                    .media_streams
+                    .iter()
+                    .flatten()
+                    .any(|t| t.index == Some(index) && t.bitmap_subtitle())
+            });
+        let style = self.controls.subtitle_style;
+        let mut rows = Vec::new();
+        let timing = self.controls.subtitle_delay;
+        let mut row =
+            Self::live_readout("live-subtitle-timing", "Timing", format!("{timing:+.1} s"));
+        for (id, name, step) in [
+            ("sub-earlier", "Earlier by 0.1 s", -1),
+            ("sub-later", "Later by 0.1 s", 1),
+        ] {
+            row = row.child(
+                Self::subtitle_step(id, name, if step < 0 { "−" } else { "+" }).on_click(
+                    cx.listener(move |s, _, _, cx| {
+                        let value =
+                            ((s.controls.subtitle_delay * 10.).round() + f64::from(step)) / 10.;
+                        if let Some(p) = &s.player {
+                            match p.subtitle_delay(value) {
+                                Ok(()) => {
+                                    s.controls.subtitle_delay = value;
+                                    s.controls.warning.clear();
+                                }
+                                Err(e) => s.controls.warning = e.to_string(),
+                            }
+                        }
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        rows.push(row.into_any_element());
+        if bitmap {
+            rows.push(readout("Style", "This track uses subtitle images.").into_any_element());
+        } else {
+            for (size, title, value, options) in [
+                (
+                    true,
+                    "Text size",
+                    format!("{}%", style.size),
+                    [
+                        ("sub-smaller", "Smaller text", -10i16),
+                        ("sub-larger", "Larger text", 10),
+                    ],
+                ),
+                (
+                    false,
+                    "Background",
+                    style
+                        .opacity
+                        .map_or_else(|| "Track default".to_owned(), |v| format!("{v}%")),
+                    [
+                        ("sub-lighter", "Less opaque", -10),
+                        ("sub-darker", "More opaque", 10),
+                    ],
+                ),
+            ] {
+                let mut row = Self::live_readout(
+                    if size {
+                        "live-subtitle-size"
+                    } else {
+                        "live-subtitle-background"
+                    },
+                    title,
+                    value,
+                );
+                for (id, name, delta) in options {
+                    row = row.child(
+                        Self::subtitle_step(id, name, if delta < 0 { "−" } else { "+" }).on_click(
+                            cx.listener(move |s, _, _, cx| {
+                                let mut next = s.controls.subtitle_style;
+                                if size {
+                                    next.size = (next.size as i16 + delta).clamp(50, 200) as u16;
+                                } else {
+                                    next.opacity = Some(
+                                        (i16::from(next.opacity.unwrap_or(0)) + delta).clamp(0, 100)
+                                            as u8,
+                                    );
+                                }
+                                if let Some(p) = &s.player {
+                                    match p.subtitle_style(next.size, next.opacity) {
+                                        Ok(()) => {
+                                            s.controls.subtitle_style = next;
+                                            s.update_caption_height();
+                                            s.controls.warning.clear();
+                                        }
+                                        Err(e) => {
+                                            let _ = p.subtitle_style(
+                                                s.controls.subtitle_style.size,
+                                                s.controls.subtitle_style.opacity,
+                                            );
+                                            s.controls.warning = e.to_string();
+                                        }
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                rows.push(row.into_any_element());
+            }
+        }
+        rows.push(
+            action("reset-live-subtitles", "Reset subtitle adjustments", None)
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(p) = &s.player {
+                        match p
+                            .subtitle_style(100, None)
+                            .and_then(|_| p.subtitle_delay(0.))
+                        {
+                            Ok(()) => {
+                                s.controls.subtitle_style = Default::default();
+                                s.update_caption_height();
+                                s.controls.subtitle_delay = 0.;
+                                s.controls.warning.clear();
+                            }
+                            Err(e) => s.controls.warning = e.to_string(),
+                        }
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
         rows
     }
 
@@ -696,13 +882,21 @@ impl Library {
                     .into_any_element()
             })
             .collect(),
-            AudioSync | SubtitleSync => {
-                let sub = page == SubtitleSync;
-                let current = if sub {
-                    self.controls.subtitle_delay
-                } else {
-                    self.controls.delay
-                };
+            PlaybackDetails => super::player_chrome::playback_badges::detail_rows(p)
+                .into_iter()
+                .map(|(name, value)| {
+                    accessibility::readable_text(
+                        readout(name, value.clone()),
+                        name,
+                        &format!("{name}, {value}"),
+                        false,
+                    )
+                    .into_any_element()
+                })
+                .collect(),
+            SubtitleSync => self.subtitle_adjustment_rows(p, cx),
+            AudioSync => {
+                let current = self.controls.delay;
                 let mut rows = vec![
                     readout("Offset", format!("{:+.0} ms", current * 1000.)).into_any_element(),
                 ];
@@ -715,18 +909,9 @@ impl Library {
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 let v = if delta == 0. { 0. } else { current + delta };
                                 if let Some(p) = &s.player {
-                                    let result = if sub {
-                                        p.subtitle_delay(v)
-                                    } else {
-                                        p.audio_delay(v)
-                                    };
-                                    match result {
+                                    match p.audio_delay(v) {
                                         Ok(()) => {
-                                            if sub {
-                                                s.controls.subtitle_delay = v;
-                                            } else {
-                                                s.controls.delay = v;
-                                            }
+                                            s.controls.delay = v;
                                             s.controls.warning.clear();
                                         }
                                         Err(e) => s.controls.warning = e.to_string(),
@@ -1075,7 +1260,7 @@ impl Library {
                         && s.controls.menu == page
                     {
                         let focus = &s.menu_focus;
-                        if page == Info {
+                        if matches!(page, Info | PlaybackDetails) {
                             focus.close.focus(w, cx);
                         } else if focus.selected.get() {
                             focus.current.focus(w, cx);
