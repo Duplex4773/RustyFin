@@ -296,6 +296,28 @@ fn serve(
         }
         ["Items"] => page(vec![item(prefix, "film"), item(prefix, "series")]),
         ["Shows", "series", "Seasons"] => page(vec![item(prefix, "season-1")]),
+        ["Shows", "series", "Episodes"]
+            if query("seasonId").as_deref() == Some("season-with-missing") =>
+        {
+            let offset = query("startIndex")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let limit = query("limit")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(usize::MAX);
+            let show_missing = query("isMissing").as_deref() != Some("false");
+            let ids = (1..=38).filter(|&n| show_missing || n != 2);
+            json!({
+                "TotalRecordCount": ids.clone().count(),
+                "Items": ids.skip(offset).take(limit).map(|n| json!({
+                    "Id": format!("season-episode-{n}"),
+                    "Name": format!("Episode {n}"),
+                    "Type": "Episode",
+                    "IndexNumber": n,
+                    "IsMissing": n == 2,
+                })).collect::<Vec<_>>(),
+            })
+        }
         ["Shows", "series", "Episodes"] if query("seasonId").is_some_and(|id| id != "season-1") => {
             page(vec![])
         }

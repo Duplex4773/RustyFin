@@ -420,6 +420,34 @@ fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Res
 }
 
 #[test]
+fn season_index_matches_episode_pages_when_missing_episodes_are_visible() -> Result<()> {
+    use rustyfin_core::jellyfin::PAGE_SIZE;
+
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let server = fixture_login(&fixture, root.path(), "west")?;
+    let series = server.item("series")?;
+    let season = "season-with-missing";
+    let index = server.season_episode_index(&series.id, season)?;
+    let first = server.children(&series, Some(season), 0)?;
+    let second = server.children(&series, Some(season), PAGE_SIZE)?;
+
+    assert_eq!(index.len(), 38);
+    assert_eq!(index[1].id, "season-episode-2");
+    assert_eq!(index[PAGE_SIZE].id, "season-episode-37");
+    assert!(
+        index
+            .iter()
+            .map(|ep| &ep.id)
+            .eq(first.items.iter().chain(&second.items).map(|ep| &ep.id))
+    );
+    let playable = server.season_episodes(&series.id, Some(season))?;
+    assert_eq!(playable.len(), 37);
+    assert_eq!(playable[1].id, "season-episode-3");
+    Ok(())
+}
+
+#[test]
 fn collection_lineup_orders_all_pages_and_keeps_account_progress() -> Result<()> {
     let fixture = Fixture::start()?;
     let root = tempfile::tempdir()?;

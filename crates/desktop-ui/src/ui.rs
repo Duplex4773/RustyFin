@@ -1472,7 +1472,7 @@ impl Library {
                             .and_then(|id| {
                                 previous_segments.filter(|(old, _)| old == id).or_else(|| {
                                     server
-                                        .season_episodes(&item.id, Some(id))
+                                        .season_episode_index(&item.id, id)
                                         .ok()
                                         .map(|episodes| (id.clone(), std::sync::Arc::new(episodes)))
                                 })

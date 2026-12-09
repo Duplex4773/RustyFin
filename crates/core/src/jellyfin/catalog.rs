@@ -1033,16 +1033,33 @@ impl Server {
     }
 
     pub fn season_episodes(&self, series: &str, season: Option<&str>) -> Result<Vec<Item>> {
+        self.season_episode_items(series, season, true)
+    }
+
+    /// Read the season in the same order and with the same membership as `children`.
+    pub fn season_episode_index(&self, series: &str, season: &str) -> Result<Vec<Item>> {
+        self.season_episode_items(series, Some(season), false)
+    }
+
+    fn season_episode_items(
+        &self,
+        series: &str,
+        season: Option<&str>,
+        exclude_missing: bool,
+    ) -> Result<Vec<Item>> {
         let user = self.user_id()?;
         let mut items = Vec::new();
         loop {
-            let page: Page = read(self.episode_request(series, season).query(&[
+            let mut request = self.episode_request(series, season).query(&[
                 ("userId", user),
-                ("isMissing", "false"),
                 ("fields", "Overview"),
                 ("startIndex", &items.len().to_string()),
                 ("limit", &PAGE_SIZE.to_string()),
-            ]))?;
+            ]);
+            if exclude_missing {
+                request = request.query(&[("isMissing", "false")]);
+            }
+            let page: Page = read(request)?;
             let last = page.items.is_empty();
             items.extend(page.items);
             if last || items.len() >= page.total_record_count {
