@@ -1,8 +1,9 @@
 use super::*;
-use crate::jellyfin::{HdrSource, Route, Source};
+use crate::jellyfin::Route;
 use crate::ui::playback::{EpisodeDirection, PlayerMenu};
 mod episode_transport;
 mod performance_overlay;
+mod playback_badges;
 #[cfg(target_os = "linux")]
 mod poll_redraw;
 #[cfg(target_os = "linux")]
@@ -24,7 +25,7 @@ const MENU_REVEAL: f32 = 0.18;
 const MENU_DISMISS: f32 = 0.13;
 const PLAYBACK_TITLE_MAX_WIDTH: f32 = 700.;
 // Three metadata lines, an optional status line and the card's vertical padding.
-const PLAYBACK_TITLE_MAX_HEIGHT: f32 = 84.;
+const PLAYBACK_TITLE_MAX_HEIGHT: f32 = 88.;
 
 #[cfg(target_os = "linux")]
 fn buffering_notice_visible(status: &crate::player::Status) -> bool {
@@ -178,48 +179,6 @@ fn osd_glass(panel: Div, p: &Player, fill: u32) -> Div {
     video_overlay_surface(panel, p, fill)
         .rounded(px(OSD_RADIUS))
         .backdrop_blur(px(8.))
-}
-
-fn playback_range(route: &Route, source: &Source) -> Option<String> {
-    Some(
-        match route {
-            Route::ServerSdr => "SDR",
-            Route::Sdr {
-                source: HdrSource::DolbyVision | HdrSource::Profile7 { .. },
-                ..
-            } => "SDR (Dolby Vision tone-mapped)",
-            Route::Sdr { .. } => "SDR (HDR tone-mapped)",
-            Route::Dolby(_) | Route::Mel81 => "Dolby Vision",
-            Route::MpvDolby | Route::MpvProfile7 { .. } => "HDR (from Dolby Vision)",
-            Route::FelHdr10 | Route::MelHdr10 => "HDR10 (base layer)",
-            Route::Profile7 => return None,
-            Route::Mpv => {
-                let video = source
-                    .media_streams
-                    .iter()
-                    .flatten()
-                    .find(|track| track.kind == "Video" && !track.is_attached_pic)?;
-                if let Some(range) = video.range().filter(|range| {
-                    range.starts_with("HDR") || matches!(range.as_str(), "SDR" | "HLG" | "PQ")
-                }) {
-                    return Some(range);
-                }
-                if source.has_hdr_video() {
-                    "HDR"
-                } else if video.color_transfer.as_deref().is_some_and(|transfer| {
-                    matches!(
-                        transfer,
-                        "bt709" | "bt.709" | "srgb" | "iec61966-2-1" | "smpte170m"
-                    )
-                }) {
-                    "SDR"
-                } else {
-                    return None;
-                }
-            }
-        }
-        .into(),
-    )
 }
 
 fn dock_backdrop_blur() -> bool {
@@ -861,17 +820,7 @@ impl Library {
                 info = info.child(label(detail, 13., BODY).line_height(px(17.)).truncate());
             }
             if p.status.ready && p.status.video_presented {
-                let request = &p.opening_request;
-                let method = if request.server_tone_mapped() {
-                    "Jellyfin transcode"
-                } else if p.local_file {
-                    "Local file"
-                } else {
-                    "Direct Play"
-                };
-                let format = playback_range(&request.route, &request.source)
-                    .map_or_else(|| method.to_owned(), |range| format!("{method} · {range}"));
-                info = info.child(label(format, 12., BODY).line_height(px(16.)).truncate());
+                info = info.child(playback_badges::strip(p));
             }
             let status = if self.controls.remote_scrub {
                 Some("← → preview   Enter / A seek   Esc / B cancel")
@@ -1564,10 +1513,7 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CONTROLS_HEIGHT, EDGE, HdrSource, PLAYBACK_TITLE_MAX_HEIGHT, PlayerMenu, Route, Source,
-        menu_bounds, playback_range, px,
-    };
+    use super::{CONTROLS_HEIGHT, EDGE, PLAYBACK_TITLE_MAX_HEIGHT, PlayerMenu, menu_bounds, px};
 
     #[test]
     fn tall_playback_panels_clear_the_title_in_narrow_windows() {
@@ -1580,41 +1526,5 @@ mod tests {
             assert_eq!(wide.top(), px(16.));
             assert_eq!(wide.bottom(), bottom);
         }
-    }
-
-    #[test]
-    fn range_label_uses_the_playback_route_before_the_source_format() {
-        let source: Source = serde_json::from_value(serde_json::json!({
-            "MediaStreams": [{"Type": "Video", "VideoRangeType": "HDR10"}]
-        }))
-        .unwrap();
-        assert_eq!(
-            playback_range(&Route::Mpv, &source).as_deref(),
-            Some("HDR10")
-        );
-        assert_eq!(
-            playback_range(&Route::ServerSdr, &source).as_deref(),
-            Some("SDR")
-        );
-        assert_eq!(
-            playback_range(&Route::Dolby("dvhe.08".into()), &source).as_deref(),
-            Some("Dolby Vision")
-        );
-        assert_eq!(
-            playback_range(&Route::MpvProfile7 { fel: true }, &source).as_deref(),
-            Some("HDR (from Dolby Vision)")
-        );
-        assert_eq!(
-            playback_range(
-                &Route::Sdr {
-                    source: HdrSource::DolbyVision,
-                    hdr_available: true
-                },
-                &source
-            )
-            .as_deref(),
-            Some("SDR (Dolby Vision tone-mapped)")
-        );
-        assert_eq!(playback_range(&Route::Mpv, &Source::default()), None);
     }
 }

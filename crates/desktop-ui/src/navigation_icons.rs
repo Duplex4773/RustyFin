@@ -33,6 +33,24 @@ macro_rules! glyph {
 
 const ICONS: &[(&str, &str)] = &[
     (
+        "playback/direct",
+        glyph!(
+            r#"<path d="M3 12h13m-5-5 5 5-5 5m10-13v16" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "playback/transcode",
+        glyph!(
+            r#"<path d="M3 6h3c4 0 6 12 11 12h4m-3-3 3 3-3 3M3 18h3c2 0 3-2 4-4m4-5c1-2 2-3 4-3h3m-3-3 3 3-3 3" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "playback/local",
+        glyph!(
+            r#"<path d="m3 13 3-8h12l3 8v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zm0 0h18m-5 3h2" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
         "connection/link",
         glyph!(
             r#"<path d="M10 8H7a4 4 0 0 0 0 8h3m4-8h3a4 4 0 0 1 0 8h-3m-6-4h8" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"/>"#
@@ -233,6 +251,7 @@ mod tests {
         for (name, svg) in ICONS.iter().filter(|(name, _)| {
             name.starts_with("nav/")
                 || name.starts_with("window/")
+                || name.starts_with("playback/")
                 || *name == "icons/chevron-right.svg"
         }) {
             // Oversample the paths so subpixel coverage at the normal icon size

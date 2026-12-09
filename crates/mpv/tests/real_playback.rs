@@ -890,6 +890,20 @@ fn artcnn_presets_render_on_startup_and_after_live_switches() -> Result<()> {
                     .iter()
                     .all(|pass| pass.description.contains(preset.label()))
             {
+                // The badge uses decoded dimensions, even when an upscaler is active.
+                let format = status.video_format;
+                assert!(format.width > 0 && format.height > 0);
+                expect_property(
+                    &player,
+                    c"video-params/w",
+                    format.width.to_string().as_bytes(),
+                )?;
+                expect_property(
+                    &player,
+                    c"video-params/h",
+                    format.height.to_string().as_bytes(),
+                )?;
+                assert_eq!(format.input, Some(rustyfin_mpv::Transfer::Sdr));
                 break;
             }
             ensure!(

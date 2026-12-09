@@ -29,7 +29,7 @@ const PROPERTIES: &[(&CStr, c_int)] = &[
     (c"video-out-params/rotate", FORMAT_DOUBLE),
 ];
 
-type Observe = unsafe extern "C" fn(Handle, u64, *const c_char, c_int) -> c_int;
+pub(super) type Observe = unsafe extern "C" fn(Handle, u64, *const c_char, c_int) -> c_int;
 
 #[derive(Default)]
 pub(super) struct Tracks {

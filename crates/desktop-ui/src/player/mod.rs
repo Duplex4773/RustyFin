@@ -545,6 +545,18 @@ impl Player {
         self.wake_controls();
     }
 
+    pub(crate) fn compositor_manages_video_colour(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let Engine::Mpv(mpv) = &self.engine;
+            mpv.raw_wayland_output()
+        }
+        #[cfg(windows)]
+        {
+            false
+        }
+    }
+
     pub(crate) fn native_dolby(&self) -> bool {
         #[cfg(windows)]
         return matches!(&self.engine, Engine::Native(_));

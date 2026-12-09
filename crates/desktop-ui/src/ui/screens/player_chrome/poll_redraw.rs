@@ -19,6 +19,7 @@ pub(in crate::ui) struct PollRedraw {
 struct Overlay {
     ready: bool,
     presented: bool,
+    format: Option<rustyfin_mpv::VideoFormat>,
     paused: bool,
     buffering_notice: bool,
     volume: Option<f64>,
@@ -133,6 +134,7 @@ impl PollRedraw {
         let overlay = Overlay {
             ready: status.ready,
             presented: status.video_presented,
+            format: dock.then_some(status.video_format),
             paused: status.paused,
             buffering_notice: !mini && buffering_notice_visible(status),
             volume: dock.then_some(p.pcm_volume).flatten(),

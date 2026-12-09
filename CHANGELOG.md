@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.119 - 2026-12-09
+
+- Show playback route icons, stream resolution and dynamic-range badges beneath the desktop player title. Highlight Jellyfin transcoding and identify downloaded playback.
+
 ## 0.1.118 - 2026-12-09
 
 - Restore the desktop ArtCNN C4F32 upscaler and shorten shader compilation for ArtCNN C4F16 and C4F16 DS when starting playback or switching presets.

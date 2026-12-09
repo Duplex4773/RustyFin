@@ -164,6 +164,7 @@ pub struct Native {
     resume: f64,
     started: bool,
     first_frame_ready: bool,
+    video_format: rustyfin_mpv::VideoFormat,
     video_presented: bool,
     start_paused: bool,
     source: Option<LocalSource>,
@@ -307,6 +308,7 @@ impl Native {
                 resume,
                 started: false,
                 first_frame_ready: false,
+                video_format: Default::default(),
                 video_presented: false,
                 start_paused: false,
                 source,
@@ -458,6 +460,18 @@ impl Native {
                     return Err(OutputLost::BitstreamFailed.into());
                 }
             }
+            if self.video_presented && self.video_format.width == 0 {
+                let (mut width, mut height) = (0, 0);
+                if self
+                    .engine
+                    .GetNativeVideoSize(Some(&mut width), Some(&mut height))
+                    .is_ok()
+                    && height > 0
+                {
+                    self.video_format.width = width;
+                    self.video_format.height = height;
+                }
+            }
             let ranges = self.buffered_ranges(position);
             let buffered_end = ranges
                 .iter()
@@ -466,6 +480,7 @@ impl Native {
             Ok(Status {
                 ready: self.started && self.video_presented,
                 video_presented: self.video_presented,
+                video_format: self.video_format,
                 position,
                 duration: self.engine.GetDuration(),
                 buffered_end,

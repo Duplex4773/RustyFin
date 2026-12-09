@@ -22,27 +22,7 @@ impl Stream {
     fn resolution(&self) -> Option<String> {
         let width = self.width.unwrap_or(0);
         let height = self.height.unwrap_or(0);
-        // Width also identifies cinema crops such as 3840 × 1600.
-        let scan = if self.is_interlaced == Some(true) {
-            'i'
-        } else {
-            'p'
-        };
-        if width >= 7600 || height >= 4320 {
-            Some("8K".into())
-        } else if width >= 3800 || height >= 2160 {
-            Some("4K".into())
-        } else if height >= 1440 {
-            Some(format!("{height}{scan}"))
-        } else if width >= 1900 || height == 1080 {
-            Some(format!("1080{scan}"))
-        } else if (width == 1280 && height <= 720) || height == 720 {
-            Some(format!("720{scan}"))
-        } else if height > 0 {
-            Some(format!("{height}{scan}"))
-        } else {
-            None
-        }
+        resolution_label(width, height, self.is_interlaced == Some(true))
     }
 
     pub fn range(&self) -> Option<String> {
@@ -70,6 +50,27 @@ impl Stream {
             "AV01" => Some("AV1".into()),
             _ => Some(codec),
         }
+    }
+}
+
+/// Compact label for the encoded dimensions of a video stream.
+pub fn resolution_label(width: u32, height: u32, interlaced: bool) -> Option<String> {
+    // Width also identifies cinema crops such as 3840 × 1600.
+    let scan = if interlaced { 'i' } else { 'p' };
+    if width >= 7600 || height >= 4320 {
+        Some("8K".into())
+    } else if width >= 3800 || height >= 2160 {
+        Some("4K".into())
+    } else if height >= 1440 {
+        Some(format!("{height}{scan}"))
+    } else if width >= 1900 || height == 1080 {
+        Some(format!("1080{scan}"))
+    } else if (width == 1280 && height <= 720) || height == 720 {
+        Some(format!("720{scan}"))
+    } else if height > 0 {
+        Some(format!("{height}{scan}"))
+    } else {
+        None
     }
 }
 

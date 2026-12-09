@@ -13,6 +13,7 @@ use libloading::Library;
 pub struct Status {
     pub ready: bool,
     pub video_presented: bool,
+    pub video_format: VideoFormat,
     pub paused: bool,
     pub buffering: bool,
     pub seeking: bool,
@@ -33,9 +34,11 @@ mod observed;
 mod open_failure;
 mod rtx;
 mod scaling;
+mod video_format;
 use diagnostics::RenderPasses;
 pub use diagnostics::{ShaderPass, ShaderStatus};
 use hardware_startup::HardwareStartup;
+pub use video_format::{Transfer, VideoFormat};
 pub mod render;
 pub use commands::NumericProperty;
 pub use metrics::Metric;
@@ -293,6 +296,7 @@ pub struct Mpv {
     loaded: bool,
     transcode_http_error: Option<u16>,
     observed: Option<ObservedPlayback>,
+    video_format: VideoFormat,
     video_presented: bool,
     hardware_video_required: bool,
     hardware_video_seen: bool,
@@ -438,6 +442,7 @@ impl Mpv {
                 loaded: false,
                 transcode_http_error: None,
                 observed: None,
+                video_format: VideoFormat::default(),
                 video_presented: false,
                 hardware_video_required,
                 hardware_video_seen: false,
@@ -692,6 +697,9 @@ impl Mpv {
                 }
             }
             check(initialize(handle.as_ptr())).context("Starting mpv")?;
+            if !request.audio_only {
+                VideoFormat::observe(handle.as_ptr(), &player.render_lease.library)?;
+            }
             if embedded {
                 player.observed = Some(ObservedPlayback::register(
                     handle.as_ptr(),
@@ -1132,6 +1140,7 @@ impl Mpv {
                         }
                     }
                     EVENT_PROPERTY_CHANGE => {
+                        self.video_format.update(e);
                         if let Some(observed) = &mut self.observed {
                             observed.property_changed(e);
                         }
@@ -1273,6 +1282,7 @@ impl Mpv {
                 && self.route_notice_ready()
                 && video_ready,
             video_presented: self.video_presented && video_ready,
+            video_format: self.video_format,
             position: self.number(c"time-pos"),
             duration: self.number(c"duration"),
             buffered_end: self.number(c"demuxer-cache-time"),

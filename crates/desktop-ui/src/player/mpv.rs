@@ -283,6 +283,11 @@ impl Mpv {
             .map_or_else(|| "mpv".into(), video::Video::label)
     }
     #[cfg(target_os = "linux")]
+    pub(super) fn raw_wayland_output(&self) -> bool {
+        self.uses_direct_wayland() && !self.wayland_shaders
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn route_notice(&self, request: &PlayRequest) -> Option<&'static str> {
         if self.wayland_shaders && matches!(request.route, crate::jellyfin::Route::Sdr { .. }) {
             return Some("Wayland GPU shaders · SDR output");
