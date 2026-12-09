@@ -1,7 +1,8 @@
 package org.rustyfin.app
 
 import android.graphics.Bitmap
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -108,6 +109,7 @@ internal fun PlaybackOverlay(
     displayHdr: String?,
     compactPictureHeight: Dp?,
     onToggleFullscreen: () -> Unit,
+    onSaveFrame: () -> Unit,
 ) {
     val fullscreen = compactPictureHeight == null
     val status = model.status
@@ -155,7 +157,15 @@ internal fun PlaybackOverlay(
         }
     }
 
-    BackHandler(enabled = pane != null || locked) { goBack() }
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    PredictiveBackHandler(enabled = pane != null || locked) { gesture ->
+        try {
+            gesture.collect { backProgress = it.progress }
+            goBack()
+        } finally {
+            backProgress = 0f
+        }
+    }
     LaunchedEffect(title.key) {
         if (pane == PlayerPane.EPISODES) model.loadPlaybackEpisodes()
     }
@@ -257,7 +267,7 @@ internal fun PlaybackOverlay(
                     if (commit && draft != null && abs(draft.position - draft.start) > 0.4) model.seek(draft.position)
                     pictureScrub = null
                 },
-                onZoom = if (fullscreen && !model.nativePlayback && status?.playing == true) { factor ->
+                onZoom = if (fullscreen && status?.playing == true) { factor ->
                     val zoom = ((zoomCue ?: status.options.zoom) * factor).coerceIn(1.0, 2.0)
                     zoomCue = zoom
                 } else null,
@@ -317,7 +327,7 @@ internal fun PlaybackOverlay(
                     Column(Modifier.weight(1f)) {
                         Text(title.name, color = PrimaryText, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        if (!model.nativePlayback && status != null) PlayerReadout(status.options.framing.label)
+                        if (status != null) PlayerReadout(status.options.framing.label)
                         if (model.nativePlayback) {
                             val route = status?.videoOutput ?: "starting"
                             val decoder = status?.hardwareDecoder ?: "pending"
@@ -411,7 +421,7 @@ internal fun PlaybackOverlay(
                 val dockHeight = with(density) { transportHeight.toDp() }
                 Column(Modifier.fillMaxSize().padding(top = compactPictureHeight + dockHeight)
                     .verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (!model.nativePlayback) {
+                    run {
                         Surface(shape = MaterialTheme.shapes.medium, color = Panel) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Picture framing", style = MaterialTheme.typography.titleMedium)
@@ -447,7 +457,7 @@ internal fun PlaybackOverlay(
                 }
                 PlaybackSheet(
                     shown, model, title, status, info, chapters, options,
-                    open = ::openPane, close = ::closePane,
+                    open = ::openPane, close = ::closePane, saveFrame = onSaveFrame,
                     lock = {
                         pane = null
                         fromSettings = false
@@ -456,7 +466,10 @@ internal fun PlaybackOverlay(
                         locked = true
                     },
                     modifier = placement.windowInsetsPadding(cutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
-                        .width(panelWidth).fillMaxHeight(),
+                        .width(panelWidth).fillMaxHeight().graphicsLayer {
+                            translationX = size.width * 0.12f * backProgress
+                            alpha = 1f - 0.5f * backProgress
+                        },
                 )
             }
         }
@@ -633,6 +646,7 @@ private fun PlaybackSheet(
     open: (PlayerPane) -> Unit,
     close: () -> Unit,
     lock: () -> Unit,
+    saveFrame: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // The video and Compose controls stay mounted behind this panel.
@@ -656,22 +670,21 @@ private fun PlaybackSheet(
                 Column(Modifier.weight(1f).verticalScroll(scroll)) {
                     when (pane) {
                         PlayerPane.SETTINGS -> if (options != null) {
-                            if (!model.nativePlayback) Box(Modifier.padding(horizontal = 16.dp)) {
+                            Box(Modifier.padding(horizontal = 16.dp)) {
                                 FramingChips(model, options.framing)
                             }
                             SettingRow(PlayerPane.SPEED.title, speedLabel(options.speed)) { open(PlayerPane.SPEED) }
+                            val framing = options.framing.label
+                            val value = if (options.zoom == 1.0) framing else "$framing · ${percent(options.zoom)}"
+                            SettingRow(PlayerPane.FRAMING.title, value) { open(PlayerPane.FRAMING) }
                             if (!model.nativePlayback) {
-                                val framing = options.framing.label
-                                val value = if (options.zoom == 1.0) framing else "$framing · ${percent(options.zoom)}"
-                                SettingRow(PlayerPane.FRAMING.title, value) {
-                                    open(PlayerPane.FRAMING)
-                                }
                                 SettingRow(PlayerPane.SHADERS.title, shaderLabel(options.shader)) { open(PlayerPane.SHADERS) }
                             }
                             SettingSwitch("Performance overlay", options.performance) { enabled ->
                                 model.playbackOptions { it.copy(performance = enabled) }
                             }
                             SettingRow(PlayerPane.QUALITY.title, qualityLabel(status?.quality)) { open(PlayerPane.QUALITY) }
+                            if (status?.playing == true) SettingRow("Save frame", onClick = saveFrame)
                             SettingRow(PlayerPane.SLEEP.title, model.sleepTimerLabel()) { open(PlayerPane.SLEEP) }
                             if (model.playbackTracks.audio.isNotEmpty()) {
                                 SettingRow(PlayerPane.AUDIO_SYNC.title, offsetLabel(options.audioDelayMs)) { open(PlayerPane.AUDIO_SYNC) }
@@ -743,6 +756,16 @@ private fun PlaybackSheet(
                             }
                         }
                         PlayerPane.QUALITY -> {
+                            status?.let { playing ->
+                                val readout = listOfNotNull(
+                                    playing.sourceTransfer?.let { "Source transfer · $it" },
+                                    playing.videoOutput?.let { "Video output · $it" },
+                                    playing.hardwareDecoder?.let { "Decoder · $it" },
+                                    playing.reportedOutputTransfer?.let { "Renderer transfer · $it" },
+                                )
+                                readout.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.bodySmall, color = Secondary) }
+                            }
                             val quality = status?.quality
                             Readout("Source", when {
                                 quality?.adaptive == true -> "Adaptive remote stream"

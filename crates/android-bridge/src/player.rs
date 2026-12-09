@@ -426,7 +426,7 @@ impl Default for PlaybackOptions {
 }
 
 impl PlaybackOptions {
-    fn apply(self, old: Self, mpv: &Mpv, native: bool) -> Result<()> {
+    fn apply(self, old: Self, mpv: &Mpv) -> Result<()> {
         for (property, value, previous) in [
             (NumericProperty::Speed, self.speed, old.speed),
             (
@@ -447,11 +447,11 @@ impl PlaybackOptions {
         if self.volume != old.volume {
             mpv.set_volume(self.volume)?;
         }
-        if !native && self.zoom != old.zoom {
+        if self.zoom != old.zoom {
             mpv.set_numeric(NumericProperty::VideoZoom, self.zoom.log2())?;
         }
         let fill = self.framing == PictureFraming::Fill;
-        if !native && fill != (old.framing == PictureFraming::Fill) {
+        if fill != (old.framing == PictureFraming::Fill) {
             mpv.set_number("panscan", if fill { 1.0 } else { 0.0 })?;
         }
         Ok(())
@@ -507,6 +507,37 @@ pub struct PlaybackBufferRange {
 }
 
 #[derive(uniffi::Record)]
+pub struct VideoRect {
+    pub viewport_width: i32,
+    pub viewport_height: i32,
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl VideoRect {
+    fn parse(value: &str) -> Option<Self> {
+        let values = value.split(':').map(str::parse).collect::<Result<Vec<i32>, _>>().ok()?;
+        let &[viewport_width, viewport_height, left, top, right, bottom] = values.as_slice() else {
+            return None;
+        };
+        (viewport_width > 0 && viewport_height > 0 && right > left && bottom > top).then_some(Self {
+            viewport_width, viewport_height, left, top, right, bottom,
+        })
+    }
+}
+
+#[test]
+fn native_video_rect_accepts_clipped_coordinates_and_rejects_invalid_bounds() {
+    let rect = VideoRect::parse("1920:1080:-200:0:2120:1080").unwrap();
+    assert_eq!((rect.viewport_width, rect.left, rect.right), (1920, -200, 2120));
+    assert!(VideoRect::parse("1920:1080:100:0:99:0").is_none());
+    assert!(VideoRect::parse("0:1080:0:0:1920:1080").is_none());
+    assert!(VideoRect::parse("1920:1080:0:0:1920").is_none());
+}
+
+#[derive(uniffi::Record)]
 pub struct PlayerStatus {
     pub position: f64,
     pub duration: f64,
@@ -522,6 +553,8 @@ pub struct PlayerStatus {
     pub hardware_decoder: Option<String>,
     pub source_transfer: Option<String>,
     pub video_aspect: Option<f64>,
+    pub native_video_rect: Option<VideoRect>,
+    pub reported_output_transfer: Option<String>,
     pub audio_label: Option<String>,
     pub subtitle_label: String,
     pub track_warning: Option<String>,
@@ -591,7 +624,15 @@ struct Session {
 }
 
 impl Session {
-    fn apply_options(&mut self, mut options: PlaybackOptions) -> Result<(), BridgeError> {
+    fn apply_options(&mut self, options: PlaybackOptions) -> Result<(), BridgeError> {
+        self.apply_options_with_native_crop(options, None)
+    }
+
+    fn apply_options_with_native_crop(
+        &mut self,
+        mut options: PlaybackOptions,
+        native_crop: Option<String>,
+    ) -> Result<(), BridgeError> {
         let session = self;
         if !(0.25..=3.0).contains(&options.speed)
             || !(1.0..=2.0).contains(&options.zoom)
@@ -603,18 +644,18 @@ impl Session {
         options.volume = action(playback_volume(options.volume), "Invalid volume.")?;
         if session.output.is_native() {
             options.shader = PlayerShader::Off;
-            options.framing = PictureFraming::Fit;
-            options.zoom = 1.0;
         }
         let old = session.options;
         let framing_changed = options.framing != old.framing;
         let crop = if framing_changed && options.framing == PictureFraming::CropBars {
             let renderer = session.renderer.as_ref().filter(|_| session.rendered)
                 .ok_or_else(|| failure("Wait for a video frame before cropping the bars."))?;
-            Some(
+            let crop = if session.output.is_native() {
+                native_crop
+            } else {
                 action(letterbox::detect(renderer), "Could not read this video frame for cropping.")?
-                    .ok_or_else(|| failure("No clear top and bottom bars found. Try a brighter scene."))?,
-            )
+            };
+            Some(crop.ok_or_else(|| failure("No clear top and bottom bars found. Try a brighter scene."))?)
         } else {
             None
         };
@@ -624,7 +665,6 @@ impl Session {
                 "Could not load the bundled shader.",
             )?;
         }
-        let native = session.output.is_native();
         let mut applied = options;
         let mut previous = old;
         if session.speed_boost {
@@ -633,13 +673,13 @@ impl Session {
         }
         if let Some(renderer) = &mut session.renderer {
             action(
-                applied.apply(previous, &renderer.0, native),
+                applied.apply(previous, &renderer.0),
                 "Could not change the playback setting.",
             )?;
             if framing_changed && (crop.is_some() || old.framing == PictureFraming::CropBars)
                 && let Err(error) = renderer.property(c"video-crop", crop.as_deref().unwrap_or(""))
             {
-                let _ = previous.apply(applied, &renderer.0, native);
+                let _ = previous.apply(applied, &renderer.0);
                 return action(Err(error), "Could not change the video crop.");
             }
             if options.shader != old.shader {
@@ -979,7 +1019,7 @@ impl Prepared {
         });
         // A new title starts with the device preference. Each source needs its own crop.
         let scan_letterbox = !output.is_native() && default_framing == PictureFraming::CropBars;
-        options.framing = if !output.is_native() && default_framing == PictureFraming::Fill {
+        options.framing = if default_framing == PictureFraming::Fill {
             PictureFraming::Fill
         } else {
             PictureFraming::Fit
@@ -1065,8 +1105,10 @@ impl Session {
         if self.surfaces == Some(ids)
             && let Some(renderer) = &self.renderer
         {
-            action(resize(renderer), "Could not resize the video surface.")?;
-            self.surface_size = size;
+            if self.surface_size != size {
+                action(resize(renderer), "Could not resize the video surface.")?;
+                self.surface_size = size;
+            }
             return Ok(());
         }
         if self.surfaces.is_some() {
@@ -1141,7 +1183,6 @@ impl Session {
             self.options.apply(
                 PlaybackOptions::default(),
                 &renderer.0,
-                self.output.is_native(),
             ),
             "Could not restore playback settings.",
         )?;
@@ -1296,6 +1337,41 @@ impl Player {
         session.letterbox_scan = None;
         let options = PlaybackOptions { framing, zoom: 1.0, ..session.options };
         session.apply_options(options)
+    }
+
+    pub fn set_native_crop(&self, rgba: Vec<u8>, width: u32, height: u32) -> Result<bool, BridgeError> {
+        let mut session = self.0.lock().unwrap();
+        if !session.output.is_native() || session.options.framing == PictureFraming::CropBars {
+            return Ok(false);
+        }
+        let Some(renderer) = session.renderer.as_ref().filter(|_| session.rendered) else {
+            return Ok(false);
+        };
+        let dimension = |key| renderer.read::<i64>(key, letterbox::MPV_FORMAT_INT64);
+        let (Some(source_width), Some(source_height)) =
+            (dimension(c"video-params/w"), dimension(c"video-params/h")) else {
+                return Ok(false);
+            };
+        if source_width <= 0 || source_height <= 0
+            || dimension(c"video-params/rotate").unwrap_or(0) != 0
+            || dimension(c"video-params/crop-w").is_some_and(|w| w != source_width)
+            || dimension(c"video-params/crop-h").is_some_and(|h| h != source_height)
+        {
+            return Ok(false);
+        }
+
+        let stride = width as usize * 4;
+        let Some(trim) = crate::letterbox::symmetric_bars(&rgba, width as usize, height as usize, stride) else {
+            return Ok(false);
+        };
+        let trim = trim as i64 * source_height / i64::from(height);
+        if trim == 0 {
+            return Ok(false);
+        }
+        let crop = format!("{source_width}x{}+0+{trim}", source_height - 2 * trim);
+        let options = PlaybackOptions { framing: PictureFraming::CropBars, zoom: 1.0, ..session.options };
+        session.apply_options_with_native_crop(options, Some(crop))?;
+        Ok(true)
     }
 
     pub fn set_subtitle_position(&self, position: f64) -> Result<(), BridgeError> {
@@ -1575,6 +1651,10 @@ impl Player {
             source_transfer: renderer.and_then(|mpv| mpv.text(c"video-params/gamma")),
             video_aspect: renderer
                 .and_then(|mpv| mpv.read(c"video-params/aspect", MPV_FORMAT_DOUBLE)),
+            native_video_rect: renderer.filter(|_| session.output.is_native())
+                .and_then(|mpv| mpv.text(c"android-video-rect"))
+                .and_then(|value| VideoRect::parse(&value)),
+            reported_output_transfer: renderer.and_then(|mpv| mpv.text(c"video-out-params/gamma")),
             audio_label: request.audio_index.and_then(|index| {
                 request
                     .source

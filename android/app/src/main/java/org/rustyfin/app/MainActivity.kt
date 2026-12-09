@@ -4,6 +4,9 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.view.Gravity
+import kotlin.math.roundToInt
 import android.os.Bundle
 import android.text.format.Formatter
 import android.view.Display
@@ -11,7 +14,9 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -43,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +93,10 @@ class MainActivity : FragmentActivity() {
         setContent {
             val display = LocalView.current.display
             SideEffect { model.playbackDisplay = display }
+            val saveFrame = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) {
+                model.saveCapturedFrame(it)
+            }
+            val requestFrame = { model.captureFrame { saveFrame.launch("RustyFin-frame.png") } }
             MaterialTheme(colorScheme = RustyFinColorScheme, typography = CinemaType, shapes = CinemaShapes) {
                 val movieGrid = rememberLazyGridState()
                 val showGrid = rememberLazyGridState()
@@ -120,13 +130,19 @@ class MainActivity : FragmentActivity() {
                         insets.show(WindowInsetsCompat.Type.systemBars())
                     }
                 }
-                BackHandler(playback != null || details != null || model.addingAccount || model.downloadsVisible ||
-                    model.destination != BrowserDestination.HOME) {
-                    when {
-                        playback != null -> model.stop()
-                        details != null -> model.closeDetails()
-                        model.addingAccount -> model.addAccount(false)
-                        else -> model.closeDestination()
+                var detailBackProgress by remember { mutableFloatStateOf(0f) }
+                PredictiveBackHandler(playback != null || details != null || model.addingAccount || model.downloadsVisible ||
+                    model.destination != BrowserDestination.HOME) { gesture ->
+                    try {
+                        gesture.collect { if (playback == null && details != null) detailBackProgress = it.progress }
+                        when {
+                            playback != null -> model.stop()
+                            details != null -> model.closeDetails()
+                            model.addingAccount -> model.addAccount(false)
+                            else -> model.closeDestination()
+                        }
+                    } finally {
+                        detailBackProgress = 0f
                     }
                 }
                 Surface(Modifier.fillMaxSize(), color = Canvas) {
@@ -135,6 +151,7 @@ class MainActivity : FragmentActivity() {
                             when {
                                 playback != null && videoWindowReady -> VideoScreen(
                                     model, playback, fullscreen, onToggleFullscreen = { fullscreen = !fullscreen },
+                                    onSaveFrame = requestFrame,
                                 )
                                 playback != null || !model.ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator()
@@ -147,7 +164,13 @@ class MainActivity : FragmentActivity() {
                                     DisposableEffect(entry) {
                                         onDispose { if (model.detailDepth <= depth) history.removeState(entry) }
                                     }
-                                    history.SaveableStateProvider(entry) { DetailsScreen(model, details) }
+                                    history.SaveableStateProvider(entry) {
+                                        Box(Modifier.fillMaxSize().graphicsLayer {
+                                            alpha = 1f - 0.35f * detailBackProgress
+                                            scaleX = 1f - 0.04f * detailBackProgress
+                                            scaleY = scaleX
+                                        }) { DetailsScreen(model, details) }
+                                    }
                                 }
                                 model.downloadsVisible -> savedScreens.SaveableStateProvider("downloads:${model.libraryProfile?.key}") {
                                     DownloadScreen(model)
@@ -764,10 +787,11 @@ private fun VideoScreen(
     title: Title,
     fullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
+    onSaveFrame: () -> Unit,
 ) {
     val status = model.status
     val native = model.nativePlayback
-    var aspect by remember { mutableStateOf<Float?>(null) }
+    var aspect by remember(title.key) { mutableStateOf<Float?>(null) }
     val view = LocalView.current
     val displayHdr = if (native) model.playbackInfo?.nativeHdrFormat?.let { format ->
         "${format.label} ${if (format.supportedOn(view.display)) "advertised" else "unavailable"}"
@@ -781,10 +805,24 @@ private fun VideoScreen(
         val pictureHeight = if (fullscreen) maxHeight else minOf(pictureWidth * (9f / 16f), maxHeight / 2)
         val ratio = aspect
         Box(Modifier.fillMaxWidth().height(pictureHeight).background(Color.Black)) {
-            val surfaceBounds = if (native && ratio != null && pictureHeight > 0.dp) {
-                val width = minOf(pictureWidth, pictureHeight * ratio)
-                Modifier.align(Alignment.Center).size(width, width / ratio)
-            } else Modifier.matchParentSize()
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val viewportWidth = with(density) { pictureWidth.roundToPx() }
+            val viewportHeight = with(density) { pictureHeight.roundToPx() }
+            val nativeRect = status?.nativeVideoRect?.takeIf {
+                it.viewportWidth == viewportWidth && it.viewportHeight == viewportHeight
+            }
+            val placement = when {
+                !native -> null
+                nativeRect != null -> Rect(nativeRect.left, nativeRect.top, nativeRect.right, nativeRect.bottom)
+                ratio != null && viewportHeight > 0 -> {
+                    val width = minOf(viewportWidth, (viewportHeight * ratio).roundToInt())
+                    val height = (width / ratio).roundToInt()
+                    val left = (viewportWidth - width) / 2
+                    val top = (viewportHeight - height) / 2
+                    Rect(left, top, left + width, top + height)
+                }
+                else -> null
+            }
             key(native) {
                 AndroidView(
                     factory = { context ->
@@ -804,7 +842,7 @@ private fun VideoScreen(
                                         }
 
                                         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                            if (token != 0L) model.resized(Output(token, width, height), subtitle, native)
+                                            if (token != 0L) model.resized(Output(token, width, height, holder.surface), subtitle, native)
                                         }
 
                                         override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -818,12 +856,31 @@ private fun VideoScreen(
                             if (native) addSurface(true)
                         }
                     },
-                    modifier = surfaceBounds,
-                    update = { view -> view.keepScreenOn = status?.paused == false },
+                    modifier = Modifier.matchParentSize(),
+                    update = { host ->
+                        host.keepScreenOn = status?.paused == false
+                        val video = host.getChildAt(0)
+                        val params = video.layoutParams as FrameLayout.LayoutParams
+                        val width = placement?.width()?.coerceAtLeast(1) ?: -1
+                        val height = placement?.height()?.coerceAtLeast(1) ?: -1
+                        val left = placement?.left ?: 0
+                        val top = placement?.top ?: 0
+                        if (params.width != width || params.height != height ||
+                            params.leftMargin != left || params.topMargin != top) {
+                            params.gravity = Gravity.TOP or Gravity.LEFT
+                            params.width = width
+                            params.height = height
+                            params.leftMargin = left
+                            params.topMargin = top
+                            video.layoutParams = params
+                        }
+                    },
                 )
             }
         }
-        PlaybackOverlay(model, title, displayHdr, pictureHeight.takeUnless { fullscreen }, onToggleFullscreen)
+        PlaybackOverlay(model, title, displayHdr, pictureHeight.takeUnless { fullscreen },
+            onToggleFullscreen, onSaveFrame)
+
     }
 }
 
