@@ -3,11 +3,11 @@ use crate::letterbox::symmetric_bars;
 use anyhow::{Result, ensure};
 use libloading::Symbol;
 use std::{
-    ffi::{CStr, c_char, c_int, c_void},
+    ffi::{CStr, c_char, c_int},
     ptr, slice,
 };
 
-const MPV_FORMAT_INT64: c_int = 4;
+pub(super) const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_NODE_MAP: c_int = 8;
 const MPV_FORMAT_BYTE_ARRAY: c_int = 9;
 

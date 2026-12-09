@@ -14,6 +14,12 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.net.Uri
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.view.Surface
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -33,6 +39,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.rustyfin.bridge.BridgeException
 import org.rustyfin.bridge.Client
@@ -64,6 +71,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.coroutines.resume
 
 internal object NativeSurface {
     init {
@@ -76,7 +84,7 @@ internal object NativeSurface {
     external fun release(token: Long)
 }
 
-internal data class Output(val token: Long, val width: Int, val height: Int)
+internal data class Output(val token: Long, val width: Int, val height: Int, val surface: Surface? = null)
 internal data class GridAnchor(val index: Int, val offset: Int)
 internal enum class DownloadSection { LIBRARY, ACTIVITY }
 internal data class TransferActivity(
@@ -111,6 +119,10 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     @Volatile private var player: Player? = null
     private var output: Output? = null
     private var subtitleOutput: Output? = null
+    private var framingChange: Job? = null
+    private var nativeDefaultCrop = false
+    private var capturedFrame: Bitmap? = null
+    private var capturingFrame = false
     @Volatile private var detailTheme: ThemePlayback? = null
     private var detailThemeGeneration = 0
     private var detailThemeHasSong = false
@@ -749,6 +761,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             return
         }
         if (transition != null && sleepTimer == SleepTimer.END) sleepTimer = SleepTimer.OFF
+        framingChange?.cancel()
+        nativeDefaultCrop = info.nativeOutput && framing == PictureFraming.CROP_BARS
         player = current
         pendingSeek = null
         status = null
@@ -779,6 +793,19 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                     val frame = withContext(playerIo) { current.poll() }
                     if (player !== current) break
                     status = frame
+                    if (nativeDefaultCrop && frame.playing && frame.nativeVideoRect != null) {
+                        nativeDefaultCrop = false
+                        framingChange = viewModelScope.launch {
+                            try {
+                                repeat(3) { attempt ->
+                                    if (attempt > 0) delay(2_000)
+                                    if (player !== current || cropNativeBars()) return@launch
+                                }
+                            } catch (error: BridgeException) {
+                                showError(error)
+                            }
+                        }
+                    }
                     pendingSeek?.let { seek ->
                         if (frame.ended || (frame.playing && abs(frame.position - seek.position) <= 0.75) ||
                             SystemClock.elapsedRealtime() >= seek.expiresAt) {
@@ -836,9 +863,10 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private fun attachOutputs() {
         val video = output ?: return
         val overlay = if (nativePlayback) subtitleOutput ?: return else null
-        if (overlay != null && (overlay.width != video.width || overlay.height != video.height)) return
+        // The native video can move and scale independently. The overlay supplies the viewport.
+        val viewport = overlay ?: video
         playerCommand {
-            attachSurface(video.token.toULong(), overlay?.token?.toULong(), video.width.toUInt(), video.height.toUInt())
+            attachSurface(video.token.toULong(), overlay?.token?.toULong(), viewport.width.toUInt(), viewport.height.toUInt())
         }
     }
 
@@ -926,7 +954,135 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun playbackOptions(change: (PlaybackOptions) -> PlaybackOptions) = playerCommand {
         setOptions(change(options()))
     }
-    fun choosePictureFraming(framing: PictureFraming) = playerCommand { setFraming(framing) }
+    fun choosePictureFraming(framing: PictureFraming) {
+        nativeDefaultCrop = false
+        framingChange?.cancel()
+        if (status?.options?.framing == framing && status?.options?.zoom == 1.0) return
+        if (nativePlayback && framing == PictureFraming.CROP_BARS) {
+            framingChange = viewModelScope.launch {
+                try {
+                    if (!cropNativeBars()) throw BridgeException.Failed("No clear top and bottom bars found. Try a brighter scene.")
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    showError(error)
+                }
+            }
+        } else playerCommand { setFraming(framing) }
+    }
+
+    private suspend fun cropNativeBars(): Boolean {
+        val expected = player ?: return false
+        val video = output ?: return false
+        val surface = video.surface ?: return false
+        val frame = copySurface(surface, 192, 108) ?: return false
+        try {
+            val rgba = withContext(Dispatchers.Default) {
+                val pixels = IntArray(frame.width * frame.height)
+                frame.getPixels(pixels, 0, frame.width, 0, 0, frame.width, frame.height)
+                val bytes = ByteArray(pixels.size * 4)
+                pixels.forEachIndexed { index, pixel ->
+                    bytes[index * 4] = (pixel shr 16).toByte()
+                    bytes[index * 4 + 1] = (pixel shr 8).toByte()
+                    bytes[index * 4 + 2] = pixel.toByte()
+                }
+                bytes
+            }
+            return withContext(playerIo) {
+                player === expected && output?.token == video.token &&
+                    expected.setNativeCrop(rgba, frame.width.toUInt(), frame.height.toUInt())
+            }
+        } finally {
+            frame.recycle()
+        }
+    }
+
+    private suspend fun copySurface(surface: Surface, width: Int, height: Int): Bitmap? =
+        suspendCancellableCoroutine { continuation ->
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            try {
+                PixelCopy.request(surface, bitmap, { result ->
+                    if (result == PixelCopy.SUCCESS && continuation.isActive) {
+                        continuation.resume(bitmap)
+                    } else {
+                        bitmap.recycle()
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }, Handler(Looper.getMainLooper()))
+            } catch (_: IllegalArgumentException) {
+                bitmap.recycle()
+                continuation.resume(null)
+            }
+        }
+
+    fun captureFrame(onCaptured: () -> Unit) {
+        if (capturingFrame || capturedFrame != null) return
+        val video = output ?: return
+        val overlay = subtitleOutput.takeIf { nativePlayback }
+        val rect = status?.nativeVideoRect
+        // Sample both layers before the document picker can replace the Surface.
+        capturingFrame = true
+        viewModelScope.launch {
+            var unclaimed: Bitmap? = null
+            try {
+                val surface = video.surface ?: throw BridgeException.Failed("The video surface is not ready.")
+                val scale = minOf(1f, 4096f / maxOf(video.width, video.height))
+                val frame = copySurface(surface, (video.width * scale).toInt(), (video.height * scale).toInt())
+                    ?: throw BridgeException.Failed("Could not capture the current video frame.")
+                unclaimed = frame
+                if (overlay != null && rect != null && rect.viewportWidth == overlay.width &&
+                    rect.viewportHeight == overlay.height) {
+                    overlay.surface?.let { copySurface(it, overlay.width, overlay.height) }?.let { subtitles ->
+                        try {
+                            val target = Rect((-rect.left * scale).toInt(), (-rect.top * scale).toInt(),
+                                ((rect.viewportWidth - rect.left) * scale).toInt(),
+                                ((rect.viewportHeight - rect.top) * scale).toInt())
+                            Canvas(frame).drawBitmap(subtitles, null, target, null)
+                        } finally {
+                            subtitles.recycle()
+                        }
+                    }
+                }
+                if (output?.token == video.token) {
+                    capturedFrame = frame
+                    unclaimed = null
+                    onCaptured()
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                capturedFrame?.recycle()
+                capturedFrame = null
+                showError(error)
+            } finally {
+                unclaimed?.recycle()
+                capturingFrame = false
+            }
+        }
+    }
+
+    fun saveCapturedFrame(uri: Uri?) {
+        val frame = capturedFrame ?: return
+        capturedFrame = null
+        if (uri == null) {
+            frame.recycle()
+            return
+        }
+        viewModelScope.launch {
+            try {
+                withContext(io) {
+                    val saved = app.contentResolver.openOutputStream(uri)?.use {
+                        frame.compress(Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    if (saved != true) throw BridgeException.Failed("Could not save the frame.")
+                }
+                Toast.makeText(app, "Frame saved", Toast.LENGTH_SHORT).show()
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                showError(error)
+            } finally {
+                frame.recycle()
+            }
+        }
+    }
 
     fun chooseSleepTimer(timer: SleepTimer) {
         sleepJob?.cancel()
@@ -999,6 +1155,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun stop(message: String? = null) {
+        nativeDefaultCrop = false
+        framingChange?.cancel()
         val finished = player ?: return
         player = null
         polling?.cancel()
@@ -1273,6 +1431,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         else "RustyFin could not complete the action. Try again."
 
     override fun onCleared() {
+        capturedFrame?.recycle()
+        capturedFrame = null
         cast.close()
         app.unregisterReceiver(noisyOutput)
         mediaSession.release()

@@ -67,7 +67,7 @@ internal fun CastControls(sender: CastSender) {
             if (playback != null) {
                 if (playback.duration > 0) {
                     var drag by remember(playback.title.key) { mutableStateOf<Float?>(null) }
-                    val position = (playback.position / playback.duration).coerceIn(0.0, 1.0).toFloat()
+                    val position = (playback.timelinePosition / playback.duration).coerceIn(0.0, 1.0).toFloat()
                     Slider(
                         value = drag ?: position,
                         onValueChange = { drag = it },

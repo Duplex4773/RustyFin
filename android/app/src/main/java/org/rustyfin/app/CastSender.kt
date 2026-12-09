@@ -28,6 +28,7 @@ import org.rustyfin.bridge.CastCommand
 import org.rustyfin.bridge.CastLoad
 import org.rustyfin.bridge.Title
 import kotlin.coroutines.resume
+import kotlin.math.abs
 
 private const val JELLYFIN_RECEIVER = "F007D354"
 private const val JELLYFIN_NAMESPACE = "urn:x-cast:com.connectsdk"
@@ -51,7 +52,10 @@ internal data class CastPlayback(
     val seekable: Boolean = false,
     val confirmed: Boolean = false,
     val stalled: Boolean = false,
-)
+    val pendingSeek: Double? = null,
+) {
+    val timelinePosition: Double get() = pendingSeek ?: position
+}
 
 internal class CastSender(
     private val app: Context,
@@ -76,6 +80,7 @@ internal class CastSender(
         private set
     private var session: CastSession? = null
     private var confirmation: Job? = null
+    private var seekTimeout: Job? = null
     private var active: Active? = null
     private var closed = false
     private val commands = Mutex()
@@ -136,7 +141,19 @@ internal class CastSender(
     fun seek(seconds: Double) = control {
         val playing = playback?.takeIf { it.confirmed && it.seekable } ?: return@control
         if (seconds.isFinite()) {
-            send(receiver(), it.request, CastCommand.Seek(seconds.coerceIn(0.0, playing.duration)))
+            val position = seconds.coerceIn(0.0, playing.duration)
+            seekTimeout?.cancel()
+            playback = playing.copy(pendingSeek = position)
+            try {
+                send(receiver(), it.request, CastCommand.Seek(position))
+            } catch (error: BridgeException) {
+                playback = playback?.copy(pendingSeek = null)
+                throw error
+            }
+            seekTimeout = scope.launch {
+                delay(5_000)
+                playback = playback?.copy(pendingSeek = null)
+            }
         }
     }
 
@@ -217,8 +234,13 @@ internal class CastSender(
         val previous = playback ?: return
         if (!previous.confirmed && report.edition != current.source) return
         current.playbackId = current.playbackId ?: report.playbackId
+        val pending = previous.pendingSeek?.takeUnless { target ->
+            report.position?.let { abs(it - target) <= 2.0 } == true
+        }
+        if (pending == null) seekTimeout?.cancel()
         playback = previous.copy(
             position = report.position ?: previous.position,
+            pendingSeek = pending,
             duration = report.duration ?: previous.duration,
             paused = report.paused ?: previous.paused,
             seekable = report.seekable ?: previous.seekable,
@@ -239,6 +261,7 @@ internal class CastSender(
     private fun clearPlayback() {
         val previous = active
         active = null
+        seekTimeout?.cancel()
         playback = null
         previous?.started?.complete(false)
         previous?.stopped?.complete(false)
