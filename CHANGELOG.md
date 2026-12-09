@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.120 - 2026-12-09
+
+- Respond immediately to mouse-wheel input on desktop pages and in Settings, and settle each notch within 100 ms. Precision touchpad scrolling continues to follow the gesture directly.
+
 ## 0.1.119 - 2026-12-09
 
 - Show playback route icons, stream resolution and dynamic-range badges beneath the desktop player title. Highlight Jellyfin transcoding and identify downloaded playback.

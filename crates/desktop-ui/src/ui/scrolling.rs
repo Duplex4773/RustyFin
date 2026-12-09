@@ -2,7 +2,9 @@ use super::*;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
 
-const SCROLL_DURATION: Duration = Duration::from_millis(165);
+const WHEEL_DURATION: Duration = Duration::from_millis(100);
+const SHELF_DURATION: Duration = Duration::from_millis(165);
+const IMMEDIATE_WHEEL_FRACTION: f32 = 0.35;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
@@ -12,6 +14,15 @@ enum Surface {
     Shelf(ShelfKind),
     PlayerMenu(PlayerMenu),
     Lyrics,
+}
+
+impl Surface {
+    fn duration(self) -> Duration {
+        match self {
+            Self::Shelf(_) => SHELF_DURATION,
+            _ => WHEEL_DURATION,
+        }
+    }
 }
 
 pub(super) struct WheelMotion {
@@ -42,8 +53,16 @@ impl WheelMotion {
         if position == target {
             return None;
         }
-        let distance = f32::from(target - position);
-        let speed = distance / SCROLL_DURATION.as_secs_f32();
+        // Apply part of this notch during input dispatch. Several notches can
+        // arrive before the next frame; each contributes its own immediate step.
+        // Shelf buttons move by a whole page and ease across the full distance.
+        let start = match surface {
+            Surface::Shelf(_) => position,
+            _ => (position + delta * IMMEDIATE_WHEEL_FRACTION)
+                .clamp(position.min(target), position.max(target)),
+        };
+        let distance = f32::from(target - start);
+        let speed = distance / surface.duration().as_secs_f32();
         // Match the outgoing velocity for a continuing gesture. Starting or
         // reversing the wheel gets an immediate response in the new direction.
         let initial_speed = previous.as_ref().map_or(speed * 1.6, |motion| {
@@ -52,8 +71,8 @@ impl WheelMotion {
         });
         Some(Self {
             surface,
-            start: position,
-            position,
+            start,
+            position: start,
             target,
             initial_speed,
             started: now,
@@ -61,7 +80,7 @@ impl WheelMotion {
     }
 
     fn sample(&self, now: Instant) -> (Pixels, f32) {
-        let duration = SCROLL_DURATION.as_secs_f32();
+        let duration = self.surface.duration().as_secs_f32();
         let t = (now.saturating_duration_since(self.started).as_secs_f32() / duration).min(1.);
         let remaining = 1. - t;
         let distance = f32::from(self.target - self.start);
@@ -75,12 +94,12 @@ impl WheelMotion {
 
     fn advance(&mut self, now: Instant, limit: Pixels, animate: bool) -> bool {
         let target = self.target.clamp(-limit, px(0.));
-        self.position = if animate && now.saturating_duration_since(self.started) < SCROLL_DURATION
-        {
-            self.sample(now).0.clamp(-limit, px(0.))
-        } else {
-            target
-        };
+        self.position =
+            if animate && now.saturating_duration_since(self.started) < self.surface.duration() {
+                self.sample(now).0.clamp(-limit, px(0.))
+            } else {
+                target
+            };
         self.position != target
     }
 }
@@ -156,9 +175,10 @@ impl ViewState {
         // pixels. Use that distance for ordinary and high-resolution wheels.
         let limit = handle.max_offset().y;
         let position = before.clamp(-limit, px(0.));
-        handle.set_offset(point(offset.x, position));
         self.wheel_motion =
             WheelMotion::push(previous, surface, position, offset.y - before, limit, now);
+        let applied = self.wheel_motion.as_ref().map_or(position, |m| m.position);
+        handle.set_offset(point(offset.x, applied));
     }
 
     pub(super) fn page_scroll(&self) -> ScrollHandle {
@@ -319,7 +339,7 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{Screen, ScrollDelta, Surface, ViewState, WheelMotion};
+    use super::{Screen, ScrollDelta, ShelfKind, Surface, ViewState, WheelMotion};
     use gpui::{point, px};
     use std::time::{Duration, Instant};
 
@@ -341,6 +361,40 @@ mod tests {
         m.advance(next + Duration::from_millis(8), limit, true);
         assert!(m.position > position);
         assert!(WheelMotion::push(None, Surface::Page, -limit, px(-40.), limit, start).is_none());
+    }
+
+    #[test]
+    fn queued_wheel_ticks_move_immediately_then_settle_within_100_ms() {
+        let now = Instant::now();
+        let limit = px(500.);
+        let mut m = WheelMotion::push(None, Surface::Page, px(0.), px(-40.), limit, now).unwrap();
+        assert_eq!(m.position, px(-14.));
+        m = WheelMotion::push(Some(m), Surface::Page, px(-14.), px(-40.), limit, now).unwrap();
+        assert_eq!(m.position, px(-28.));
+        assert_eq!(m.target, px(-80.));
+        assert!(m.advance(now + Duration::from_millis(50), limit, true));
+        assert!(m.position < px(-56.));
+        assert!(!m.advance(now + Duration::from_millis(100), limit, true));
+        assert_eq!(m.position, px(-80.));
+    }
+
+    #[test]
+    fn shelf_page_buttons_still_animate_across_the_full_page() {
+        let now = Instant::now();
+        let limit = px(500.);
+        let mut m = WheelMotion::push(
+            None,
+            Surface::Shelf(ShelfKind::Continue),
+            px(0.),
+            -limit,
+            limit,
+            now,
+        )
+        .unwrap();
+        assert_eq!(m.position, px(0.));
+        assert!(m.advance(now + Duration::from_millis(100), limit, true));
+        assert!(!m.advance(now + Duration::from_millis(165), limit, true));
+        assert_eq!(m.position, -limit);
     }
 
     #[test]
@@ -388,7 +442,7 @@ mod tests {
         let limit = px(200.);
         let mut motion =
             WheelMotion::push(None, Surface::Page, px(-100.), px(-11.5), limit, start).unwrap();
-        for millis in [8, 16, 32, 64, 128] {
+        for millis in [8, 16, 32, 64, 80] {
             let before = motion.position;
             assert!(motion.advance(start + Duration::from_millis(millis), limit, true));
             assert!(motion.position < before && motion.position > px(-111.5));
