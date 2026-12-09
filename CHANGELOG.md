@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.118 - 2026-12-09
+
+- Restore the desktop ArtCNN C4F32 upscaler and shorten shader compilation for ArtCNN C4F16 and C4F16 DS when starting playback or switching presets.
+
 ## 0.1.117 - 2026-12-08
 
 - Smooth desktop control icons at fractional display scaling and soften the bright button focus outline.

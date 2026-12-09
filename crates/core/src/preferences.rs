@@ -145,8 +145,8 @@ impl Shader {
 
     pub fn disabled_reason(&self) -> Option<&'static str> {
         match self {
-            Self::ArtCnn32 => {
-                Some("Temporarily disabled because shader compilation can stall playback.")
+            Self::ArtCnn32 if !cfg!(any(windows, target_os = "linux")) => {
+                Some("The packed C4F32 preset is available on Windows and Linux desktops.")
             }
             _ => None,
         }
@@ -158,7 +158,7 @@ impl Shader {
             Self::Sharpen => "sharpen.glsl",
             Self::Soften => "soften.glsl",
             Self::ArtCnn16 => "ArtCNN_C4F16.glsl",
-            Self::ArtCnn32 => "ArtCNN_C4F32.glsl",
+            Self::ArtCnn32 => "ArtCNN_C4F32_Packed.glsl",
             Self::ArtCnn16Ds => "ArtCNN_C4F16_DS.glsl",
             Self::Fsrcnnx8 => "FSRCNNX_x2_8-0-4-1.glsl",
             Self::Fsrcnnx16 => "FSRCNNX_x2_16-0-4-1.glsl",

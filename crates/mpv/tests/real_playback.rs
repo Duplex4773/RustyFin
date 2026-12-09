@@ -805,3 +805,103 @@ fn embedded_audio_respects_sink_support() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+#[ignore = "requires a display, a compute-capable GPU and RUSTYFIN_TEST_MPV"]
+fn artcnn_presets_render_on_startup_and_after_live_switches() -> Result<()> {
+    use rustyfin_core::preferences::Shader;
+
+    let library = std::env::var_os("RUSTYFIN_TEST_MPV").context("Set RUSTYFIN_TEST_MPV")?;
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::start()?;
+    let config = ClientConfig {
+        device_name: "ArtCNN test".into(),
+        installation_id: "fixture-artcnn".into(),
+        app_version: "1".into(),
+        storage: StorageRoots {
+            data: root.path().join("data"),
+            cache: root.path().join("cache"),
+        },
+    };
+    let server = Server::new(&fixture.url("west"), config.clone())?;
+    let server = Server::restore(
+        server.authenticate_by_name("west", "fixture-password")?,
+        config,
+    )?;
+    let media = server.prepare_original(server.item("episode-1")?, None, None)?;
+    let shader_directory = std::env::var_os("RUSTYFIN_TEST_SHADER_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("../../assets/shaders"))
+        .canonicalize()?;
+    let output = OutputOptions {
+        renderer_options: vec![
+            ("vo".into(), "gpu-next".into()),
+            ("ao".into(), "null".into()),
+            ("geometry".into(), "640x360".into()),
+            (
+                "gpu-shader-cache-dir".into(),
+                root.path().to_string_lossy().into_owned(),
+            ),
+        ],
+        shader_directory,
+        audio_device: "auto".into(),
+        buffer_seconds: None,
+        allow_passthrough: false,
+        start_paused: false,
+        subtitle_size: 40,
+        profile7_fel: None,
+    };
+    let settings = MpvSettings {
+        shader: Shader::ArtCnn32,
+        ..Default::default()
+    };
+    let mut player = unsafe {
+        Mpv::initialize(
+            libloading::Library::new(library)?,
+            &media.request,
+            &settings,
+            output,
+        )?
+    };
+    player.load()?;
+    assert_eq!(player.shader, Shader::ArtCnn32);
+    for preset in [
+        Shader::ArtCnn32,
+        Shader::ArtCnn16,
+        Shader::ArtCnn16Ds,
+        Shader::ArtCnn32,
+    ] {
+        if preset != player.shader {
+            player.set_shader(preset.clone())?;
+        }
+        let started = Instant::now();
+        loop {
+            let status = player.poll(true)?;
+            ensure!(
+                player.shader_error.is_none(),
+                "Renderer rejected {}",
+                preset.label()
+            );
+            if status.video_presented
+                && player.shader_passes().len() == 8
+                && player
+                    .shader_passes()
+                    .iter()
+                    .all(|pass| pass.description.contains(preset.label()))
+            {
+                break;
+            }
+            ensure!(
+                started.elapsed() < Duration::from_secs(10),
+                "Timed out waiting for eight {} passes: {:?}",
+                preset.label(),
+                player.shader_status
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    player.set_shader(Shader::Off)?;
+    assert!(player.shader_passes().is_empty());
+    Ok(())
+}
