@@ -224,7 +224,7 @@ fn named_button(button: Stateful<Div>, name: impl Into<SharedString>) -> Statefu
     accessibility::button(button, name, None, false)
         .focusable()
         .tab_stop(true)
-        .focus(|d| d.border_1().border_color(rgb(0xcdcdcd)))
+        .focus_visible(|d| d.border_1().border_color(rgb(0xcdcdcd)))
 }
 
 fn tip(button: Stateful<Div>, text: impl Into<SharedString>) -> Stateful<Div> {

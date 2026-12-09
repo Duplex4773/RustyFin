@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.122 - 2026-12-09
+
+- Keep keyboard focus visible on desktop navigation buttons and clear the outline after dismissing Settings or Profiles with the mouse.
+
 ## 0.1.121 - 2026-12-09
 
 - Jump to an episode in the season list from its progress segment. Open the player badges to compare source and playback formats, or adjust subtitle timing, size and background during playback.

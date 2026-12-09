@@ -152,7 +152,7 @@ fn nav_button(id: ElementId, width: f32, active: bool, style: NavStyle) -> State
             }),
         }))
         .hover(|d| d.bg(rgba(HOVER_FILL)).text_color(rgb(TEXT)))
-        .focus(|d| d.border_1().border_color(rgb(FOCUS)))
+        .focus_visible(|d| d.border_1().border_color(rgb(FOCUS)))
 }
 
 impl Link {
