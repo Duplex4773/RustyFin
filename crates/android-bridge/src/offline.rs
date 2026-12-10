@@ -149,6 +149,7 @@ pub struct DownloadOption {
 #[derive(uniffi::Object)]
 pub struct DownloadTransfer {
     server: Server,
+    profile: PathBuf,
     download: Download,
     state: Transfer,
 }
@@ -169,6 +170,13 @@ impl DownloadTransfer {
         self.state.pause.store(true, Ordering::Release);
     }
 
+    // The same saved copy can be paused from either verified address.
+    pub fn pause_if_requested(&self) {
+        if self.download.paused(&self.profile) {
+            self.pause_transfer();
+        }
+    }
+
     pub fn progress(&self) -> DownloadProgress {
         let total = self.state.total.load(Ordering::Relaxed);
         DownloadProgress {
@@ -180,11 +188,22 @@ impl DownloadTransfer {
     pub fn run(&self) -> Result<bool, BridgeError> {
         action(
             (|| {
-                let profile = self.server.profile_path()?;
-                if !self.state.pause.load(Ordering::Acquire) && !self.download.paused(&profile) {
-                    self.server.transfer(&self.download, &self.state)?;
+                self.pause_if_requested();
+                if !self.state.pause.load(Ordering::Acquire)
+                    && let Err(error) = self.server.transfer(&self.download, &self.state)
+                {
+                    if !self.state.pause.load(Ordering::Acquire)
+                        && !self.download.paused(&self.profile)
+                        && !matches!(
+                            error.downcast_ref::<fs::TryLockError>(),
+                            Some(fs::TryLockError::WouldBlock)
+                        )
+                    {
+                        self.download.mark_transfer_failed(&self.profile)?;
+                    }
+                    return Err(error);
                 }
-                Ok(self.download.ready(&profile))
+                Ok(self.download.ready(&self.profile))
             })(),
             "Could not download this rendition.",
         )
@@ -467,15 +486,15 @@ impl Client {
             Download::list(&profile),
             "Could not read the download queue.",
         )?;
-        Ok(
-            downloads::next_transfer(&records, &profile).map(|download| {
-                Arc::new(DownloadTransfer {
-                    server,
-                    download: download.clone(),
-                    state: Transfer::default(),
-                })
-            }),
-        )
+        let next = downloads::next_transfer(&records, &profile).cloned();
+        Ok(next.map(|download| {
+            Arc::new(DownloadTransfer {
+                server,
+                profile,
+                download,
+                state: Transfer::default(),
+            })
+        }))
     }
 
     pub fn maintain_downloads(&self, origin: String, sync_now: bool) -> Result<(), BridgeError> {

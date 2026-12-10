@@ -34,7 +34,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.rustyfin.bridge.BridgeException
 import org.rustyfin.bridge.Client
-import org.rustyfin.bridge.DownloadKey
 import org.rustyfin.bridge.DownloadTransfer
 
 class RustyFinApplication : Application() {
@@ -69,7 +68,6 @@ internal class DownloadWork {
     val changes = change.asStateFlow()
     var running = false
     var active: DownloadTransfer? = null
-    var key: DownloadKey? = null
 
     fun update(activity: TransferActivity) {
         progress.value = activity
@@ -77,7 +75,6 @@ internal class DownloadWork {
 
     fun finished() {
         active = null
-        key = null
         progress.value = null
         change.value += 1
     }
@@ -142,7 +139,6 @@ class DownloadService : Service() {
 
     private suspend fun runTransfer(transfer: DownloadTransfer): Boolean = coroutineScope {
         val key = transfer.key()
-        work.key = key
         work.active = transfer
         val lock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RustyFin:Download")
@@ -152,7 +148,10 @@ class DownloadService : Service() {
             var lastSample = SystemClock.elapsedRealtime()
             var lastPercent: Int? = null
             while (isActive) {
-                val progress = transfer.progress()
+                val progress = withContext(Dispatchers.IO) {
+                    transfer.pauseIfRequested()
+                    transfer.progress()
+                }
                 val now = SystemClock.elapsedRealtime()
                 val received = progress.received.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
                 val total = progress.total?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong()

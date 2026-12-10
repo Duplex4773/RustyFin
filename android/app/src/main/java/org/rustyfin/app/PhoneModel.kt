@@ -1240,9 +1240,6 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     fun pauseDownload(download: SavedDownload) = request {
         withContext(localDownloads) { client.setDownloadPaused(download.key, !download.paused) }
-        if (!download.paused && runtime.downloadWork.key == download.key) {
-            runtime.downloadWork.active?.pauseTransfer()
-        }
         refreshDownloads()
         if (download.paused) startQueuedDownloads()
     }
@@ -1329,7 +1326,11 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             markOffline(origin, !online)
             refreshOpenDetails(origin, !online)
         }
-        if (online == true) warmLibraryCache(origin)
+        if (online == true) {
+            // An authenticated library probe may have just linked a legacy download directory.
+            refreshDownloads()
+            warmLibraryCache(origin)
+        }
         if (online == false && first && tab == HomeTab.DISCOVER && destination == BrowserDestination.HOME &&
             !downloadsVisible && details == null && playingTitle == null && !addingAccount) {
             val (cached, hasDownloads) = try {
