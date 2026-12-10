@@ -15,7 +15,7 @@ mod episodes;
 mod explore;
 mod formats;
 mod gallery;
-#[cfg(target_os = "windows")]
+#[cfg(any(windows, target_os = "linux"))]
 mod gamepad;
 mod glass;
 mod history;
@@ -298,9 +298,9 @@ pub struct Library {
     search_delay: Option<Task<()>>,
     next_search_request: u64,
     state: ViewState,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     connected_pad: Option<gamepad::Family>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     guide_selection: Option<gamepad::Family>,
     settings_overlay: Option<screens::SettingsOverlay>,
     history: history::History,
@@ -520,9 +520,9 @@ impl Library {
             search_delay: None,
             next_search_request: 0,
             state: ViewState::new(Screen::Discover),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             connected_pad: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             guide_selection: None,
             settings_overlay: None,
             history: Default::default(),
@@ -604,7 +604,7 @@ impl Library {
                 });
             }));
         }
-        #[cfg(target_os = "windows")]
+        #[cfg(any(windows, target_os = "linux"))]
         gamepad::listen(window, cx);
         #[cfg(target_os = "windows")]
         view.load_preferences();

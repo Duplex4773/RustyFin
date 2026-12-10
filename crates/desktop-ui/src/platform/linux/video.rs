@@ -347,11 +347,22 @@ impl Drop for GlVideo {
 
 pub(super) struct Video(Renderer);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum DolbyRendering {
     None,
     CompatibleBase,
+    HlgBasePrefersReshaping,
     RequiresReshaping,
+}
+
+impl DolbyRendering {
+    pub(super) fn can_present_raw(self) -> bool {
+        matches!(self, Self::None | Self::CompatibleBase)
+    }
+
+    pub(super) fn has_compatible_base(self) -> bool {
+        matches!(self, Self::CompatibleBase | Self::HlgBasePrefersReshaping)
+    }
 }
 
 #[derive(Debug)]

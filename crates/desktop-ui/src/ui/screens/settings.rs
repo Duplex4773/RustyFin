@@ -907,7 +907,7 @@ impl Library {
                 }
             })),
         );
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let list = section_stack()
             .child(self.controller_guide(cx))
             .child(self.settings_section("Keyboard shortcuts", list, cx));

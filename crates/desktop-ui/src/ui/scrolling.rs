@@ -260,7 +260,7 @@ impl Library {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(super) fn scroll_with_controller(
         &mut self,
         delta: f32,

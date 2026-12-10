@@ -28,7 +28,7 @@ pub(in crate::ui) struct SettingsOverlay {
 }
 
 impl SettingsOverlay {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(in crate::ui) fn controller_scroll_handle(&self, w: &Window, cx: &App) -> ScrollHandle {
         let focused = w.focused(cx);
         if self.sidebar_scroll.max_offset().y > px(0.)

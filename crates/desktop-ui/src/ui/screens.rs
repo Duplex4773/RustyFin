@@ -19,7 +19,7 @@ mod download_activity;
 mod gallery;
 mod home_settings;
 pub(super) use discover::marquee_art;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod controller_guide;
 mod controller_search;
 mod editor;
@@ -2069,9 +2069,9 @@ impl Render for Library {
             |r, p| r.child(self.mini_player(p, cx)),
         )
         .children({
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let notice = self.controller_notice(cx);
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             let notice: Option<Div> = None;
             notice
         })

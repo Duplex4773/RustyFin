@@ -346,7 +346,7 @@ impl Mpv {
         {
             return Some("Wayland is managing this video’s output colour");
         }
-        if dolby_rendering(request) == video::DolbyRendering::CompatibleBase
+        if dolby_rendering(request).has_compatible_base()
             && self
                 .video
                 .as_ref()
@@ -466,7 +466,7 @@ fn can_host_wayland(
         && presenter != Ok("opengl")
         && settings.scaling == crate::preferences::ScalingQuality::Standard
         && no_overrides
-        && dolby_rendering(request) != video::DolbyRendering::RequiresReshaping
+        && dolby_rendering(request).can_present_raw()
 }
 
 #[cfg(target_os = "linux")]
@@ -566,21 +566,78 @@ fn open_linux_library(exe: &std::path::Path) -> Result<libloading::Library> {
 
 #[cfg(target_os = "linux")]
 fn dolby_rendering(request: &PlayRequest) -> video::DolbyRendering {
+    if request.audio_only || request.server_tone_mapped() {
+        return video::DolbyRendering::None;
+    }
+    dolby_rendering_for_streams(request.source.media_streams.as_deref().unwrap_or_default())
+}
+
+#[cfg(target_os = "linux")]
+fn dolby_rendering_for_streams(streams: &[crate::jellyfin::Stream]) -> video::DolbyRendering {
     use crate::jellyfin::hdr::VideoFacts;
     use video::DolbyRendering;
-    if request.audio_only || request.server_tone_mapped() {
-        return DolbyRendering::None;
-    }
+
     let mut result = DolbyRendering::None;
-    for stream in request.source.media_streams.iter().flatten() {
+    for stream in streams.iter().filter(|stream| !stream.is_attached_pic) {
         if let Some(dolby) = VideoFacts::from_streams(std::slice::from_ref(stream)).dolby {
             if !dolby.has_standard_base_layer() {
                 return DolbyRendering::RequiresReshaping;
             }
-            result = DolbyRendering::CompatibleBase;
+            let hlg = match stream.dv_bl_signal_compatibility_id {
+                Some(id) => id == 4,
+                None => stream
+                    .video_range_type
+                    .as_deref()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("DOVIWithHLG")),
+            };
+            if hlg && matches!(dolby.profile(), Some(8) | None) && dolby.metadata_valid() {
+                result = DolbyRendering::HlgBasePrefersReshaping;
+            } else if result == DolbyRendering::None {
+                result = DolbyRendering::CompatibleBase;
+            }
         }
     }
     result
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_dolby_tests {
+    use super::*;
+    use video::DolbyRendering::*;
+
+    #[test]
+    fn keeps_hdr10_base_eligible_and_routes_profile_eight_hlg_for_reshaping() {
+        for (profile, compatibility, kind, expected) in [
+            (Option::None, Option::None, "HDR10", None),
+            (Some(7), Some(6), "DOVIWithELHDR10", CompatibleBase),
+            (Some(8), Some(1), "DOVIWithHDR10", CompatibleBase),
+            (Some(8), Some(2), "DOVIWithSDR", CompatibleBase),
+            (Some(8), Some(4), "DOVIWithHDR10", HlgBasePrefersReshaping),
+            (
+                Some(8),
+                Option::None,
+                "DOVIWithHLG",
+                HlgBasePrefersReshaping,
+            ),
+            (Some(5), Some(0), "DOVI", RequiresReshaping),
+            (Some(8), Option::None, "DOVI", RequiresReshaping),
+        ] {
+            let stream = serde_json::from_value(serde_json::json!({
+                "Type": "Video",
+                "Codec": "hevc",
+                "VideoRangeType": kind,
+                "DvProfile": profile,
+                "DvBlSignalCompatibilityId": compatibility,
+            }))
+            .unwrap();
+            let rendering = dolby_rendering_for_streams(&[stream]);
+            assert_eq!(rendering, expected, "{profile:?} {compatibility:?}");
+            assert_eq!(
+                rendering.can_present_raw(),
+                matches!(expected, None | CompatibleBase)
+            );
+        }
+    }
 }
 
 #[cfg(windows)]
