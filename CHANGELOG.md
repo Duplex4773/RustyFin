@@ -2,6 +2,14 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.125 - 2026-12-10
+
+- Show a dismissible controller guide on Windows when a DualSense or Xbox controller connects. Both button layouts are available in Settings under Playback → Controls.
+
+## 0.1.124 - 2026-12-09
+
+- Navigate the Windows desktop app with a native PlayStation 5 DualSense over Bluetooth. Cross selects, Circle goes back, and the D-pad or left stick moves focus.
+
 ## 0.1.122 - 2026-12-09
 
 - Keep keyboard focus visible on desktop navigation buttons and clear the outline after dismissing Settings or Profiles with the mouse.

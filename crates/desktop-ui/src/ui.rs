@@ -298,6 +298,10 @@ pub struct Library {
     search_delay: Option<Task<()>>,
     next_search_request: u64,
     state: ViewState,
+    #[cfg(windows)]
+    connected_pad: Option<gamepad::Family>,
+    #[cfg(windows)]
+    guide_selection: Option<gamepad::Family>,
     settings_overlay: Option<screens::SettingsOverlay>,
     history: history::History,
     return_fade: Option<LibraryReturn>,
@@ -516,6 +520,10 @@ impl Library {
             search_delay: None,
             next_search_request: 0,
             state: ViewState::new(Screen::Discover),
+            #[cfg(windows)]
+            connected_pad: None,
+            #[cfg(windows)]
+            guide_selection: None,
             settings_overlay: None,
             history: Default::default(),
             return_fade: None,

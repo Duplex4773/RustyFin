@@ -31,6 +31,7 @@ pub struct DesktopSettings {
     pub anime_sync: bool,
     pub download_transcode_codec: TranscodeCodec,
     pub download_destination: Option<PathBuf>,
+    pub dismissed_controller_guides: std::collections::BTreeSet<String>,
     pub shortcuts: BTreeMap<String, String>,
     pub home: HomePreferences,
 }
@@ -109,6 +110,7 @@ impl From<ProfilePreferences> for DesktopSettings {
             anime_sync,
             download_transcode_codec,
             download_destination,
+            dismissed_controller_guides,
             shortcuts,
             home,
         } = profile;
@@ -150,6 +152,7 @@ impl From<ProfilePreferences> for DesktopSettings {
             anime_sync,
             download_transcode_codec,
             download_destination,
+            dismissed_controller_guides,
             shortcuts,
             home,
         }
@@ -188,6 +191,7 @@ impl From<DesktopSettings> for ProfilePreferences {
             anime_sync: settings.anime_sync,
             download_transcode_codec: settings.download_transcode_codec,
             download_destination: settings.download_destination,
+            dismissed_controller_guides: settings.dismissed_controller_guides,
             shortcuts: settings.shortcuts,
             home: settings.home,
         }

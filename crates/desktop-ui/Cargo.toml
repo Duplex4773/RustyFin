@@ -33,6 +33,7 @@ dolby_vision = "3.4.0"
 memchr = "2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+hidapi = { version = "=2.6.7", default-features = false, features = ["windows-native"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 accesskit_windows = { version = "0.34.0", path = "../../vendor/accesskit_windows" }
 windows-core = "0.61"

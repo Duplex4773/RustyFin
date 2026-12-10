@@ -273,6 +273,8 @@ pub struct Preferences {
     #[serde(alias = "windows_buffer_seconds")]
     pub playback_buffer_seconds: Option<u32>,
     pub mel_to_81: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub dismissed_controller_guides: std::collections::BTreeSet<String>,
     pub shortcuts: std::collections::BTreeMap<String, String>,
     pub home: HomePreferences,
 }
@@ -308,6 +310,7 @@ impl Default for Preferences {
             download_destination: None,
             playback_buffer_seconds: Some(DEFAULT_BUFFER_SECONDS),
             mel_to_81: true,
+            dismissed_controller_guides: Default::default(),
             shortcuts: Default::default(),
             home: Default::default(),
         }
@@ -617,6 +620,17 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 #[cfg(test)]
 mod buffer_tests {
     use super::*;
+
+    #[test]
+    fn controller_notice_dismissals_survive_a_profile_round_trip() {
+        let mut prefs: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(prefs.dismissed_controller_guides.is_empty());
+        prefs.dismissed_controller_guides.insert("DualSense".into());
+        let saved = serde_json::to_value(prefs).unwrap();
+        let restored: Preferences = serde_json::from_value(saved).unwrap();
+        assert!(restored.dismissed_controller_guides.contains("DualSense"));
+        assert!(!restored.dismissed_controller_guides.contains("Xbox"));
+    }
 
     #[test]
     fn migrates_windows_target_and_keeps_until_end_across_restarts() {

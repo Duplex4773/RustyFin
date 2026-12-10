@@ -38,7 +38,7 @@ impl SettingsPage {
             Self::Display => "Playback display",
             Self::Services => "Services",
             Self::Profiles => "Profiles",
-            Self::Shortcuts => "Video player controls",
+            Self::Shortcuts => "Controls",
             Self::Home => "Customise Home",
             Self::Downloads => "Downloads",
             Self::Backup => "Settings backup",
@@ -892,7 +892,7 @@ impl Library {
                     })),
             );
         }
-        list.child(
+        let list = list.child(
             self.settings_row(
                 cx,
                 "reset-keys",
@@ -906,7 +906,12 @@ impl Library {
                     s.rebind = None;
                 }
             })),
-        )
+        );
+        #[cfg(windows)]
+        let list = section_stack()
+            .child(self.controller_guide(cx))
+            .child(self.settings_section("Keyboard shortcuts", list, cx));
+        list
     }
 
     fn settings_sidebar(

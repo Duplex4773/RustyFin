@@ -133,7 +133,10 @@ Account tokens and service keys are stored in Windows Credential Manager. New in
 | --- | --- |
 | Browse | Scroll through the library continuously. Arrow keys move between posters. Page Up and Page Down move one screen, and Home and End jump to the ends. When sorting by title, select a letter on the right or type it to jump. On a controller, move right from the last column to enter the alphabet rail, choose a letter with the D-pad, and press A. Enter opens a title. Back returns to its poster. The slash key opens Search. Tab and Shift+Tab move between buttons. |
 | Playback | Space or Enter pauses and resumes. Left and Right seek ten seconds. Up and Down adjust volume. T previews a seek. Left and Right move the preview, Enter seeks, and Escape cancels. M toggles mute, O opens playback options, and the square brackets adjust mpv zoom. F or F11 switches fullscreen. Escape leaves fullscreen or returns to the title. |
+| DualSense on Windows | Connect the controller to Windows over Bluetooth and focus RustyFin. Use the D-pad or left stick to navigate, Cross to select, Circle to go back and L1/R1 to step through controls. Square, Triangle and Options use the X, Y and Start actions below. |
 | XInput controller | D-pad or left stick navigates, A selects, B goes back and shoulders move focus. In Search, A opens the on-screen keyboard, X deletes and Start submits. In Settings, the D-pad moves between controls and B returns focus to the setting you opened. During playback, Y opens settings and X previews a seek. |
+
+On Windows, a controller notification offers a button guide. Choose **Dismiss** to hide it for that controller layout on the current profile. While browsing, press **Create** on DualSense or **View** on Xbox to reopen the guide. You can also compare both layouts in **Settings → Playback → Controls**.
 
 ## Check a Dolby Vision setup
 

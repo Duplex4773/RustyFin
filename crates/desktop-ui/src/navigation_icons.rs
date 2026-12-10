@@ -33,6 +33,54 @@ macro_rules! glyph {
 
 const ICONS: &[(&str, &str)] = &[
     (
+        "pad/cross",
+        glyph!(
+            r#"<path d="M6 6l12 12M18 6 6 18" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "pad/circle",
+        glyph!(
+            r#"<path d="M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "pad/square",
+        glyph!(
+            r#"<path d="M5 5h14v14H5z" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "pad/triangle",
+        glyph!(
+            r#"<path d="M12 4l9 15H3z" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "pad/view",
+        glyph!(
+            r#"<path d="M8 8H3V3h13v5m-8 0h13v13H8z" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "pad/menu",
+        glyph!(
+            r#"<path d="M3 6h18M3 12h18M3 18h18" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "pad/create",
+        glyph!(
+            r#"<path d="M12 3v5M4 6l4 4m12-4-4 4" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "pad/dpad",
+        glyph!(
+            r#"<path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
         "playback/direct",
         glyph!(
             r#"<path d="M3 12h13m-5-5 5 5-5 5m10-13v16" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#

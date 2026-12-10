@@ -19,6 +19,8 @@ mod download_activity;
 mod gallery;
 mod home_settings;
 pub(super) use discover::marquee_art;
+#[cfg(windows)]
+mod controller_guide;
 mod controller_search;
 mod editor;
 mod explore;
@@ -2066,6 +2068,13 @@ impl Render for Library {
             self.player.as_ref().filter(|p| p.audio_only && !connecting),
             |r, p| r.child(self.mini_player(p, cx)),
         )
+        .children({
+            #[cfg(windows)]
+            let notice = self.controller_notice(cx);
+            #[cfg(not(windows))]
+            let notice: Option<Div> = None;
+            notice
+        })
         .children(if connecting || self.settings_overlay.is_some() {
             None
         } else {
