@@ -81,6 +81,64 @@ impl ResumeState {
     }
 }
 
+/// A requested replacement keeps the previous playback report open until
+/// the host confirms the new presentation or reopens the previous request.
+pub struct StreamReplacement<T> {
+    previous: T,
+    reports: SessionReports,
+    reported_position: f64,
+    paused: bool,
+    opened_at: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamReadiness {
+    Opening,
+    Presented,
+    Failed,
+}
+
+impl<T> StreamReplacement<T> {
+    pub fn new(
+        previous: T,
+        reports: SessionReports,
+        resume: ResumeState,
+        checkpoint: ResumeCheckpoint,
+        opened_at: Instant,
+    ) -> Self {
+        Self {
+            previous,
+            reports,
+            reported_position: checkpoint.position(resume.position),
+            paused: resume.paused,
+            opened_at,
+        }
+    }
+
+    /// The caller supplies a presented frame for video or a ready audio output.
+    pub fn readiness(&self, now: Instant, presented: bool, ended: bool) -> StreamReadiness {
+        if presented {
+            StreamReadiness::Presented
+        } else if ended || now.saturating_duration_since(self.opened_at) >= Duration::from_secs(40)
+        {
+            StreamReadiness::Failed
+        } else {
+            StreamReadiness::Opening
+        }
+    }
+
+    /// Submit this stop before observing reports from a confirmed replacement.
+    /// Also use this if the viewer exits while the replacement is opening.
+    pub fn finish_previous(mut self) -> Option<PendingReport> {
+        self.reports.finish(self.reported_position, self.paused)
+    }
+
+    /// Reopen the previous request and return ownership of its still-active report.
+    pub fn rollback(self) -> (T, SessionReports) {
+        (self.previous, self.reports)
+    }
+}
+
 pub fn sleep_due(at_end: bool, deadline: Option<Instant>, now: Instant) -> bool {
     at_end || deadline.is_some_and(|end| now >= end)
 }

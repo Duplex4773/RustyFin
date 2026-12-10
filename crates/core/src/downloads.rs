@@ -13,6 +13,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
+pub mod activity;
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SyncRule {
     pub series: String,

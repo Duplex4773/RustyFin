@@ -104,6 +104,20 @@ These APIs can be adopted one flow at a time. Each host owns scheduling, focus, 
 
 Windows and Linux consume these policies in the shared desktop code. The Android bridge can adopt them at its next shared pin update.
 
+
+### Download activity, settings and artwork
+
+- Use `Download::file_status` on a worker for the file state of saved downloads. Keep the active/cancelled transfer and its lifecycle in the host. Use `downloads::activity::TransferRate` for instantaneous speed from monotonic time and cumulative bytes. Use `ActivityHistory::with_completed_cleared` to update the profile's activity file. It reads the existing storage key and enqueue-time map. Clearing the history preserves the media files.
+- Use `Preferences::encode_backup` and `decode_backup` for a platform picker that works with bytes, or `export` and `import` for a path. Both use the bounded version 1 format with shared validation. Merge `restore_device_settings` against the receiving profile immediately before saving. Imports apply portable preferences and keep the receiving device's audio endpoint, display, download destination, local shader list and service settings. A custom shader selected on the exporting device is represented as Off in the backup.
+- Use `ArtworkPalette::sample` with decoded, tightly packed sRGB RGBA or BGRA pixels. It returns dominant and secondary colours and a horizontal colour centre when the artwork has usable colour. Use `readable_accent` with the actual surface colour for a legible accent. The host draws the background, gradients and transitions.
+
+### HDR source facts and stream replacement
+
+- `jellyfin::hdr::standard_hdr` recognises ordinary HDR10, HDR10+ and HLG tracks. Dolby Vision source facts include `base_layer`, which identifies HDR10, HLG and SDR compatibility separately. Use them with the host's observed decoder, renderer and display capabilities. Windows uses the HDR10 result for its existing compatible base-layer path.
+- Capture the current `ResumeState`, `ResumeCheckpoint`, playback request and `SessionReports` only after negotiation succeeds. Put the previous request and reports in `session::StreamReplacement` while the replacement renderer opens. For video, confirm on the first presented frame. Use `finish_previous` and submit its stop before the new session's start. If startup fails or ends prematurely, use `rollback` to reopen the previous request and reuse its reporting state. If the viewer exits during the attempt, finish the previous report. The host owns surfaces and reapplying the playback controls.
+
+The shared desktop consumes these APIs. Android can adopt the common APIs through its bridge when updating the pinned source.
+
 ## GitHub Releases updater
 
 Use `updater::UpdateClient::check` on a worker with the installed application version and one explicit `UpdateTarget`. The client selects the highest matching stable public GitHub release above the installed version. It compares version components numerically, including the optional positive Android or Linux hotfix counter.

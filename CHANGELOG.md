@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.133 - 2026-12-10
+
+- Share download activity and speed, portable settings backups, HDR source compatibility and artwork colour calculation. Imported backups preserve the receiving device’s download folder, display, audio endpoint and custom shader list.
+- Restore the previous desktop stream if a negotiated replacement fails before presenting. Preserve playback adjustments and confirm track changes and reporting when the replacement opens.
+
 ## 0.1.132 - 2026-12-10
 
 - Share connection recovery, offline catalogs and saved-copy selection in rustyfin-core. Preserve existing desktop and Android cache reads.

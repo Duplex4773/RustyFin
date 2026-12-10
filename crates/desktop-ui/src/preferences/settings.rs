@@ -215,22 +215,17 @@ impl DesktopSettings {
     }
 
     pub fn export(&self, path: &Path) -> Result<()> {
-        ProfilePreferences::from(self.clone())
-            .portable_copy()
-            .export(path)
+        ProfilePreferences::from(self.clone()).export(path)
     }
 
     pub fn import(path: &Path) -> Result<Self> {
-        let settings = ProfilePreferences::import(path)?;
-        settings.validate_portable()?;
-        Ok(settings.into())
+        Ok(ProfilePreferences::import(path)?.into())
     }
 
     pub fn restore_device_settings(&mut self, current: &Self) {
-        self.discord_app.clone_from(&current.discord_app);
-        self.anime_sync = current.anime_sync;
-        self.download_destination
-            .clone_from(&current.download_destination);
+        let mut imported = ProfilePreferences::from(self.clone());
+        imported.restore_device_settings(&ProfilePreferences::from(current.clone()));
+        *self = imported.into();
     }
 }
 

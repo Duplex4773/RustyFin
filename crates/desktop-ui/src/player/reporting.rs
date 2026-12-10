@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 static QUEUE: OnceLock<ReportQueue> = OnceLock::new();
 
-pub(super) fn report(report: PendingReport) {
+pub(crate) fn report(report: PendingReport) {
     let queue = QUEUE.get_or_init(|| {
         ReportQueue::new(|| {
             eprintln!("Jellyfin playback report failed.");

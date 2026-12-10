@@ -26,10 +26,6 @@ trait ValidateShortcuts {
 }
 impl ValidateShortcuts for DesktopSettings {
     fn validate(&self) -> Result<()> {
-        anyhow::ensure!(
-            (16..=72).contains(&self.playback.subtitle_size),
-            "Subtitle size must be between 16 and 72."
-        );
         let mut used = HashSet::new();
         for &(id, _, default) in SHORTCUTS {
             let key = self.binding(id, default);

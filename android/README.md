@@ -110,6 +110,8 @@ python -B android/verification/shared_media.py --serial emulator-5554 --output a
 
 The newer [core policy APIs](../crates/core/README.md#shared-policies) can replace the phone's local catalog snapshot, outage classification, saved-copy selection and bitrate ladder. Use the exact shared pin in both native dependencies when adopting them. Keep the Android cache readable on an offline upgrade, pass the address-specific origin through UniFFI, and surface the reauthentication result in Compose. Use shared playback summaries and season and chapter data with the phone's existing layouts. Android continues to own Surface, audio focus, foreground service and permission handling.
 
+For download-activity state, portable backup bytes, HDR classification, artwork colour and renderer replacement, use the [shared workflow contracts](../crates/core/README.md#download-activity-settings-and-artwork) when adopting the newer shared revision. Keep the Android activity history path and expose the core decisions through the bridge.
+
 ## Exercise shared playback and downloads
 
 Install the debug APK on a test device. From a checkout of the pinned shared revision, run `cargo run --locked -p rustyfin-jellyfin-fixture -- 48097`. Run the Android probe from the Android worktree and pass the pinned fixture's episode asset. The probe sets up `adb reverse tcp:48096 tcp:48096`, switches audio and embedded captions during playback, and checks paused position and decoded frames across Surface recreation. It also checks account-scoped report order, Back navigation, byte-range download resume and offline reconciliation.

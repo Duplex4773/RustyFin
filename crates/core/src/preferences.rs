@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs,
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -609,10 +609,16 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T> {
     }
 }
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    write_atomic(path, |out| {
+        serde_json::to_writer(out, value).map_err(Into::into)
+    })
+}
+
+fn write_atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
     let parent = path.parent().context("Invalid preferences location.")?;
     fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut temp, value)?;
+    write(temp.as_file_mut())?;
     temp.flush()?;
     temp.persist(path)?;
     Ok(())
@@ -659,6 +665,8 @@ impl Preferences {
     }
 }
 
+const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
+
 #[derive(Serialize, Deserialize)]
 struct Backup<T> {
     version: u8,
@@ -674,43 +682,134 @@ impl Preferences {
         Ok(())
     }
 
-    /// Prepare a version 1 backup using the existing portable fields.
+    /// Retain portable preferences and omit local endpoint names and file paths.
     pub fn portable_copy(&self) -> Self {
-        Self {
-            discord_app: None,
-            anime_sync: false,
-            download_destination: None,
-            ..self.clone()
+        let mut settings = self.clone();
+        settings.discord_app = None;
+        settings.anime_sync = false;
+        settings.download_destination = None;
+        settings.audio_endpoint = None;
+        settings.fullscreen_display = None;
+        settings.mpv.custom_shaders.clear();
+        if matches!(settings.mpv.shader, Shader::Custom(_)) {
+            settings.mpv.shader = Shader::Off;
         }
+        settings
     }
 
-    /// Retain device settings when applying a portable backup.
+    /// Merge device settings after decoding a portable backup.
     pub fn restore_device_settings(&mut self, current: &Self) {
         self.discord_app.clone_from(&current.discord_app);
         self.anime_sync = current.anime_sync;
         self.download_destination
             .clone_from(&current.download_destination);
+        self.audio_endpoint.clone_from(&current.audio_endpoint);
+        self.fullscreen_display
+            .clone_from(&current.fullscreen_display);
+        self.mpv
+            .custom_shaders
+            .clone_from(&current.mpv.custom_shaders);
+    }
+
+    fn backup(&self) -> Result<Backup<Self>> {
+        self.validate_portable()?;
+        Ok(Backup {
+            version: 1,
+            preferences: self.portable_copy(),
+        })
+    }
+
+    /// Encode a version 1 settings backup for a platform's file picker or share sheet.
+    pub fn encode_backup(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(&self.backup()?)?;
+        anyhow::ensure!(
+            bytes.len() <= MAX_SETTINGS_BYTES,
+            "The settings file is too large."
+        );
+        Ok(bytes)
+    }
+
+    pub fn decode_backup(bytes: &[u8]) -> Result<Self> {
+        anyhow::ensure!(
+            bytes.len() <= MAX_SETTINGS_BYTES,
+            "The settings file is too large."
+        );
+        let data: Backup<Self> = serde_json::from_slice(bytes)?;
+        anyhow::ensure!(data.version == 1, "Unsupported settings backup version.");
+        let settings = data.preferences.portable_copy();
+        settings.validate_portable()?;
+        Ok(settings)
     }
 
     pub fn export(&self, path: &Path) -> Result<()> {
-        save(
-            path,
-            &Backup {
-                version: 1,
-                preferences: self,
-            },
-        )
+        let bytes = self.encode_backup()?;
+        write_atomic(path, |out| out.write_all(&bytes).map_err(Into::into))
     }
 
     pub fn import(path: &Path) -> Result<Self> {
-        let file = fs::File::open(path)?;
-        anyhow::ensure!(
-            file.metadata()?.len() <= 1024 * 1024,
-            "The settings file is too large."
-        );
-        let data: Backup<Self> = serde_json::from_reader(file)?;
-        anyhow::ensure!(data.version == 1, "Unsupported settings backup version.");
-        Ok(data.preferences)
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(MAX_SETTINGS_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Self::decode_backup(&bytes)
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_and_new_backups_preserve_the_receiving_devices_settings() {
+        let mut source = Preferences::default();
+        source.autoplay = false;
+        source.subtitle_size = 48;
+        source.audio_endpoint = Some("old audio".into());
+        source.fullscreen_display = Some("old display".into());
+        source.download_destination = Some("old downloads".into());
+        source.mpv.shader = Shader::Custom("old shader".into());
+        source.mpv.custom_shaders.push("old shader".into());
+
+        let old = serde_json::to_vec(&Backup {
+            version: 1,
+            preferences: &source,
+        })
+        .unwrap();
+        let fresh = source.encode_backup().unwrap();
+        assert!(!String::from_utf8_lossy(&fresh).contains("old "));
+        let mut current = Preferences::default();
+        current.audio_endpoint = Some("current audio".into());
+        current.fullscreen_display = Some("current display".into());
+        current.download_destination = Some("current downloads".into());
+        current.mpv.custom_shaders.push("current shader".into());
+        for bytes in [&old, &fresh] {
+            let mut settings = Preferences::decode_backup(bytes).unwrap();
+            assert!(settings.audio_endpoint.is_none());
+            assert!(settings.fullscreen_display.is_none());
+            assert_eq!(settings.mpv.shader, Shader::Off);
+            assert!(settings.mpv.custom_shaders.is_empty());
+            settings.restore_device_settings(&current);
+            assert_eq!(settings.audio_endpoint, current.audio_endpoint);
+            assert_eq!(settings.fullscreen_display, current.fullscreen_display);
+            assert_eq!(settings.download_destination, current.download_destination);
+            assert_eq!(settings.mpv.custom_shaders, current.mpv.custom_shaders);
+            assert_eq!(settings.subtitle_size, 48);
+            assert!(!settings.autoplay);
+        }
+    }
+
+    #[test]
+    fn both_backup_decoders_validate_v1_and_its_size() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for invalid in [
+            br#"{"version":2,"preferences":{}}"#.to_vec(),
+            br#"{"version":1,"preferences":{"subtitle_size":8}}"#.to_vec(),
+            vec![b' '; MAX_SETTINGS_BYTES + 1],
+        ] {
+            fs::write(file.path(), &invalid).unwrap();
+            assert!(Preferences::decode_backup(&invalid).is_err());
+            assert!(Preferences::import(file.path()).is_err());
+        }
     }
 }
 

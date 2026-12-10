@@ -30,6 +30,91 @@ fn login(fixture: &Fixture, root: &Path, account: &str) -> Result<Server> {
 }
 
 #[test]
+fn replacing_a_stream_preserves_the_report_on_rollback_and_closes_it_on_commit() -> Result<()> {
+    use rustyfin_core::{
+        jellyfin::MediaChoice,
+        session::{ResumeCheckpoint, ResumeState, StreamReadiness, StreamReplacement},
+    };
+    let fixture = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let server = login(&fixture, root.path(), fixture_media::ACCOUNT)?;
+    let item = server.item(fixture_media::EPISODE)?;
+    let original = server
+        .prepare_original(
+            item,
+            Some(41.7),
+            Some(MediaChoice {
+                source: Some("ep-cut-1".into()),
+                audio: Some(fixture_media::SPANISH_AUDIO),
+                subtitle: Some(-1),
+            }),
+        )?
+        .request;
+    let replacement = original.request_server_sdr()?.into_renderer_input();
+    let resume = ResumeState::capture(true, 41.7, true);
+    let now = Instant::now();
+    let mut reports = SessionReports::new(original.reporter.clone());
+    reports
+        .observe(true, resume.position, true, now)
+        .unwrap()
+        .deliver()?;
+    let attempt = StreamReplacement::new(
+        original.clone(),
+        reports,
+        resume,
+        ResumeCheckpoint::default(),
+        now,
+    );
+    assert_eq!(
+        attempt.readiness(now, false, false),
+        StreamReadiness::Opening
+    );
+    assert_eq!(attempt.readiness(now, false, true), StreamReadiness::Failed);
+    assert_eq!(
+        attempt.readiness(now + Duration::from_secs(40), false, false),
+        StreamReadiness::Failed
+    );
+    let (restored, mut reports) = attempt.rollback();
+    assert_eq!(restored.session, original.session);
+    assert_eq!(restored.resume, 41.7);
+    assert!(
+        reports
+            .observe(true, 41.7, true, now + Duration::from_secs(1))
+            .is_none()
+    );
+    assert_eq!(fixture.reports().len(), 1);
+
+    let attempt =
+        StreamReplacement::new(restored, reports, resume, ResumeCheckpoint::default(), now);
+    assert_eq!(
+        attempt.readiness(now, true, false),
+        StreamReadiness::Presented
+    );
+    attempt.finish_previous().unwrap().deliver()?;
+    SessionReports::new(replacement.reporter.clone())
+        .observe(true, 41.7, true, now)
+        .unwrap()
+        .deliver()?;
+    let events = fixture.reports();
+    assert_eq!(
+        events
+            .iter()
+            .map(|(_, path, _)| path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Sessions/Playing",
+            "Sessions/Playing/Stopped",
+            "Sessions/Playing"
+        ]
+    );
+    assert_eq!(events[1].2["PlaySessionId"], original.session);
+    assert_eq!(events[1].2["PositionTicks"], 417_000_000);
+    assert_eq!(events[2].2["PlaySessionId"], replacement.session);
+    assert_eq!(events[2].2["IsPaused"], true);
+    Ok(())
+}
+
+#[test]
 fn artwork_cache_reuses_desktop_entries_and_separates_accounts() -> Result<()> {
     use rustyfin_core::{artwork_cache::ArtworkCache, jellyfin::ArtKind};
     let fixture = Fixture::start()?;

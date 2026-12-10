@@ -378,6 +378,12 @@ struct PasswordSignIn {
     password: Entity<InputState>,
 }
 
+impl Drop for Library {
+    fn drop(&mut self) {
+        self.discard_stream_replacement();
+    }
+}
+
 impl Library {
     #[cfg(target_os = "linux")]
     fn close_desktop_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1839,7 +1845,11 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        self.release_player();
+        if self.controls.stream_replacement.is_some() {
+            drop(self.player.take());
+        } else {
+            self.release_player();
+        }
         self.start_player_with_presenter(request, window, cx, allow_direct)?;
         if let Some(player) = &mut self.player {
             player.panel_open = panel_open;
@@ -1904,6 +1914,7 @@ impl Library {
                 self.controls.animate_chrome = scrolling::animations_enabled(cx);
                 self.controls.volume_hovered = false;
                 self.player = Some(player);
+                self.apply_pending_stream_adjustments();
                 self.update_caption_height();
             }
             #[cfg(target_os = "linux")]
@@ -1953,8 +1964,10 @@ impl Library {
                     let Some(player) = this.player.as_mut() else {
                         return false;
                     };
+                    let replacing_stream = this.controls.stream_replacement.is_some();
                     let current_display = window.display(cx).map(|d| d.id());
-                    if !player.audio_only
+                    if !replacing_stream
+                        && !player.audio_only
                         && player.status.ready
                         && !player.status.ended
                         && current_display != playback_display
@@ -1987,7 +2000,50 @@ impl Library {
                         }
                     }
                     let previous = player.status.clone();
-                    match player.poll(window) {
+                    match player.poll(window, replacing_stream) {
+                        Ok(()) if replacing_stream => {
+                            use rustyfin_core::session::StreamReadiness;
+                            let pending = this
+                                .controls
+                                .stream_replacement
+                                .as_ref()
+                                .expect("replacement is in progress");
+                            let state = pending.previous.readiness(
+                                Instant::now(),
+                                player.status.ready
+                                    && (player.audio_only || player.status.video_presented),
+                                player.status.ended,
+                            );
+                            match state {
+                                StreamReadiness::Failed => {
+                                    this.restore_stream_replacement(window, cx);
+                                }
+                                StreamReadiness::Presented => {
+                                    let captions = if player.mpv() {
+                                        None
+                                    } else {
+                                        request.subtitle_track.clone()
+                                    };
+                                    this.confirm_stream_replacement();
+                                    if let Some(track) = captions {
+                                        this.load_native_subtitles(
+                                            server.clone(),
+                                            request.source.id.clone(),
+                                            track,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                    cx.notify();
+                                    return true;
+                                }
+                                StreamReadiness::Opening => {
+                                    cx.notify();
+                                    return true;
+                                }
+                            }
+                        }
                         #[cfg(target_os = "linux")]
                         Err(error) if error.is::<crate::player::DirectWaylandFailure>() => {
                             eprintln!("{error:#}");
@@ -2004,6 +2060,11 @@ impl Library {
                             }
                             cx.notify();
                             return false;
+                        }
+                        Err(error) if replacing_stream => {
+                            let candidate = player.opening_request.clone();
+                            drop(this.player.take());
+                            this.playback_error(&candidate, error, window, cx);
                         }
                         Err(error) => {
                             request = player.opening_request.clone();
@@ -2333,6 +2394,10 @@ impl Library {
                 self.message = format!("{e:#}");
             }
         } else {
+            if self.restore_stream_replacement(window, cx) {
+                cx.notify();
+                return;
+            }
             let retry = self.playing.as_ref().map(|item| playback::Retry {
                 item: item.clone(),
                 choice: MediaChoice {
@@ -2351,13 +2416,6 @@ impl Library {
             });
             let message = format!("{} · {error:#}", request.format);
             if let Some(retry) = retry {
-                if request.transcode_reason
-                    == Some(crate::jellyfin::TranscodeReason::RemoteBuffering)
-                    && std::mem::take(&mut self.controls.retry_failed_adaptation)
-                {
-                    self.retry_playback(retry, window, cx);
-                    return;
-                }
                 self.failed_notice(
                     message,
                     request.route.native_profile().is_some(),
@@ -2378,6 +2436,7 @@ impl Library {
     }
 
     fn release_player(&mut self) {
+        let switching = self.discard_stream_replacement();
         self.generation = self.generation.wrapping_add(1);
         self.controls.subtitle_job = None;
         self.controls.episodes = Default::default();
@@ -2388,7 +2447,7 @@ impl Library {
         let Some(id) = self.playing.as_ref().map(|i| i.id.clone()) else {
             return;
         };
-        if !player.status.ready {
+        if switching || !player.status.ready {
             return;
         }
         let ticks = if player.status.ended {

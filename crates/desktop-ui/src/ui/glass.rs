@@ -4,6 +4,7 @@ use super::theme::{
 use crate::preferences::{ArtworkColourIntensity, FeaturedBackground};
 use gpui::{App, Div, Hsla, ImageId, RenderImage, Rgba, Window, hsla, rgb};
 use gpui::{Bounds, ObjectFit, canvas, div, img, point, prelude::*, px, relative, size};
+use rustyfin_core::artwork_palette::{ArtworkPalette, Hsl, PixelOrder, readable_accent};
 use std::{
     sync::{Arc, OnceLock},
     time::Instant,
@@ -22,24 +23,23 @@ struct Palette {
     main_x: f32,
 }
 
-fn relative_luminance(colour: Rgba) -> f32 {
-    let linear = |channel: f32| {
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(colour.r) + 0.7152 * linear(colour.g) + 0.0722 * linear(colour.b)
-}
-
 fn featured_accent_colour(palette: &Palette) -> Option<Rgba> {
     if palette.tint == Hsla::from(rgb(NEUTRAL)) {
         return None;
     }
-    let colour = hsla(palette.tint.h, palette.tint.s.min(0.38), 0.84, 1.).into();
-    let contrast = (relative_luminance(colour) + 0.05) / (relative_luminance(rgb(SELECTED)) + 0.05);
-    Some(if contrast >= 4.5 { colour } else { rgb(TEXT) })
+    let tint = Hsl {
+        h: palette.tint.h,
+        s: palette.tint.s,
+        l: palette.tint.l,
+    };
+    let background = rgb(SELECTED);
+    let fallback = rgb(TEXT);
+    let [r, g, b] = readable_accent(
+        tint,
+        [background.r, background.g, background.b],
+        [fallback.r, fallback.g, fallback.b],
+    );
+    Some(Rgba { r, g, b, a: 1. })
 }
 
 pub(super) fn artwork_accent(image: &RenderImage) -> Option<Rgba> {
@@ -148,52 +148,19 @@ fn padded_image(image: Arc<RenderImage>) -> gpui::Img {
         .object_fit(ObjectFit::Fill)
 }
 
-// Sample the decoded GPUI frame in BGRA order. Give coloured midtones a vote,
-// so letterboxing, white lettering and black shadows don't dominate the tint.
 fn artwork_palette(pixels: &[u8], width: usize, height: usize) -> Palette {
-    let mut hues = [0_f32; 24];
-    let mut positions = [0_f32; 24];
-    let (pixels, _) = pixels.as_chunks::<4>();
-    for y in (0..height).step_by(height.div_ceil(24).max(1)) {
-        for x in (0..width).step_by(width.div_ceil(40).max(1)) {
-            let [b, g, r, a] = pixels[y * width + x];
-            let color = Hsla::from(rgb(u32::from_be_bytes([0, r, g, b])));
-            if a < 128 || color.s < 0.13 || !(0.10..0.90).contains(&color.l) {
-                continue;
-            }
-            let bin = (color.h * 24.).round() as usize % 24;
-            let vote = color.s * (1. - (2. * color.l - 1.).abs());
-            hues[bin] += vote;
-            positions[bin] += vote * (x as f32 + 0.5) / width as f32;
-        }
-    }
-    let (bin, weight) = hues
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .unwrap();
-    if *weight < 1. {
+    let Some(palette) = ArtworkPalette::sample(pixels, width, height, PixelOrder::Bgra) else {
         return Palette {
             tint: rgb(NEUTRAL).into(),
             accent: hsla(0., 0., 0.23, 1.),
             main_x: 0.69,
         };
-    }
-    let tint = hsla(bin as f32 / 24., 0.36, 0.185, 1.);
-    let accent = (0..24)
-        .filter(|&i| (3..=21).contains(&bin.abs_diff(i)) && hues[i] > weight * 0.05)
-        .max_by(|&a, &b| hues[a].total_cmp(&hues[b]));
-    let main_x = positions[bin] / weight;
-    let main_on_left = accent.is_some_and(|i| main_x < positions[i] / hues[i]);
+    };
+    let colour = |hsl: Hsl| hsla(hsl.h, hsl.s, hsl.l, 1.);
     Palette {
-        tint,
-        accent: hsla(
-            accent.unwrap_or(bin) as f32 / 24.,
-            if accent.is_some() { 0.42 } else { 0.25 },
-            0.32,
-            1.,
-        ),
-        main_x: if main_on_left { 0.23 } else { 0.77 } + (main_x - 0.5) * 0.18,
+        tint: colour(palette.dominant),
+        accent: colour(palette.secondary),
+        main_x: palette.centre_x,
     }
 }
 
@@ -721,7 +688,9 @@ mod tests {
 
     #[test]
     fn featured_accents_follow_the_palette_and_meet_the_readability_floor() {
-        let backing = relative_luminance(rgb(SELECTED));
+        use rustyfin_core::artwork_palette::contrast_ratio;
+        let background = rgb(SELECTED);
+        let backing = [background.r, background.g, background.b];
         for bin in 0..24 {
             let colour = featured_accent_colour(&Palette {
                 tint: hsla(bin as f32 / 24., 0.38, 0.19, 1.),
@@ -730,7 +699,7 @@ mod tests {
             })
             .unwrap();
             assert_ne!(colour, rgb(TEXT));
-            assert!((relative_luminance(colour) + 0.05) / (backing + 0.05) >= 4.5);
+            assert!(contrast_ratio([colour.r, colour.g, colour.b], backing) >= 4.5);
         }
         let grey = artwork_palette(&[155, 155, 155, 255], 1, 1);
         assert!(featured_accent_colour(&grey).is_none());
