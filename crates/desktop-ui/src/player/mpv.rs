@@ -618,10 +618,9 @@ fn windows_options(
         set("tone-mapping", "auto");
         set("hdr-compute-peak", "auto");
         if base {
+            // The format filter drops both RPU and EL. Keeping the normal video
+            // chain lets mpv report the active hardware decoder during startup.
             set("vf", "format=dolbyvision=no:enhancement-layer=no");
-            if !matches!(request.route, Route::MelHdr10 | Route::DolbyHdr10Base) {
-                set("lavfi-complex", "[vid1]null[vo]");
-            }
         }
         if sdr {
             set("target-colorspace-hint-mode", "target");
