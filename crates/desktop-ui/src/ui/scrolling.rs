@@ -2,9 +2,8 @@ use super::*;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
 
-const WHEEL_DURATION: Duration = Duration::from_millis(100);
+const WHEEL_DURATION: Duration = Duration::from_millis(125);
 const SHELF_DURATION: Duration = Duration::from_millis(165);
-const IMMEDIATE_WHEEL_FRACTION: f32 = 0.35;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Surface {
@@ -53,22 +52,28 @@ impl WheelMotion {
         if position == target {
             return None;
         }
-        // Apply part of this notch during input dispatch. Several notches can
-        // arrive before the next frame; each contributes its own immediate step.
-        // Shelf buttons move by a whole page and ease across the full distance.
-        let start = match surface {
-            Surface::Shelf(_) => position,
-            _ => (position + delta * IMMEDIATE_WHEEL_FRACTION)
-                .clamp(position.min(target), position.max(target)),
+        let shelf = matches!(surface, Surface::Shelf(_));
+        // Repeated input against an already queued edge doesn't extend the animation.
+        if previous
+            .as_ref()
+            .is_some_and(|motion| motion.target == target)
+        {
+            return previous;
+        }
+        // Advance the outgoing curve to the event time. Inputs can arrive between
+        // frames, and each must extend the destination without jumping the offset
+        // or repeatedly restarting the curve from the last painted frame.
+        let outgoing = previous.as_ref().map(|motion| motion.sample(now));
+        let start = if shelf {
+            position
+        } else {
+            outgoing.map_or(position, |(at, _)| at.clamp(-limit, px(0.)))
         };
-        let distance = f32::from(target - start);
-        let speed = distance / surface.duration().as_secs_f32();
-        // Match the outgoing velocity for a continuing gesture. Starting or
-        // reversing the wheel gets an immediate response in the new direction.
-        let initial_speed = previous.as_ref().map_or(speed * 1.6, |motion| {
-            let previous_speed = motion.sample(now).1;
-            previous_speed.clamp((3. * speed).min(0.), (3. * speed).max(0.))
-        });
+        let speed = f32::from(target - start) / surface.duration().as_secs_f32();
+        let initial_speed = outgoing
+            .map_or(speed * if shelf { 1.6 } else { 1.25 }, |(_, velocity)| {
+                velocity.clamp((3. * speed).min(0.), (3. * speed).max(0.))
+            });
         Some(Self {
             surface,
             start,
@@ -405,18 +410,41 @@ mod tests {
     }
 
     #[test]
-    fn queued_wheel_ticks_move_immediately_then_settle_within_100_ms() {
+    fn queued_notches_are_continuous_independent_of_frame_rate() {
         let now = Instant::now();
         let limit = px(500.);
         let mut m = WheelMotion::push(None, Surface::Page, px(0.), px(-40.), limit, now).unwrap();
-        assert_eq!(m.position, px(-14.));
-        m = WheelMotion::push(Some(m), Surface::Page, px(-14.), px(-40.), limit, now).unwrap();
-        assert_eq!(m.position, px(-28.));
+        m = WheelMotion::push(Some(m), Surface::Page, px(0.), px(-40.), limit, now).unwrap();
+        assert_eq!(m.position, px(0.));
         assert_eq!(m.target, px(-80.));
-        assert!(m.advance(now + Duration::from_millis(50), limit, true));
-        assert!(m.position < px(-56.));
-        assert!(!m.advance(now + Duration::from_millis(100), limit, true));
-        assert_eq!(m.position, px(-80.));
+        let event = now + Duration::from_millis(9);
+        let (position, speed) = m.sample(event);
+        assert!(position < px(0.) && position > px(-15.));
+        // A third notch arrives before any animation frame has been painted.
+        m = WheelMotion::push(Some(m), Surface::Page, px(0.), px(-40.), limit, event).unwrap();
+        assert_eq!(m.position, position);
+        assert_eq!(m.sample(event).1, speed);
+        assert_eq!(m.target, px(-120.));
+        assert!(!m.advance(event + super::WHEEL_DURATION, limit, true));
+        assert_eq!(m.position, px(-120.));
+    }
+
+    #[test]
+    fn repeated_notches_at_the_edge_preserve_the_arrival_time() {
+        let now = Instant::now();
+        let limit = px(50.);
+        let m = WheelMotion::push(None, Surface::Page, px(-20.), px(-40.), limit, now).unwrap();
+        let mut m = WheelMotion::push(
+            Some(m),
+            Surface::Page,
+            px(-20.),
+            px(-40.),
+            limit,
+            now + Duration::from_millis(60),
+        )
+        .unwrap();
+        assert!(!m.advance(now + super::WHEEL_DURATION, limit, true));
+        assert_eq!(m.position, -limit);
     }
 
     #[test]
