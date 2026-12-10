@@ -36,6 +36,110 @@ impl CredentialStore for Vault {
 }
 
 #[test]
+fn verified_address_switch_recovers_completed_and_partial_series_downloads() -> Result<()> {
+    use rustyfin_core::{
+        downloads,
+        jellyfin::offline::{Download, Transfer, prepare_download_destination},
+    };
+    use std::{fs, sync::atomic::AtomicBool};
+
+    let lan_endpoint = Fixture::start()?;
+    let remote_endpoint = Fixture::start()?;
+    let root = tempfile::tempdir()?;
+    let lan = fixture_login(&lan_endpoint, root.path(), "west")?;
+    let lan_profile = lan.profile_path()?;
+    let disk = root.path().join("external");
+    fs::create_dir(&disk)?;
+    prepare_download_destination(&lan_profile, &disk)?;
+    preferences::save(
+        &lan_profile.join("preferences.json"),
+        &Preferences {
+            download_destination: Some(disk.clone()),
+            ..Default::default()
+        },
+    )?;
+    let (episodes, queued) =
+        downloads::enqueue_group(&lan, &lan.item("series")?, &AtomicBool::new(false))?;
+    queued?;
+    assert_eq!(episodes.len(), 2);
+    let completed = &episodes[0];
+    let partial = &episodes[1];
+    lan.transfer(completed, &Transfer::default())?;
+    let (_, local, _) = completed.local(&lan_profile)?;
+    let original = local.url.to_file_path().unwrap();
+    let bytes = fs::read(&original)?;
+    assert!(original.starts_with(&disk));
+    drop(local);
+    completed.progress(&lan_profile, 42_000_000, false)?;
+    let partial_dir = original
+        .parent()
+        .unwrap()
+        .with_file_name(partial.storage_key());
+    fs::create_dir_all(&partial_dir)?;
+    fs::write(partial_dir.join("partial"), &bytes[..128])?;
+    fs::write(
+        partial.dir(&lan_profile).join("partial.json"),
+        br#"{"validator":"\"fixture-v1\""}"#,
+    )?;
+    // User pauses follow the episode. Transport failures only suppress retries at the failed address.
+    partial.mark_transfer_failed(&lan_profile)?;
+    partial.set_paused(&lan_profile, true)?;
+    assert!(downloads::next_transfer(&episodes, &lan_profile).is_none());
+
+    // An older installation has only address-based records. Visiting the LAN
+    // libraries on upgrade must establish its identity without a fresh login.
+    fs::remove_file(root.path().join("profiles/download-accounts.json"))?;
+    lan.libraries()?;
+    drop(lan);
+    drop(lan_endpoint);
+
+    let remote = fixture_login(&remote_endpoint, root.path(), "west")?;
+    let active = remote.profile_path()?;
+    assert_ne!(lan_profile, active);
+    let rows = Download::list(&active)?;
+    assert_eq!(rows.len(), 2);
+    let ready = rows.iter().find(|d| d.ready(&active)).unwrap();
+    assert_eq!(
+        ready.item.origin.as_deref(),
+        remote.identity().map(|a| a.key.as_str())
+    );
+    let (item, local, _) = ready.local(&active)?;
+    assert_eq!(item.position(), 42_000_000);
+    assert_eq!(local.url.to_file_path().unwrap(), original);
+    drop(local);
+    assert!(downloads::next_transfer(&rows, &active).is_none());
+    partial.set_paused(&lan_profile, false)?;
+    partial.mark_transfer_failed(&lan_profile)?;
+    let next = downloads::next_transfer(&rows, &active).unwrap();
+    remote.transfer(next, &Transfer::default())?;
+    assert_eq!(fs::read(partial_dir.join("original"))?, bytes);
+    assert!(remote_endpoint.calls().iter().any(|call| call.route
+        == format!("Items/{}/Download", next.source.id)
+        && call.byte_range == "bytes=128-"));
+    let same = remote.add_download(&remote.item(&ready.item.id)?, &MediaChoice::default())?;
+    assert!(same.ready(&active));
+    assert_eq!(same.dir(&active), completed.dir(&lan_profile));
+    let other = fixture_login(&remote_endpoint, root.path(), "east")?;
+    assert!(Download::list(&other.profile_path()?)?.is_empty());
+    assert!(other.transfer(next, &Transfer::default()).is_err());
+    let config = fixture_config(root.path());
+    let account = Server::new(&remote_endpoint.url("west"), config.clone())?
+        .authenticate_by_name("west", "fixture-password")?;
+    let vault = account.encode_for_vault()?;
+    drop(remote);
+    drop(remote_endpoint);
+    let restored = Server::restore(Account::decode_from_vault(&vault)?, config)?;
+    assert_eq!(
+        Download::list(&restored.profile_path()?)?
+            .iter()
+            .filter(|d| d.ready(&active))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn automatic_downloads_are_marked_and_manually_saving_the_same_copy_protects_it() -> Result<()> {
     use rustyfin_core::{
         downloads,
@@ -402,8 +506,8 @@ fn library_probe_distinguishes_a_closed_connection_from_http_and_decode_errors()
     Ok(())
 }
 
-fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Result<Server> {
-    let config = ClientConfig {
+fn fixture_config(root: &std::path::Path) -> ClientConfig {
+    ClientConfig {
         device_name: "Linux".into(),
         installation_id: "sdr-fixture".into(),
         app_version: "2.1".into(),
@@ -411,7 +515,11 @@ fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Res
             data: root.join("profiles"),
             cache: root.join("cache"),
         },
-    };
+    }
+}
+
+fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Result<Server> {
+    let config = fixture_config(root);
     let server = Server::new(&fixture.url(prefix), config.clone())?;
     Server::restore(
         server.authenticate_by_name(prefix, "fixture-password")?,

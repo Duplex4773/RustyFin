@@ -75,6 +75,7 @@ pub(super) struct Downloads {
     pub profile: Option<PathBuf>,
     pub active: Option<(String, Arc<Transfer>)>,
     worker: Option<Task<()>>,
+    retry_after: Option<Instant>,
     pub rules: Vec<SyncRule>,
     rule_job: Option<Task<()>>,
     coordinator: Coordinator,
@@ -554,7 +555,12 @@ impl Library {
                 });
             }));
         }
-        if self.downloads.active.is_some() {
+        if self.downloads.active.is_some()
+            || self
+                .downloads
+                .retry_after
+                .is_some_and(|t| Instant::now() < t)
+        {
             return;
         }
         let Some(d) = downloads::next_transfer(&self.downloads.records, path).cloned() else {
@@ -571,6 +577,7 @@ impl Library {
         let state = Arc::new(Transfer::default());
         self.downloads.rate = TransferRate::default();
         self.downloads.active = Some((d.storage_key(), state.clone()));
+        let owner = path.clone();
         let target = d.clone();
         let work = cx
             .background_executor()
@@ -578,11 +585,20 @@ impl Library {
         self.downloads.worker = Some(cx.spawn_in(w, async move |view, cx| {
             let result = work.await;
             let _ = view.update(cx, |s, cx| {
+                if s.downloads.profile.as_ref() != Some(&owner) {
+                    return;
+                }
                 s.downloads.active = None;
                 s.downloads.rate = TransferRate::default();
                 if let Err(e) = result {
-                    if let Some(p) = &s.downloads.profile {
-                        let _ = d.set_paused(p, true);
+                    if matches!(
+                        e.downcast_ref::<std::fs::TryLockError>(),
+                        Some(std::fs::TryLockError::WouldBlock)
+                    ) {
+                        // The previous address may still be releasing this file.
+                        s.downloads.retry_after = Some(Instant::now() + Duration::from_secs(2));
+                    } else {
+                        let _ = d.mark_transfer_failed(&owner);
                     }
                     s.downloads.notice = format!("{} · {e:#}", d.item.name);
                 } else if s.downloads.profile.as_ref().is_some_and(|p| d.ready(p))

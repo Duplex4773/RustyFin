@@ -24,6 +24,7 @@ pub mod formats;
 pub mod hdr;
 mod sdr;
 pub use sdr::{SdrPlayback, TranscodeCodec, TranscodeReason};
+mod download_accounts;
 pub mod home_state;
 pub mod identity;
 pub mod lineup;
@@ -667,16 +668,21 @@ impl Server {
         #[serde(rename_all = "PascalCase")]
         struct Auth {
             user: Identity,
+            server_id: Option<String>,
             access_token: String,
         }
         let auth: Auth = read_response(response)?;
-        Ok(Account {
+        let account = Account {
             server: self.base.to_string(),
             device: self.config.installation_id.clone(),
             user: auth.user.id,
             username: auth.user.name,
             token: auth.access_token,
-        })
+        };
+        if let Some(id) = auth.server_id {
+            download_accounts::bind(&self.config.storage.data, &account.profile(), &id)?;
+        }
+        Ok(account)
     }
 
     pub(crate) fn ensure_origin(&self, item: &Item) -> Result<()> {

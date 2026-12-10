@@ -234,7 +234,8 @@ fn serve(
         installation: params("DeviceId"),
         version: params("Version"),
     });
-    let user = json!({"AccessToken":secret,"User":{"Id":"same-user","Name":prefix}});
+    let user =
+        json!({"ServerId":prefix,"AccessToken":secret,"User":{"Id":"same-user","Name":prefix}});
     let page = |items: Vec<Value>| json!({"TotalRecordCount":items.len(),"Items":items});
     let response = match parts.as_slice() {
         ["System", "Info", "Public"] => {
@@ -251,6 +252,7 @@ fn serve(
         {
             user
         }
+        ["Users", "Me"] => json!({"Id":"same-user","Name":prefix,"ServerId":prefix}),
         ["Users", _] => return json_response(req, 401, Value::Null),
         ["UserViews"] => page(vec![
             json!({"Id":"movies","Name":"Movies","Type":"CollectionFolder","CollectionType":"movies"}),

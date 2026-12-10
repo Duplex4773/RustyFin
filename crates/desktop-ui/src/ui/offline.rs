@@ -476,6 +476,15 @@ impl Library {
                     Ok(libraries) => {
                         s.offline.unreachable.remove(&owner);
                         s.libraries = libraries;
+                        // The authenticated probe may just have linked a legacy LAN profile.
+                        if (first || was_offline)
+                            && let Some(profile) = &s.downloads.profile
+                        {
+                            match crate::jellyfin::offline::Download::list(profile) {
+                                Ok(records) => s.downloads.records = records,
+                                Err(error) => s.downloads.notice = error.to_string(),
+                            }
+                        }
                         s.start_catalog_cache(w, cx);
                         if was_offline {
                             s.offline.home_job = None;

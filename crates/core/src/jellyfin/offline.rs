@@ -201,6 +201,9 @@ pub struct Download {
     replaces: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     destination: Option<PathBuf>,
+    // Reconstructed from verified local storage; never accepted from metadata.
+    #[serde(skip)]
+    storage_profile: Option<PathBuf>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct PartialFile {
@@ -302,6 +305,7 @@ impl Download {
         let mut current: Self = serde_json::from_reader(File::open(&path)?)?;
         current.pinned = pinned;
         preferences::save(&path, &current)?;
+        current.storage_profile.clone_from(&self.storage_profile);
         current.restore_owner(profile);
         Ok(current)
     }
@@ -313,15 +317,23 @@ impl Download {
     pub fn transcode_codec(&self) -> Option<TranscodeCodec> {
         (self.quality != DownloadQuality::Original).then_some(self.codec)
     }
+    fn storage_profile<'a>(&'a self, profile: &'a Path) -> &'a Path {
+        self.storage_profile.as_deref().unwrap_or(profile)
+    }
+
     pub fn dir(&self, profile: &Path) -> PathBuf {
-        profile.join("downloads").join(self.storage_key())
+        self.storage_profile(profile)
+            .join("downloads")
+            .join(self.storage_key())
     }
 
     fn media_dir(&self, profile: &Path) -> Result<PathBuf> {
         match self.destination.as_deref() {
-            Some(destination) => {
-                Ok(available_destination(profile, destination)?.join(self.storage_key()))
-            }
+            Some(destination) => Ok(available_destination(
+                self.storage_profile(profile),
+                destination,
+            )?
+            .join(self.storage_key())),
             None => Ok(self.dir(profile)),
         }
     }
@@ -332,7 +344,7 @@ impl Download {
 
     // All renditions of an edition share the original progress journal.
     fn progress_dir(&self, profile: &Path) -> PathBuf {
-        profile
+        self.storage_profile(profile)
             .join("downloads")
             .join(DownloadQuality::Original.storage_key(&self.source.id, TranscodeCodec::default()))
     }
@@ -441,7 +453,19 @@ impl Download {
     }
 
     pub fn paused(&self, profile: &Path) -> bool {
-        self.dir(profile).join("paused").exists()
+        self.dir(profile).join("paused").exists() || self.failed_marker(profile).exists()
+    }
+
+    fn failed_marker(&self, profile: &Path) -> PathBuf {
+        self.dir(profile).join(format!(
+            "failed-{}",
+            profile.file_name().unwrap_or_default().to_string_lossy()
+        ))
+    }
+
+    /// Suppress retries at the failing address. Another verified address may retry.
+    pub fn mark_transfer_failed(&self, profile: &Path) -> Result<()> {
+        Ok(fs::write(self.failed_marker(profile), [])?)
     }
     pub fn removed(&self, profile: &Path) -> bool {
         self.dir(profile).join("removed").exists()
@@ -452,7 +476,7 @@ impl Download {
         lock.try_lock()
             .context("Stop playback or pause the transfer before removing this download.")?;
         let record: Self = serde_json::from_reader(File::open(dir.join("metadata.json"))?)?;
-        record.remove_files(profile)
+        record.remove_files(self.storage_profile(profile))
     }
 
     pub(crate) fn remove_replaced(&self, profile: &Path, replacement: &Self) -> Result<()> {
@@ -473,6 +497,7 @@ impl Download {
         }
         let _metadata = metadata_lock(&dir)?;
         let current: Self = serde_json::from_reader(File::open(dir.join("metadata.json"))?)?;
+        let profile = self.storage_profile(profile);
         if current.automatic
             && !current.pinned
             && current.ready(profile)
@@ -508,32 +533,71 @@ impl Download {
         let marker = self.dir(profile).join("paused");
         if paused {
             fs::write(marker, [])?;
-        } else if let Err(e) = fs::remove_file(marker)
-            && e.kind() != ErrorKind::NotFound
-        {
-            return Err(e.into());
+        } else {
+            for path in [marker, self.failed_marker(profile)] {
+                if let Err(error) = fs::remove_file(path)
+                    && error.kind() != ErrorKind::NotFound
+                {
+                    return Err(error.into());
+                }
+            }
         }
         Ok(())
     }
     pub fn list(profile: &Path) -> Result<Vec<Self>> {
-        let root = profile.join("downloads");
-        let entries = match fs::read_dir(root) {
-            Ok(e) => e,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
-            Err(e) => return Err(e.into()),
-        };
-        let mut all = Vec::new();
-        for entry in entries {
-            let path = entry?.path().join("metadata.json");
-            if path.is_file() {
-                let mut record: Self = serde_json::from_reader(File::open(path)?)?;
-                record.restore_owner(profile);
-                all.push(record);
+        let mut records = std::collections::BTreeMap::<String, Self>::new();
+        for physical in download_accounts::profiles(profile)? {
+            let entries = match fs::read_dir(physical.join("downloads")) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            for entry in entries {
+                let path = entry?.path().join("metadata.json");
+                if let Some(record) = Self::load_at(&path, &physical, profile)? {
+                    let key = record.storage_key();
+                    if records
+                        .get(&key)
+                        .is_none_or(|prior| record.priority(profile) > prior.priority(profile))
+                    {
+                        records.insert(key, record);
+                    }
+                }
             }
         }
+        let mut all: Vec<_> = records.into_values().collect();
         all.sort_by_key(|d| d.queued);
         Ok(all)
     }
+
+    fn load_at(path: &Path, physical: &Path, active: &Path) -> Result<Option<Self>> {
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut record: Self = serde_json::from_reader(file)?;
+        record.storage_profile = Some(physical.to_owned());
+        record.restore_owner(active);
+        Ok(Some(record))
+    }
+
+    // Keep legacy duplicates on disk. Prefer a usable finished copy, then the
+    // longest partial, with a stable tie-breaker across address switches.
+    fn priority<'a>(&'a self, profile: &'a Path) -> (bool, bool, u64, &'a Path) {
+        let partial = self
+            .media_dir(profile)
+            .ok()
+            .and_then(|dir| fs::metadata(dir.join("partial")).ok())
+            .map_or(0, |file| file.len());
+        (
+            !self.removed(profile),
+            matches!(self.integrity(profile), Ok(LocalIntegrity::Ready { .. })),
+            partial,
+            self.storage_profile(profile),
+        )
+    }
+
     pub fn item_with_progress(&self, profile: &Path) -> Result<Item> {
         let dir = self.progress_dir(profile);
         fs::create_dir_all(&dir)?;
@@ -799,9 +863,41 @@ impl Server {
             item.name
         );
 
-        let folder = profile
-            .join("downloads")
-            .join(quality.storage_key(&source.id, codec));
+        let root = profile.parent().context("Invalid download profile.")?;
+        let _queue_lock = download_accounts::lock(root)?;
+        let key = quality.storage_key(&source.id, codec);
+        let profiles = download_accounts::profiles(&profile)?;
+        let mut existing: Option<Download> = None;
+        for physical in &profiles {
+            let path = physical.join("downloads").join(&key).join("metadata.json");
+            if let Some(record) = Download::load_at(&path, physical, &profile)?
+                && existing
+                    .as_ref()
+                    .is_none_or(|prior| record.priority(&profile) > prior.priority(&profile))
+            {
+                existing = Some(record);
+            }
+        }
+        // Co-locate new renditions with an existing edition's progress journal.
+        let physical = if let Some(record) = &existing {
+            record.storage_profile(&profile)
+        } else {
+            profiles
+                .iter()
+                .find(|path| {
+                    DownloadQuality::ALL.iter().any(|quality| {
+                        [TranscodeCodec::H264, TranscodeCodec::H265]
+                            .iter()
+                            .any(|codec| {
+                                path.join("downloads")
+                                    .join(quality.storage_key(&source.id, *codec))
+                                    .is_dir()
+                            })
+                    })
+                })
+                .unwrap_or(&profile)
+        };
+        let folder = physical.join("downloads").join(key);
         fs::create_dir_all(&folder)?;
         let _metadata = metadata_lock(&folder)?;
         let path = folder.join("metadata.json");
@@ -812,13 +908,17 @@ impl Server {
         };
         if path.is_file() {
             let mut record: Download = serde_json::from_reader(File::open(&path)?)?;
-            record.item.origin.clone_from(&item.origin);
+            record.storage_profile = Some(physical.to_owned());
+            record.restore_owner(&profile);
             let removed = !automatic && record.removed(&profile);
             // Keep the transfer and playback lock held while assigning a new location.
             let _transfer = if removed {
                 let lock = transfer_lock(&folder)?;
                 lock.try_lock().context("This download is still in use.")?;
                 record.destination = current_download_destination(&profile)?;
+                if let Some(destination) = &record.destination {
+                    prepare_download_destination(physical, destination)?;
+                }
                 record.queued = queued_at()?.max(record.queued.saturating_add(1));
                 Some(lock)
             } else {
@@ -861,13 +961,20 @@ impl Server {
             _ if audio.is_some() => format!("MP4 · {} · AAC", codec.label()),
             _ => format!("MP4 · {}", codec.label()),
         };
+        let destination = current_download_destination(&profile)?;
+        if physical != profile
+            && let Some(destination) = &destination
+        {
+            prepare_download_destination(physical, destination)?;
+        }
         let download = Download {
             quality,
             codec,
             automatic,
             pinned: false,
+            storage_profile: Some(physical.to_owned()),
             replaces,
-            destination: current_download_destination(&profile)?,
+            destination,
             item,
             source,
             subtitle,
@@ -947,6 +1054,7 @@ impl Server {
         lock.try_lock()
             .context("Another RustyFin window is downloading this version.")?;
         let mut record: Download = serde_json::from_reader(File::open(dir.join("metadata.json"))?)?;
+        record.storage_profile.clone_from(&d.storage_profile);
         record.restore_owner(&profile);
         let d = &record;
         if d.removed(&profile) || d.paused(&profile) {

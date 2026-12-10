@@ -1,4 +1,4 @@
-use super::{Item, Page, Server, Stream, read};
+use super::{Item, Page, Server, Stream, download_accounts, read};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io::Read};
@@ -639,11 +639,31 @@ impl Server {
     }
 
     pub fn libraries_with_timeout(&self, timeout: std::time::Duration) -> Result<Vec<Item>> {
+        let started = std::time::Instant::now();
         let page: Page = read(
             self.get(&["UserViews"])
                 .query(&[("userId", self.user_id()?)])
                 .timeout(timeout),
         )?;
+        // Older vaults contain only an address and user. Use the authenticated
+        // account response before linking its existing download directory.
+        if let Some(account) = self.identity()
+            && !download_accounts::bound(&self.config.storage.data, account)?
+            && let Some(remaining) = timeout.checked_sub(started.elapsed())
+            && !remaining.is_zero()
+        {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "PascalCase")]
+            struct CurrentUser {
+                id: String,
+                server_id: String,
+            }
+            if let Ok(user) = read::<CurrentUser>(self.get(&["Users", "Me"]).timeout(remaining))
+                && user.id == account.user
+            {
+                download_accounts::bind(&self.config.storage.data, account, &user.server_id)?;
+            }
+        }
         Ok(page
             .items
             .into_iter()

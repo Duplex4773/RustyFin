@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## Unreleased
+
+- Windows and Linux recognise completed and queued downloads when switching between authenticated LAN and remote addresses for the same Jellyfin server and user. Original files can resume from a validated byte offset.
+
 ## 0.1.129 - 2026-12-10
 
 - Smooth out desktop mouse-wheel scrolling by carrying position and velocity across successive notches.
