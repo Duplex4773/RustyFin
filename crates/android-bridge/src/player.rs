@@ -19,8 +19,8 @@ use rustyfin_core::{
     jellyfin::{Chapter, Item, MediaChoice, OriginalPlayback, Segment, Server, hdr::VideoFacts, trickplay},
     preferences::{self, MpvSettings, Shader},
     session::{
-        EndAction, PendingReport, ReportQueue, ResumeCheckpoint, ResumeState, SessionReports, SessionRules,
-        playback_volume, seek_position,
+        EndAction, PendingReport, PlaybackAdjustments, ReportQueue, ResumeCheckpoint, ResumeState,
+        SessionReports, SessionRules, playback_volume, seek_position,
     },
 };
 use rustyfin_mpv::{HardwareVideoDecoderUnavailable, Metric, Mpv, NumericProperty, OutputOptions, Status, VideoDecoderUnavailable};
@@ -411,13 +411,14 @@ pub struct PlaybackOptions {
 
 impl Default for PlaybackOptions {
     fn default() -> Self {
+        let defaults = PlaybackAdjustments::default();
         Self {
-            speed: 1.0,
+            speed: defaults.speed,
             volume: 1.0,
-            zoom: 1.0,
+            zoom: defaults.zoom,
             framing: PictureFraming::Fit,
-            audio_delay_ms: 0,
-            subtitle_delay_ms: 0,
+            audio_delay_ms: defaults.audio_delay_ms,
+            subtitle_delay_ms: defaults.subtitle_delay_ms,
             shader: PlayerShader::Off,
             performance: false,
             autoplay: true,
@@ -426,29 +427,41 @@ impl Default for PlaybackOptions {
 }
 
 impl PlaybackOptions {
+    fn adjustments(self) -> PlaybackAdjustments {
+        PlaybackAdjustments {
+            speed: self.speed,
+            zoom: self.zoom,
+            audio_delay_ms: self.audio_delay_ms,
+            subtitle_delay_ms: self.subtitle_delay_ms,
+            ..PlaybackAdjustments::default()
+        }
+    }
+
     fn apply(self, old: Self, mpv: &Mpv) -> Result<()> {
-        for (property, value, previous) in [
-            (NumericProperty::Speed, self.speed, old.speed),
+        let current = self.adjustments();
+        let previous = old.adjustments();
+        for (property, value, before) in [
+            (NumericProperty::Speed, current.speed, previous.speed),
             (
                 NumericProperty::AudioDelay,
-                f64::from(self.audio_delay_ms) / 1000.,
-                f64::from(old.audio_delay_ms) / 1000.,
+                current.audio_delay_seconds(),
+                previous.audio_delay_seconds(),
             ),
             (
                 NumericProperty::SubtitleDelay,
-                f64::from(self.subtitle_delay_ms) / 1000.,
-                f64::from(old.subtitle_delay_ms) / 1000.,
+                current.subtitle_delay_seconds(),
+                previous.subtitle_delay_seconds(),
             ),
         ] {
-            if value != previous {
+            if value != before {
                 mpv.set_numeric(property, value)?;
             }
         }
         if self.volume != old.volume {
             mpv.set_volume(self.volume)?;
         }
-        if self.zoom != old.zoom {
-            mpv.set_numeric(NumericProperty::VideoZoom, self.zoom.log2())?;
+        if current.zoom != previous.zoom {
+            mpv.set_numeric(NumericProperty::VideoZoom, current.zoom.log2())?;
         }
         let fill = self.framing == PictureFraming::Fill;
         if fill != (old.framing == PictureFraming::Fill) {
@@ -634,6 +647,10 @@ impl Session {
         native_crop: Option<String>,
     ) -> Result<(), BridgeError> {
         let session = self;
+        action(
+            options.adjustments().validate(),
+            "This playback setting is out of range.",
+        )?;
         if !(0.25..=3.0).contains(&options.speed)
             || !(1.0..=2.0).contains(&options.zoom)
             || !(-5_000..=5_000).contains(&options.audio_delay_ms)

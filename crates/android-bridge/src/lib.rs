@@ -1,11 +1,13 @@
 use anyhow::Result;
 use rustyfin_core::{
+    artwork_cache::ArtworkCache,
     downloads::Coordinator,
     jellyfin::{
         Account, AccountProfile, ArtKind, CatalogQuery, Chapter, ClientConfig, CredentialStore,
         Item, MediaChoice, OriginalPlayback, PlaybackLimits, PlaybackOptions, PlaybackPolicy,
         PlaybackRequest, PlaybackSelection, PreparedPlayback, SdrPlayback, Segment, Server, Stream,
         TranscodeReason,
+        account::{PairingClock, PairingGeneration, PairingSession},
         catalog_cache as shared_catalog,
         episodes::{EpisodeProgress, following_episodes, spotlight_index},
         failure::{FailureKind, LibraryProbe, classify, unreachable},
@@ -488,11 +490,19 @@ pub enum ConnectionState {
     Failed,
 }
 
+const ARTWORK_DISK_BUDGET: u64 = 256 * 1024 * 1024;
+
+#[derive(Default)]
+struct ActivePairing {
+    generation: PairingGeneration,
+    requested: bool,
+    session: Option<PairingSession>,
+}
+
 #[derive(Default)]
 struct ClientState {
     server: Option<Server>,
     connected: Vec<Server>,
-    pairing: Option<(Server, String, Option<String>)>,
     artwork: HashMap<(String, String, ArtKind), rustyfin_core::jellyfin::Art>,
 }
 
@@ -517,6 +527,7 @@ pub struct Client {
     config: ClientConfig,
     vault: Vault,
     state: Mutex<ClientState>,
+    pairing: Mutex<ActivePairing>,
     downloads: Mutex<HashMap<String, Coordinator>>,
     preferences_write: Mutex<()>,
 }
@@ -568,7 +579,6 @@ impl Client {
             })(),
             "Android could not save this account.",
         )?;
-        self.state.lock().unwrap().pairing = None;
         self.register(account, active)
     }
 
@@ -584,12 +594,30 @@ impl Client {
         self.save_account(account)
     }
 
-    fn pair_at(&self, address: &str, expected: Option<String>) -> Result<String, BridgeError> {
+    fn pair_at(
+        &self,
+        address: &str,
+        expected: Option<String>,
+        attempt: u64,
+    ) -> Result<Option<String>, BridgeError> {
+        {
+            let mut pairing = self.pairing.lock().unwrap();
+            if !pairing.generation.is_current(attempt) || pairing.requested {
+                return Ok(None);
+            }
+            pairing.requested = true;
+        }
         let server = self.server_at(address)?;
-        let pairing = action(server.pair(), "Could not contact Jellyfin for Quick Connect.")?
+        let result = PairingSession::start(server, expected);
+        let mut pairing = self.pairing.lock().unwrap();
+        if !pairing.generation.is_current(attempt) {
+            return Ok(None);
+        }
+        let session = action(result, "Could not contact Jellyfin for Quick Connect.")?
             .ok_or_else(|| failure("Quick Connect is disabled. Sign in with a password."))?;
-        self.state.lock().unwrap().pairing = Some((server, pairing.secret, expected));
-        Ok(pairing.code)
+        let code = session.code().to_owned();
+        pairing.session = Some(session);
+        Ok(Some(code))
     }
 
     fn owner(&self, origin: Option<&str>) -> Result<Server, BridgeError> {
@@ -670,6 +698,7 @@ impl Client {
             },
             vault: Vault(vault),
             state: Mutex::new(ClientState::default()),
+            pairing: Mutex::default(),
             downloads: Mutex::default(),
             preferences_write: Mutex::default(),
         })
@@ -708,6 +737,7 @@ impl Client {
         username: String,
         password: String,
     ) -> Result<Profile, BridgeError> {
+        self.cancel_pairing();
         let server = self.server_at(&address)?;
         let account = action(
             server.authenticate_by_name(&username, &password),
@@ -719,6 +749,7 @@ impl Client {
     pub fn reauthenticate(
         &self, origin: String, username: String, password: String,
     ) -> Result<Profile, BridgeError> {
+        self.cancel_pairing();
         let address = self.reauthentication_address(&origin)?;
         let server = self.server_at(&address)?;
         let account = action(
@@ -728,32 +759,65 @@ impl Client {
         self.finish_sign_in(account, Some(&origin))
     }
 
-    pub fn begin_pairing(&self, address: String) -> Result<String, BridgeError> {
-        self.pair_at(&address, None)
+    pub fn cancel_pairing(&self) -> u64 {
+        let mut pairing = self.pairing.lock().unwrap();
+        pairing.session = None;
+        pairing.requested = false;
+        pairing.generation.advance()
     }
 
-    pub fn begin_reauthentication_pairing(&self, origin: String) -> Result<String, BridgeError> {
+    pub fn pairing_poll_interval_ms(&self) -> u64 {
+        PairingClock::POLL_INTERVAL.as_millis() as u64
+    }
+
+    pub fn begin_pairing(
+        &self,
+        address: String,
+        attempt: u64,
+    ) -> Result<Option<String>, BridgeError> {
+        self.pair_at(&address, None, attempt)
+    }
+
+    pub fn begin_reauthentication_pairing(
+        &self,
+        origin: String,
+        attempt: u64,
+    ) -> Result<Option<String>, BridgeError> {
         let address = self.reauthentication_address(&origin)?;
-        self.pair_at(&address, Some(origin))
+        self.pair_at(&address, Some(origin), attempt)
     }
 
-    pub fn claim_pairing(&self) -> Result<Option<Profile>, BridgeError> {
-        let (server, secret, expected) = self
-            .state
-            .lock()
-            .unwrap()
-            .pairing
-            .clone()
-            .ok_or_else(|| failure("Request a Quick Connect code first."))?;
-        action(
-            server.claim(&secret),
+    pub fn claim_pairing(&self, attempt: u64) -> Result<Option<Profile>, BridgeError> {
+        let session = {
+            let pairing = self.pairing.lock().unwrap();
+            if !pairing.generation.is_current(attempt) {
+                return Ok(None);
+            }
+            pairing.session.clone()
+        };
+        let Some(session) = session else {
+            return Ok(None);
+        };
+        let claimed = session.claim();
+        let mut pairing = self.pairing.lock().unwrap();
+        if !pairing.generation.is_current(attempt) {
+            return Ok(None);
+        }
+        let Some(account) = action(
+            claimed,
             "Quick Connect failed. Request a new code or use a password.",
         )?
-        .map(|account| self.finish_sign_in(account, expected.as_deref()))
-        .transpose()
+        else {
+            return Ok(None);
+        };
+        // Saving uses local secure storage. Keep the attempt current through that commit.
+        pairing.session = None;
+        pairing.generation.advance();
+        self.save_account(account).map(Some)
     }
 
     pub fn sign_out(&self) -> Result<(), BridgeError> {
+        self.cancel_pairing();
         action(
             self.vault.clear(),
             "Android could not clear the saved account.",
@@ -1036,19 +1100,22 @@ impl Client {
         if let Some(bytes) = self.detail_art(&key, ArtKind::Chapter(index as usize), true) {
             return Some(bytes);
         }
-        let dir = self.config.storage.cache.join("posters");
-        let path = dir.join(preferences::item_key(&format!(
-            "chapter:{}:{}:{index}:{}", key.origin, key.id, edition.as_deref().unwrap_or_default(),
-        )));
-        if let Ok(bytes) = std::fs::read(&path) { return Some(bytes); }
-        if local_only { return None; }
         let owner = self.owner(Some(&key.origin)).ok()?;
+        let root = self.config.storage.cache.join("posters");
+        let cache = ArtworkCache::new(&root, ARTWORK_DISK_BUDGET);
+        let entry = cache.chapter_preview(&owner, &key.id, index as usize, edition.as_deref());
+        if let Some(bytes) = entry.as_ref().and_then(|entry| entry.read_with_legacy()) {
+            return Some(bytes);
+        }
+        if local_only {
+            return None;
+        }
         let item = owner.profile_path().ok()
             .and_then(|profile| catalog_cache::title(&profile, &key, None))
             .or_else(|| owner.item(&key.id).ok())?;
         let bytes = owner.chapter_preview_bytes(&item, index as usize, edition.as_deref(), 240).ok()??;
-        if std::fs::create_dir_all(dir).is_ok() {
-            let _ = std::fs::write(path, &bytes);
+        if let Some(entry) = entry {
+            let _ = entry.store(&bytes);
         }
         Some(bytes)
     }
@@ -1060,15 +1127,18 @@ impl Client {
             .get(&(key.origin.clone(), key.id.clone(), kind))
             .cloned()?;
         let owner = self.owner(Some(&key.origin)).ok()?;
-        let dir = self.config.storage.cache.join("posters");
-        let path = dir.join(art.cache_key(&key.origin)?);
-        if let Ok(bytes) = std::fs::read(&path) {
+        let root = self.config.storage.cache.join("posters");
+        let cache = ArtworkCache::new(&root, ARTWORK_DISK_BUDGET);
+        let entry = cache.entry(&owner, &art);
+        if let Some(bytes) = entry.as_ref().and_then(|entry| entry.read_with_legacy()) {
             return Some(bytes);
         }
-        if local_only { return None }
+        if local_only {
+            return None;
+        }
         let bytes = owner.artwork(&art).ok()?;
-        if std::fs::create_dir_all(dir).is_ok() {
-            let _ = std::fs::write(path, &bytes);
+        if let Some(entry) = entry {
+            let _ = entry.store(&bytes);
         }
         Some(bytes)
     }

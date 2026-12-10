@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +35,7 @@ import kotlinx.coroutines.withContext
 import org.rustyfin.bridge.BridgeException
 import org.rustyfin.bridge.Client
 import org.rustyfin.bridge.DownloadKey
+import org.rustyfin.bridge.DownloadRunOutcome
 import org.rustyfin.bridge.DownloadTransfer
 
 class RustyFinApplication : Application() {
@@ -116,18 +118,26 @@ class DownloadService : Service() {
 
     private suspend fun drain(client: Client) {
         val failed = mutableSetOf<String>()
+        val retryAt = mutableMapOf<String, Long>()
         while (scope.isActive) {
             val request = startRequest
             val accounts = withContext(Dispatchers.IO) { client.profiles() }
+            retryAt.keys.retainAll(accounts.mapTo(mutableSetOf()) { it.key })
             var processed = false
             for (account in accounts) {
                 if (account.key in failed) continue
+                if (retryAt[account.key]?.let { it > SystemClock.elapsedRealtime() } == true) continue
+                retryAt.remove(account.key)
                 try {
                     val transfer = withContext(Dispatchers.IO) { client.nextDownload(account.key) } ?: continue
                     processed = true
                     transfer.use {
-                        if (runTransfer(it)) {
-                            withContext(app.downloadMaintenance) { client.downloadFinished(account.key) }
+                        when (val outcome = runTransfer(it)) {
+                            DownloadRunOutcome.Complete ->
+                                withContext(app.downloadMaintenance) { client.downloadFinished(account.key) }
+                            is DownloadRunOutcome.Retry ->
+                                retryAt[account.key] = SystemClock.elapsedRealtime() + outcome.milliseconds.toLong()
+                            DownloadRunOutcome.Paused, DownloadRunOutcome.Failed -> Unit
                         }
                     }
                 } catch (_: BridgeException) {
@@ -135,11 +145,14 @@ class DownloadService : Service() {
                 }
             }
             if (request != startRequest) failed.clear()
-            else if (!processed) return
+            else if (!processed) {
+                val next = retryAt.values.minOrNull() ?: return
+                delay((next - SystemClock.elapsedRealtime()).coerceAtLeast(1))
+            }
         }
     }
 
-    private suspend fun runTransfer(transfer: DownloadTransfer): Boolean = coroutineScope {
+    private suspend fun runTransfer(transfer: DownloadTransfer): DownloadRunOutcome = coroutineScope {
         val key = transfer.key()
         work.active = transfer
         work.activeKey = key

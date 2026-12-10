@@ -1,7 +1,12 @@
 use super::{BridgeError, Client, Prepared, Selection, Title, TitleKey, action};
 use anyhow::Result;
 use rustyfin_core::{
-    downloads::{self, SyncRule, activity::{ActivityHistory, FileStatus, TransferRate}},
+    downloads::{
+        self, SyncRule,
+        activity::{ActivityHistory, FileStatus, TransferRate},
+        attempt::TransferOutcome,
+        library::group_ready_downloads,
+    },
     jellyfin::{
         MediaChoice, Server, TranscodeCodec,
         offline::{Download, DownloadQuality, SavedEdition, Transfer},
@@ -61,6 +66,22 @@ pub struct SavedDownload {
     pub season_id: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
+}
+
+#[derive(uniffi::Record)]
+pub struct SavedDownloadGroup {
+    pub id: String,
+    pub name: String,
+    pub movie: bool,
+    pub show: bool,
+    pub episode_count: Option<u32>,
+    pub copies: Vec<DownloadKey>,
+}
+
+#[derive(uniffi::Record)]
+pub struct DownloadLibrarySnapshot {
+    pub downloads: Vec<SavedDownload>,
+    pub groups: Vec<SavedDownloadGroup>,
 }
 
 #[derive(Clone, Copy, uniffi::Enum)]
@@ -161,6 +182,14 @@ pub struct DownloadProgress {
     pub bytes_per_second: u64,
 }
 
+#[derive(uniffi::Enum)]
+pub enum DownloadRunOutcome {
+    Complete,
+    Paused,
+    Failed,
+    Retry { milliseconds: u64 },
+}
+
 #[uniffi::export]
 impl DownloadTransfer {
     pub fn key(&self) -> DownloadKey {
@@ -190,28 +219,24 @@ impl DownloadTransfer {
         }
     }
 
-    pub fn run(&self) -> Result<bool, BridgeError> {
-        action(
-            (|| {
-                self.pause_if_requested();
-                if !self.state.pause.load(Ordering::Acquire)
-                    && let Err(error) = self.server.transfer(&self.download, &self.state)
-                {
-                    if !self.state.pause.load(Ordering::Acquire)
-                        && !self.download.paused(&self.profile)
-                        && !matches!(
-                            error.downcast_ref::<fs::TryLockError>(),
-                            Some(fs::TryLockError::WouldBlock)
-                        )
-                    {
-                        self.download.mark_transfer_failed(&self.profile)?;
-                    }
-                    return Err(error);
-                }
-                Ok(matches!(self.download.file_status(&self.profile), Some(FileStatus::Complete(_))))
-            })(),
+    pub fn run(&self) -> Result<DownloadRunOutcome, BridgeError> {
+        let outcome = action(
+            downloads::attempt::transfer_attempt(
+                &self.server,
+                &self.download,
+                &self.profile,
+                &self.state,
+            ),
             "Could not download this rendition.",
-        )
+        )?;
+        Ok(match outcome {
+            TransferOutcome::Complete => DownloadRunOutcome::Complete,
+            TransferOutcome::Paused => DownloadRunOutcome::Paused,
+            TransferOutcome::Failed(_) => DownloadRunOutcome::Failed,
+            TransferOutcome::Retry { after, .. } => DownloadRunOutcome::Retry {
+                milliseconds: after.as_millis() as u64,
+            },
+        })
     }
 }
 
@@ -252,6 +277,18 @@ pub(super) fn saved_copy<'a>(
 
 const DISMISSED_ACTIVITY: &str = "android-dismissed-downloads.json";
 
+fn download_files(profile: &Path, item_id: Option<&str>) -> Result<Vec<(Download, FileStatus)>> {
+    Ok(Download::list(profile)?
+        .into_iter()
+        .filter(|download| item_id.is_none_or(|id| download.item.id == id))
+        .filter_map(|download| {
+            let status = download.file_status(profile)?;
+            (item_id.is_none() || matches!(status, FileStatus::Complete(_)))
+                .then_some((download, status))
+        })
+        .collect())
+}
+
 impl Client {
     fn download_owner(&self, origin: &str) -> Result<(Server, PathBuf), BridgeError> {
         let server = self.owner(Some(origin))?;
@@ -267,20 +304,20 @@ impl Client {
         profile: &Path,
         item_id: Option<&str>,
     ) -> Result<Vec<SavedDownload>> {
+        self.rows_from_files(profile, download_files(profile, item_id)?)
+    }
+
+    fn rows_from_files(
+        &self,
+        profile: &Path,
+        files: Vec<(Download, FileStatus)>,
+    ) -> Result<Vec<SavedDownload>> {
         let history: ActivityHistory =
             preferences::load(&profile.join(DISMISSED_ACTIVITY)).unwrap_or_default();
-        Download::list(profile)?
+        files
             .into_iter()
-            .filter(|download| item_id.is_none_or(|id| download.item.id == id))
-            .filter_map(|download| {
-                let status = download.file_status(profile)?;
+            .map(|(download, status)| {
                 let ready = matches!(status, FileStatus::Complete(_));
-                if item_id.is_some() && !ready {
-                    return None;
-                }
-                Some((download, status, ready))
-            })
-            .map(|(download, status, ready)| {
                 let item = download.item_with_progress(profile)?;
                 let key = download_key(&download);
                 Ok(SavedDownload {
@@ -315,6 +352,42 @@ impl Client {
         action(
             self.download_rows(&profile, None),
             "Could not read saved downloads.",
+        )
+    }
+
+    pub fn download_library(&self, origin: String) -> Result<DownloadLibrarySnapshot, BridgeError> {
+        let (_, profile) = self.download_owner(&origin)?;
+        action(
+            (|| {
+                let files = download_files(&profile, None)?;
+                let groups =
+                    group_ready_downloads(files.iter().filter_map(|(download, status)| {
+                        matches!(status, FileStatus::Complete(_)).then_some(download)
+                    }))
+                    .into_iter()
+                    .map(|group| {
+                        let series = group.title.kind == "Series";
+                        SavedDownloadGroup {
+                            id: preferences::item_key(&format!(
+                                "{}\0{}\0{}",
+                                group.title.origin.as_deref().unwrap_or_default(),
+                                group.title.kind,
+                                group.title.id,
+                            )),
+                            name: group.title.name.clone(),
+                            movie: group.is_movie(),
+                            show: group.is_show(),
+                            episode_count: series.then(|| group.title_count() as u32),
+                            copies: group.copies.into_iter().map(download_key).collect(),
+                        }
+                    })
+                    .collect();
+                Ok(DownloadLibrarySnapshot {
+                    downloads: self.rows_from_files(&profile, files)?,
+                    groups,
+                })
+            })(),
+            "Could not read the downloaded library.",
         )
     }
 

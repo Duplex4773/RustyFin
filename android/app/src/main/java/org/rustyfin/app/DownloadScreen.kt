@@ -20,8 +20,6 @@ private enum class DownloadCategory(val label: String) {
     ALL("All"), MOVIES("Movies"), SHOWS("Shows"),
 }
 
-private fun SavedDownload.groupId() = seriesId?.let { "show:$it" } ?: "title:${title.key.id}"
-private fun SavedDownload.groupName() = seriesName?.takeIf { seriesId != null } ?: title.name
 private fun SavedDownload.description() = listOfNotNull(
     episode?.let { "S${season ?: 1} E$it" },
     edition?.takeUnless { it == quality },
@@ -36,22 +34,22 @@ internal fun DownloadScreen(model: PhoneModel) {
     var category by rememberSaveable(model.libraryProfile?.key) { mutableStateOf(DownloadCategory.ALL) }
     var remove by remember { mutableStateOf<SavedDownload?>(null) }
     val viewingLibrary = model.downloadSection == DownloadSection.LIBRARY
-    val groups = remember(model.savedDownloads, category) {
-        model.savedDownloads.filter { download ->
-            download.ready && when (category) {
+    val groups = remember(model.downloadLibrary.groups, category) {
+        model.downloadLibrary.groups.filter { group ->
+            when (category) {
                 DownloadCategory.ALL -> true
-                DownloadCategory.MOVIES -> download.title.kind == "Movie"
-                DownloadCategory.SHOWS -> download.title.kind == "Episode"
+                DownloadCategory.MOVIES -> group.movie
+                DownloadCategory.SHOWS -> group.show
             }
-        }.groupBy { it.groupId() }
-            .entries.sortedBy { it.value.first().groupName().lowercase() }
+        }
     }
-    val opened = if (viewingLibrary) groups.firstOrNull { it.key == group }?.value else null
+    val byKey = remember(model.savedDownloads) { model.savedDownloads.associateBy { it.key } }
+    val opened = if (viewingLibrary) groups.firstOrNull { it.id == group } else null
     val back = { if (opened == null) model.closeDestination() else group = null }
     BackHandler(enabled = opened != null, onBack = back)
 
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        DestinationHeader(opened?.firstOrNull()?.groupName() ?: "Downloads", back)
+        DestinationHeader(opened?.name ?: "Downloads", back)
         model.libraryProfile?.let {
             Text(it.name, Modifier.padding(horizontal = 16.dp), color = Secondary,
                 style = MaterialTheme.typography.labelLarge)
@@ -69,7 +67,7 @@ internal fun DownloadScreen(model: PhoneModel) {
             ) {
                 DownloadCategory.entries.forEach { option ->
                     FilterChip(selected = category == option, onClick = { category = option },
-                        label = { Text(if (option == DownloadCategory.ALL) "All (${model.savedDownloads.filter { it.ready }.distinctBy { it.groupId() }.size})" else option.label) })
+                        label = { Text(if (option == DownloadCategory.ALL) "All (${model.downloadLibrary.groups.size})" else option.label) })
                 }
             }
             val active = model.transferActivity?.key?.let { key -> model.savedDownloads.firstOrNull { it.key == key } }
@@ -82,18 +80,17 @@ internal fun DownloadScreen(model: PhoneModel) {
                     Text(if (groups.isEmpty()) "No saved downloads" else "Available offline",
                         style = MaterialTheme.typography.titleLarge)
                 }
-                items(groups, key = { it.key }) { (id, copies) ->
-                    val first = copies.first()
-                    val count = copies.distinctBy { it.title.key }.size
-                    Surface(onClick = { group = id }, color = Panel, shape = MaterialTheme.shapes.medium) {
+                items(groups, key = { it.id }) { savedGroup ->
+                    val first = savedGroup.copies.firstNotNullOfOrNull { byKey[it] } ?: return@items
+                    Surface(onClick = { group = savedGroup.id }, color = Panel, shape = MaterialTheme.shapes.medium) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             Poster(model, first.title, modifier = Modifier.size(48.dp, 72.dp), download = first, localOnly = true)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(first.groupName(), style = MaterialTheme.typography.titleMedium)
-                                val caption = if (first.seriesId != null) {
-                                    if (count == 1) "1 episode" else "$count episodes"
-                                } else first.description()
+                                Text(savedGroup.name, style = MaterialTheme.typography.titleMedium)
+                                val caption = savedGroup.episodeCount?.let { count ->
+                                    if (count == 1u) "1 episode" else "$count episodes"
+                                } ?: first.description()
                                 if (caption.isNotBlank()) Text(caption, color = Secondary, style = MaterialTheme.typography.bodySmall)
                                 Text("Downloaded", color = Available, style = MaterialTheme.typography.labelSmall)
                             }
@@ -104,7 +101,7 @@ internal fun DownloadScreen(model: PhoneModel) {
             }
         } else {
             val activity = model.savedDownloads.filter { it.showInActivity }
-            val rows = opened?.sortedWith(compareBy<SavedDownload> { it.season }.thenBy { it.episode }) ?: activity
+            val rows = opened?.copies?.mapNotNull { byKey[it] } ?: activity
             if (opened == null) {
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                     TextButton(onClick = model::syncDownloads, enabled = !model.busy && !model.libraryOffline) {

@@ -78,6 +78,22 @@ fn library_probe_distinguishes_expired_credentials_from_forbidden_access() {
 }
 
 #[test]
+fn cancelled_pairing_attempt_does_not_claim_or_open_an_address() {
+    let data = tempfile::tempdir().unwrap();
+    let record = serde_json::to_vec(&json!({
+        "server": "http://127.0.0.1:9", "device": "fixture", "user": "west", "token": "fixture",
+    }))
+    .unwrap();
+    let (client, profile) = restore(data.path(), &record);
+    let cancelled = client.cancel_pairing();
+    let current = client.cancel_pairing();
+    assert_ne!(cancelled, current);
+    assert!(client.begin_pairing("bad address".into(), cancelled).unwrap().is_none());
+    assert!(client.claim_pairing(cancelled).unwrap().is_none());
+    assert_eq!(client.profiles()[0].key, profile.key);
+}
+
+#[test]
 fn reauthentication_rejects_a_different_user_before_writing_credentials() {
     let data = tempfile::tempdir().unwrap();
     let record = |user| serde_json::to_vec(&json!({
@@ -172,9 +188,12 @@ fn clearing_activity_updates_history_and_keeps_saved_media() {
     client.clear_download_activity(account.key.clone(), Some(key())).unwrap();
     assert!(client.saved_downloads(account.key.clone()).unwrap()[0].show_in_activity);
     client.clear_download_activity(account.key.clone(), None).unwrap();
-    let rows = client.saved_downloads(account.key).unwrap();
-    assert!(rows[0].ready && !rows[0].show_in_activity);
-    assert_eq!(rows[0].resume_seconds, 14.);
+    let library = client.download_library(account.key.clone()).unwrap();
+    assert!(library.downloads[0].ready && !library.downloads[0].show_in_activity);
+    assert_eq!(library.downloads[0].resume_seconds, 14.);
+    assert_eq!(library.groups.len(), 1);
+    assert!(library.groups[0].movie);
+    assert_eq!(library.groups[0].copies[0].storage_key, key().storage_key);
     assert_eq!(fs::read(media).unwrap(), bytes);
 }
 

@@ -61,6 +61,7 @@ import org.rustyfin.bridge.Player
 import org.rustyfin.bridge.PlayerStatus
 import org.rustyfin.bridge.Prepared
 import org.rustyfin.bridge.Profile
+import org.rustyfin.bridge.DownloadLibrarySnapshot
 import org.rustyfin.bridge.SavedDownload
 import org.rustyfin.bridge.Selection
 import org.rustyfin.bridge.SeriesDownloads
@@ -143,6 +144,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var sleepJob: Job? = null
     private var sleepDeadline = 0L
     private var pairing: Job? = null
+    private var pairingAttempt = 0uL
     private val detailParents = ArrayDeque<Details>()
     val detailDepth: Int get() = detailParents.size
     private var libraryGeneration = 0
@@ -193,8 +195,9 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         private set
     var downloadSection by mutableStateOf(DownloadSection.ACTIVITY)
         private set
-    var savedDownloads by mutableStateOf<List<SavedDownload>>(emptyList())
+    var downloadLibrary by mutableStateOf(DownloadLibrarySnapshot(emptyList(), emptyList()))
         private set
+    val savedDownloads: List<SavedDownload> get() = downloadLibrary.downloads
     var transferActivity by mutableStateOf<TransferActivity?>(null)
         private set
     val libraryOffline: Boolean get() = libraryProfile?.key in offlineAccounts
@@ -296,28 +299,34 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     fun quickConnect(server: String) {
         cancelPairing()
+        val attempt = pairingAttempt
         request {
             val owner = reauthenticating
-            code = withContext(io) {
-                if (owner == null) client.beginPairing(server)
-                else client.beginReauthenticationPairing(owner.key)
+            val visibleCode = withContext(io) {
+                if (owner == null) client.beginPairing(server, attempt)
+                else client.beginReauthenticationPairing(owner.key, attempt)
             }
+            if (attempt != pairingAttempt || visibleCode == null) return@request
+            code = visibleCode
+            val interval = client.pairingPollIntervalMs().toLong()
             pairing = viewModelScope.launch {
                 try {
-                    repeat(60) {
-                        delay(2000)
-                        val restored = withContext(io) { client.claimPairing() }
+                    while (attempt == pairingAttempt) {
+                        delay(interval)
+                        val restored = withContext(io) { client.claimPairing(attempt) }
+                        if (attempt != pairingAttempt) return@launch
                         if (restored != null) {
-                            code = null
                             signedIn(restored)
                             return@launch
                         }
                     }
-                    error = "The Quick Connect code expired. Request a new one."
-                } catch (e: Exception) {
-                    showError(e)
+                } catch (error: Exception) {
+                    if (attempt == pairingAttempt) showError(error)
                 } finally {
-                    code = null
+                    if (attempt == pairingAttempt) {
+                        code = null
+                        pairing = null
+                    }
                 }
             }
         }
@@ -326,6 +335,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun cancelPairing() {
         pairing?.cancel()
         pairing = null
+        if (::client.isInitialized) pairingAttempt = client.cancelPairing()
         code = null
     }
 
@@ -382,7 +392,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         } else {
             destinations.invalidateHome()
         }
-        savedDownloads = emptyList()
+        downloadLibrary = DownloadLibrarySnapshot(emptyList(), emptyList())
         openedFrom = null
         restoreGrid = null
         titles = emptyList()
@@ -421,7 +431,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             tab = HomeTab.DISCOVER
             library = BrowseLibrary.MOVIES
             downloadsVisible = false
-            savedDownloads = emptyList()
+            downloadLibrary = DownloadLibrarySnapshot(emptyList(), emptyList())
             offlineAccounts = emptySet()
             checkedConnections.clear()
             signInRequired = emptySet()
@@ -1354,8 +1364,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         refreshDownloadsJob?.cancel()
         refreshDownloadsJob = viewModelScope.launch {
             try {
-                val records = withContext(localDownloads) { client.savedDownloads(origin) }
-                if (libraryProfile?.key == origin) savedDownloads = records
+                val library = withContext(localDownloads) { client.downloadLibrary(origin) }
+                if (libraryProfile?.key == origin) downloadLibrary = library
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (downloadsVisible && libraryProfile?.key == origin) showError(e)
@@ -1519,6 +1529,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         else "RustyFin could not complete the action. Try again."
 
     override fun onCleared() {
+        cancelPairing()
         capturedFrame?.recycle()
         capturedFrame = null
         cast.close()
