@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 pub mod activity;
+pub mod attempt;
+pub mod library;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SyncRule {

@@ -10,6 +10,8 @@ pub(super) use rustyfin_core::downloads::activity::FileStatus as DownloadFile;
 use rustyfin_core::downloads::{
     self, Coordinator, SeriesDownloadPlan, SyncRule,
     activity::{ActivityHistory, TransferRate},
+    attempt::TransferOutcome,
+    library::group_ready_downloads,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -27,13 +29,6 @@ impl DownloadCategory {
         (Self::Series, "Shows"),
     ];
 
-    fn includes(self, item: &Item) -> bool {
-        match self {
-            Self::All => true,
-            Self::Movies => item.kind == "Movie",
-            Self::Series => item.series_id.is_some() || item.kind == "Episode",
-        }
-    }
 }
 
 #[derive(Default, PartialEq)]
@@ -545,39 +540,49 @@ impl Library {
         {
             self.downloads.cancel_confirmation = None;
         }
+        if self.downloads.retry_after.take().is_some() {
+            self.downloads.notice.clear();
+        }
         let state = Arc::new(Transfer::default());
         self.downloads.rate = TransferRate::default();
         self.downloads.active = Some((d.storage_key(), state.clone()));
         let owner = path.clone();
+        let profile = owner.clone();
         let target = d.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { server.transfer(&target, &state) });
+        let transfer = state.clone();
+        let work = cx.background_executor().spawn(async move {
+            downloads::attempt::transfer_attempt(&server, &target, &profile, &transfer)
+        });
         self.downloads.worker = Some(cx.spawn_in(w, async move |view, cx| {
             let result = work.await;
             let _ = view.update(cx, |s, cx| {
-                if s.downloads.profile.as_ref() != Some(&owner) {
+                if s.downloads.profile.as_ref() != Some(&owner)
+                    || !s
+                        .downloads
+                        .active
+                        .as_ref()
+                        .is_some_and(|(_, current)| Arc::ptr_eq(current, &state))
+                {
                     return;
                 }
                 s.downloads.active = None;
                 s.downloads.rate = TransferRate::default();
-                if let Err(e) = result {
-                    if matches!(
-                        e.downcast_ref::<std::fs::TryLockError>(),
-                        Some(std::fs::TryLockError::WouldBlock)
-                    ) {
-                        // The previous address may still be releasing this file.
-                        s.downloads.retry_after = Some(Instant::now() + Duration::from_secs(2));
-                    } else {
-                        let _ = d.mark_transfer_failed(&owner);
+                match result {
+                    Ok(TransferOutcome::Retry { after, error }) => {
+                        s.downloads.retry_after = Some(Instant::now() + after);
+                        s.downloads.notice = format!("{} will retry. {error:#}", d.item.name);
                     }
-                    s.downloads.notice = format!("{} · {e:#}", d.item.name);
-                } else if s.downloads.profile.as_ref().is_some_and(|p| d.ready(p))
-                    && s.downloads.rules.iter().any(|r| {
-                        r.cleanup_finished && d.item.series_id.as_deref() == Some(&r.series)
-                    })
-                {
-                    s.downloads.coordinator.rules_changed();
+                    Ok(TransferOutcome::Failed(error)) | Err(error) => {
+                        s.downloads.notice = format!("{} · {error:#}", d.item.name);
+                    }
+                    Ok(TransferOutcome::Complete) => {
+                        if s.downloads.rules.iter().any(|r| {
+                            r.cleanup_finished && d.item.series_id.as_deref() == Some(&r.series)
+                        }) {
+                            s.downloads.coordinator.rules_changed();
+                        }
+                    }
+                    Ok(TransferOutcome::Paused) => {}
                 }
                 cx.notify();
             });
@@ -636,6 +641,10 @@ impl Library {
         let result = d.local(profile);
         let lyrics = preferences::load(&d.dir(profile).join("lyrics.json")).unwrap_or_default();
         let result = result.and_then(|(item, original, vtt)| {
+            let adjustments = resume
+                .is_some()
+                .then_some(self.controls.adjustments)
+                .unwrap_or_default();
             let mut request = PlayRequest::try_from(original)?;
             if let Some((position, checkpoint)) = resume {
                 request.restore_position(position);
@@ -660,8 +669,7 @@ impl Library {
                 subtitle: Some(request.subtitle_index.unwrap_or(-1)),
             };
             self.controls.lyrics = lyrics;
-            self.controls.speed = 1.;
-            self.controls.zoom = 1.;
+            self.controls.adjustments = adjustments;
             if request.route.native_profile().is_some() {
                 self.controls.captions = super::captions::Captions::parse(&vtt);
             }
@@ -670,7 +678,11 @@ impl Library {
             self.playing = Some(item);
             self.downloads.playing = Some(d);
             self.downloads.coordinator.started(Instant::now());
-            self.start_player(request, w, cx)
+            self.start_player(request, w, cx)?;
+            if let Some(player) = &self.player {
+                player.apply_adjustments(adjustments);
+            }
+            Ok(())
         });
         if let Err(e) = result {
             self.message = format!("{e:#}");
@@ -758,39 +770,21 @@ fn gallery_items(
     scan: &DownloadScan,
     category: DownloadCategory,
 ) -> Vec<Item> {
-    let mut titles = HashMap::new();
-    for download in records {
-        let item = &download.item;
-        if !category.includes(item)
-            || !matches!(
-                scan.files.get(&download.storage_key()),
-                Some(DownloadFile::Complete(_))
-            )
-        {
-            continue;
-        }
-        let title_id = item.series_id.as_ref().unwrap_or(&item.id);
-        titles.entry(title_id).or_insert_with(|| {
-            if item.series_id.is_some() {
-                let mut series: Item = serde_json::from_value(serde_json::json!({
-                    "Id": title_id,
-                    "Name": item.series_name.as_deref().unwrap_or(&item.name),
-                    "Type": "Series",
-                    "ImageTags": item.series_primary_image_tag.as_ref().map(|tag| {
-                        serde_json::json!({ "Primary": tag })
-                    }),
-                }))
-                .expect("a saved episode can identify its series");
-                series.origin.clone_from(&item.origin);
-                series
-            } else {
-                item.clone()
-            }
-        });
-    }
-    let mut items: Vec<_> = titles.into_values().collect();
-    items.sort_by_cached_key(|item| (item.name.to_lowercase(), item.id.clone()));
-    items
+    let complete = records.iter().filter(|download| {
+        matches!(
+            scan.files.get(&download.storage_key()),
+            Some(DownloadFile::Complete(_))
+        )
+    });
+    group_ready_downloads(complete)
+        .into_iter()
+        .filter(|group| match category {
+            DownloadCategory::All => true,
+            DownloadCategory::Movies => group.is_movie(),
+            DownloadCategory::Series => group.is_show(),
+        })
+        .map(|group| group.title)
+        .collect()
 }
 
 #[cfg(test)]

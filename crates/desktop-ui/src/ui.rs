@@ -281,6 +281,7 @@ pub struct Library {
     detail_current_focus: FocusHandle,
     server: Option<Server>,
     code: Option<String>,
+    pairing_generation: rustyfin_core::jellyfin::account::PairingGeneration,
     nearby: Vec<crate::jellyfin::discovery::Nearby>,
     busy: bool,
     message: String,
@@ -510,6 +511,7 @@ impl Library {
             server,
             message,
             code: None,
+            pairing_generation: Default::default(),
             nearby: vec![],
             busy: false,
             job: None,
@@ -794,44 +796,47 @@ impl Library {
     }
 
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use rustyfin_core::jellyfin::account::{PairingClock, PairingSession};
+
         if self.busy
             || (self.server.is_some() && self.adding_connection.is_none())
             || self.code.is_some()
         {
             return;
         }
+        let attempt = self.pairing_generation.advance();
         let address = self.address.read(cx).value().to_string();
         self.work(window, cx, move || {
-            let server = crate::jellyfin::connect(&address)?;
-            let pair = server.pair()?;
-            Ok((server, pair))
-        }, |this, (server, pair), window, cx| {
-            let Some(pair) = pair else {
+            PairingSession::start(crate::jellyfin::connect(&address)?, None)
+        }, move |this, pairing, window, cx| {
+            if !this.pairing_generation.is_current(attempt) {
+                return Ok(());
+            }
+            let Some(pairing) = pairing else {
                 this.show_password_sign_in(window, cx);
                 this.message = "Quick Connect is unavailable on this server. Sign in with your Jellyfin username and password.".into();
                 return Ok(());
             };
-            this.code = Some(pair.code);
+            this.code = Some(pairing.code().into());
             this.focus.focus(window, cx);
             this.job = Some(cx.spawn_in(window, async move |view, cx| {
-                let clock = crate::jellyfin::account::PairingClock::new(Instant::now());
                 let signed_in = loop {
-                    cx.background_executor().timer(crate::jellyfin::account::PairingClock::POLL_INTERVAL).await;
-                    if let Err(error) = clock.check(Instant::now()) {
-                        break Err(error);
-                    }
-                    let server = server.clone();
-                    let secret = pair.secret.clone();
-                    match cx.background_executor().spawn(async move { server.claim(&secret) }).await {
+                    cx.background_executor().timer(PairingClock::POLL_INTERVAL).await;
+                    let poll = pairing.clone();
+                    match cx.background_executor().spawn(async move { poll.claim() }).await {
                         Ok(Some(account)) => break Ok(account),
                         Ok(None) => {}
-                        Err(e) => break Err(e),
+                        Err(error) => break Err(error),
                     }
                 };
                 let _ = view.update_in(cx, |this, window, cx| {
+                    if !this.pairing_generation.is_current(attempt) {
+                        return;
+                    }
+                    this.pairing_generation.advance();
                     this.code = None;
-                    if let Err(e) = signed_in.and_then(|a| this.finish_sign_in(a, window, cx)) {
-                        this.message = format!("{e:#}");
+                    if let Err(error) = signed_in.and_then(|account| this.finish_sign_in(account, window, cx)) {
+                        this.message = format!("{error:#}");
                     }
                     cx.notify();
                 });
@@ -1016,6 +1021,7 @@ impl Library {
     }
 
     fn cancel_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pairing_generation.advance();
         self.job = None;
         self.code = None;
         self.password_sign_in = None;
@@ -1853,12 +1859,7 @@ impl Library {
         self.start_player_with_presenter(request, window, cx, allow_direct)?;
         if let Some(player) = &mut self.player {
             player.panel_open = panel_open;
-            let _ = player.speed(self.controls.speed);
-            let _ = player.zoom(self.controls.zoom);
-            let _ = player.audio_delay(self.controls.delay);
-            let _ = player.subtitle_delay(self.controls.subtitle_delay);
-            let style = self.controls.subtitle_style;
-            let _ = player.subtitle_style(style.size, style.opacity);
+            player.apply_adjustments(self.controls.adjustments);
             self.menu_focus.entering.set(panel_open);
         }
         Ok(())
@@ -1992,8 +1993,7 @@ impl Library {
                             }
                             if let Some(p) = &mut this.player {
                                 p.panel_open = panel;
-                                let _ = p.speed(this.controls.speed);
-                                let _ = p.zoom(this.controls.zoom);
+                                p.apply_adjustments(this.controls.adjustments);
                             }
                             cx.notify();
                             return false;
@@ -2110,7 +2110,8 @@ impl Library {
                                 && this.controls.subtitle_job.is_none()
                                 && let Some(source) = player.caption_source()
                             {
-                                let at = player.status.position - this.controls.subtitle_delay;
+                                let at = player.status.position
+                                    - this.controls.adjustments.subtitle_delay_seconds();
                                 this.controls
                                     .captions
                                     .recover_seek(|i| source.seek_missed_text(i, at))
@@ -2317,12 +2318,7 @@ impl Library {
                         this.controls.native_subtitle_index = None;
                         this.start_player(retry, window, cx)?;
                         if let Some(p) = &this.player {
-                            let _ = p.speed(this.controls.speed);
-                            let _ = p.zoom(this.controls.zoom);
-                            let _ = p.audio_delay(this.controls.delay);
-                            let _ = p.subtitle_delay(this.controls.subtitle_delay);
-                            let style = this.controls.subtitle_style;
-                            let _ = p.subtitle_style(style.size, style.opacity);
+                            p.apply_adjustments(this.controls.adjustments);
                         }
                         Ok(())
                     }
@@ -2350,12 +2346,7 @@ impl Library {
             if let Err(e) = self.start_player(retry, window, cx) {
                 self.message = format!("{e:#}");
             } else if let Some(p) = &self.player {
-                let _ = p.speed(self.controls.speed);
-                let _ = p.zoom(self.controls.zoom);
-                let _ = p.audio_delay(self.controls.delay);
-                let _ = p.subtitle_delay(self.controls.subtitle_delay);
-                let style = self.controls.subtitle_style;
-                let _ = p.subtitle_style(style.size, style.opacity);
+                p.apply_adjustments(self.controls.adjustments);
             }
         } else if request.route.native_profile().is_some()
             && let Some(output) = error.downcast_ref::<crate::player::SdrOutput>()
@@ -2960,11 +2951,11 @@ impl Library {
                         && p.mpv()
                         && !p.audio_only
                     {
-                        let value = (self.controls.zoom
+                        let value = (self.controls.adjustments.zoom
                             + if action == "zoom-in" { 0.25 } else { -0.25 })
                         .clamp(0.5, 2.);
                         match p.zoom(value) {
-                            Ok(()) => self.controls.zoom = value,
+                            Ok(()) => self.controls.adjustments.zoom = value,
                             Err(e) => self.controls.warning = e.to_string(),
                         }
                     }

@@ -1,5 +1,3 @@
-pub(super) use rustyfin_core::buffering::BITRATE_LIMITS;
-use rustyfin_core::buffering::RemoteQualitySample;
 use super::captions::Captions;
 use super::*;
 use crate::{
@@ -8,7 +6,9 @@ use crate::{
     },
     preferences::{self, Shader},
 };
-use rustyfin_core::session::{SessionRules, StreamReplacement};
+pub(super) use rustyfin_core::buffering::BITRATE_LIMITS;
+use rustyfin_core::buffering::RemoteQualitySample;
+use rustyfin_core::session::{PlaybackAdjustments, SessionRules, StreamReplacement};
 use std::{collections::VecDeque, num::NonZeroU32};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -131,21 +131,6 @@ impl SeekRail {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct SubtitleStyleAdjustment {
-    pub size: u16,
-    pub opacity: Option<u8>,
-}
-
-impl Default for SubtitleStyleAdjustment {
-    fn default() -> Self {
-        Self {
-            size: 100,
-            opacity: None,
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Controls {
     pub segments: Vec<Segment>,
@@ -165,11 +150,7 @@ pub(super) struct Controls {
     pub subtitle_notice: String,
     pub native_subtitle_index: Option<i32>,
     pub queue: Option<VecDeque<Item>>,
-    pub speed: f64,
-    pub zoom: f64,
-    pub delay: f64,
-    pub subtitle_delay: f64,
-    pub subtitle_style: SubtitleStyleAdjustment,
+    pub adjustments: PlaybackAdjustments,
     pub menu: PlayerMenu,
     pub menu_page_motion: Option<(Instant, f32)>,
     pub menu_revealed_at: Option<Instant>,
@@ -217,11 +198,7 @@ pub(super) struct Prepared {
 struct PlaybackAdjustmentState {
     panel_open: bool,
     menu: PlayerMenu,
-    speed: f64,
-    zoom: f64,
-    delay: f64,
-    subtitle_delay: f64,
-    subtitle_style: SubtitleStyleAdjustment,
+    values: PlaybackAdjustments,
 }
 
 pub(super) struct PendingStreamReplacement {
@@ -410,8 +387,7 @@ impl Library {
         }
         if let Some(p) = &mut self.player {
             p.panel_open = true;
-            let _ = p.speed(self.controls.speed);
-            let _ = p.zoom(self.controls.zoom);
+            p.apply_adjustments(self.controls.adjustments);
         }
         self.controls.menu = PlayerMenu::AudioOutput;
         self.menu_focus.entering.set(true);
@@ -921,11 +897,7 @@ impl Library {
                 self.controls.warning = warning.message().into();
             }
         }
-        self.controls.speed = 1.;
-        self.controls.zoom = 1.;
-        self.controls.delay = 0.;
-        self.controls.subtitle_delay = 0.;
-        self.controls.subtitle_style = Default::default();
+        self.controls.adjustments = PlaybackAdjustments::default();
         self.controls.menu = PlayerMenu::Settings;
         self.start_player(prepared.request, w, cx)
     }
@@ -1192,7 +1164,7 @@ impl Library {
                 0.
             } else {
                 (self.prefs.playback.subtitle_size as f32
-                    * f32::from(self.controls.subtitle_style.size)
+                    * f32::from(self.controls.adjustments.subtitles.size)
                     / 100.
                     * 1.7
                     + 12.)
@@ -1344,8 +1316,7 @@ impl Library {
             }
             if let Some(p) = &mut self.player {
                 p.panel_open = panel;
-                let _ = p.speed(self.controls.speed);
-                let _ = p.zoom(self.controls.zoom);
+                p.apply_adjustments(self.controls.adjustments);
             }
             self.controls.menu = menu;
             cx.notify();
@@ -1483,11 +1454,7 @@ impl Library {
         let adjustments = PlaybackAdjustmentState {
             panel_open: player.panel_open,
             menu: self.controls.menu,
-            speed: self.controls.speed,
-            zoom: self.controls.zoom,
-            delay: self.controls.delay,
-            subtitle_delay: self.controls.subtitle_delay,
-            subtitle_style: self.controls.subtitle_style,
+            values: self.controls.adjustments,
         };
         let mut request = player.opening_request.clone();
         request.restore_position(resume);
@@ -1528,22 +1495,8 @@ impl Library {
         player.panel_open = adjustments.panel_open;
         self.controls.menu = adjustments.menu;
         self.menu_focus.entering.set(adjustments.panel_open);
-        if player.speed(adjustments.speed).is_ok() {
-            self.controls.speed = adjustments.speed;
-        }
-        if player.zoom(adjustments.zoom).is_ok() {
-            self.controls.zoom = adjustments.zoom;
-        }
-        if player.audio_delay(adjustments.delay).is_ok() {
-            self.controls.delay = adjustments.delay;
-        }
-        if player.subtitle_delay(adjustments.subtitle_delay).is_ok() {
-            self.controls.subtitle_delay = adjustments.subtitle_delay;
-        }
-        let style = adjustments.subtitle_style;
-        if player.subtitle_style(style.size, style.opacity).is_ok() {
-            self.controls.subtitle_style = style;
-        }
+        self.controls.adjustments = adjustments.values;
+        player.apply_adjustments(adjustments.values);
         self.update_caption_height();
     }
 

@@ -203,6 +203,97 @@ pub fn playback_volume(volume: f64) -> anyhow::Result<f64> {
     Ok(volume.clamp(0., 1.))
 }
 
+/// Live adjustments that can follow a session across renderers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaybackAdjustments {
+    pub speed: f64,
+    pub zoom: f64,
+    pub audio_delay_ms: i32,
+    pub subtitle_delay_ms: i32,
+    pub subtitles: SubtitleAdjustment,
+}
+
+impl Default for PlaybackAdjustments {
+    fn default() -> Self {
+        Self {
+            speed: 1.,
+            zoom: 1.,
+            audio_delay_ms: 0,
+            subtitle_delay_ms: 0,
+            subtitles: SubtitleAdjustment::default(),
+        }
+    }
+}
+
+impl PlaybackAdjustments {
+    pub fn audio_delay_seconds(self) -> f64 {
+        delay_seconds(self.audio_delay_ms)
+    }
+
+    pub fn subtitle_delay_seconds(self) -> f64 {
+        delay_seconds(self.subtitle_delay_ms)
+    }
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        playback_speed(self.speed)?;
+        playback_zoom(self.zoom)?;
+        self.subtitles.validate()
+    }
+}
+
+pub fn delay_seconds(milliseconds: i32) -> f64 {
+    f64::from(milliseconds) / 1000.
+}
+
+pub fn playback_zoom(zoom: f64) -> anyhow::Result<f64> {
+    anyhow::ensure!(
+        zoom.is_finite() && zoom > 0.,
+        "Enter a positive video zoom."
+    );
+    Ok(zoom)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubtitleAdjustment {
+    pub size: u16,
+    pub opacity: Option<u8>,
+}
+
+impl Default for SubtitleAdjustment {
+    fn default() -> Self {
+        Self {
+            size: 100,
+            opacity: None,
+        }
+    }
+}
+
+impl SubtitleAdjustment {
+    pub fn size_step(self, delta: i16) -> Self {
+        Self {
+            size: (i32::from(self.size) + i32::from(delta)).clamp(50, 200) as u16,
+            ..self
+        }
+    }
+
+    pub fn opacity_step(self, delta: i16) -> Self {
+        Self {
+            opacity: Some(
+                (i32::from(self.opacity.unwrap_or(0)) + i32::from(delta)).clamp(0, 100) as u8,
+            ),
+            ..self
+        }
+    }
+
+    pub fn validate(self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (50..=200).contains(&self.size) && self.opacity.is_none_or(|value| value <= 100),
+            "Subtitle style is out of range."
+        );
+        Ok(())
+    }
+}
+
 pub struct PendingReport {
     owner: PlaybackReporter,
     event: PlaybackEvent,
@@ -429,6 +520,22 @@ pub fn in_credits(position: f64, duration: f64, segments: &[Segment]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn live_adjustments_keep_exact_timing_and_track_defaults() {
+        let mut adjustments = super::PlaybackAdjustments {
+            audio_delay_ms: -50,
+            subtitle_delay_ms: 100,
+            ..Default::default()
+        };
+        assert!(adjustments.validate().is_ok());
+        assert_eq!(adjustments.audio_delay_seconds(), -0.05);
+        assert_eq!(adjustments.subtitle_delay_seconds(), 0.1);
+        assert_eq!(adjustments.subtitles.opacity_step(-10).opacity, Some(0));
+        assert_eq!(adjustments.subtitles.size_step(200).size, 200);
+        adjustments.zoom = f64::NAN;
+        assert!(adjustments.validate().is_err());
+    }
+
     use super::*;
 
     #[test]

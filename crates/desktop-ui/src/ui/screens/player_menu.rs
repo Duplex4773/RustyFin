@@ -273,13 +273,17 @@ impl Library {
     fn settings_rows(&self, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         rows.push(
-            self.navigate_setting(Speed, speed_label(self.controls.speed), cx)
+            self.navigate_setting(Speed, speed_label(self.controls.adjustments.speed), cx)
                 .into_any_element(),
         );
         if p.mpv() && !p.audio_only {
             rows.push(
-                self.navigate_setting(Zoom, format!("{:.0}%", self.controls.zoom * 100.), cx)
-                    .into_any_element(),
+                self.navigate_setting(
+                    Zoom,
+                    format!("{:.0}%", self.controls.adjustments.zoom * 100.),
+                    cx,
+                )
+                .into_any_element(),
             );
         }
         if crate::player::PLAYBACK_CAPS.audio_endpoints {
@@ -370,7 +374,7 @@ impl Library {
             rows.push(
                 self.navigate_setting(
                     AudioSync,
-                    format!("{:+.0} ms", self.controls.delay * 1000.),
+                    format!("{:+} ms", self.controls.adjustments.audio_delay_ms),
                     cx,
                 )
                 .into_any_element(),
@@ -380,7 +384,7 @@ impl Library {
             rows.push(
                 self.navigate_setting(
                     SubtitleSync,
-                    format!("{:+.0} ms", self.controls.subtitle_delay * 1000.),
+                    format!("{:+} ms", self.controls.adjustments.subtitle_delay_ms),
                     cx,
                 )
                 .into_any_element(),
@@ -648,9 +652,9 @@ impl Library {
                     .flatten()
                     .any(|t| t.index == Some(index) && t.bitmap_subtitle())
             });
-        let style = self.controls.subtitle_style;
+        let style = self.controls.adjustments.subtitles;
         let mut rows = Vec::new();
-        let timing = self.controls.subtitle_delay;
+        let timing = self.controls.adjustments.subtitle_delay_seconds();
         let mut row =
             Self::live_readout("live-subtitle-timing", "Timing", format!("{timing:+.1} s"));
         for (id, name, step) in [
@@ -660,12 +664,15 @@ impl Library {
             row = row.child(
                 Self::subtitle_step(id, name, if step < 0 { "−" } else { "+" }).on_click(
                     cx.listener(move |s, _, _, cx| {
-                        let value =
-                            ((s.controls.subtitle_delay * 10.).round() + f64::from(step)) / 10.;
+                        let value = s
+                            .controls
+                            .adjustments
+                            .subtitle_delay_ms
+                            .saturating_add(step * 100);
                         if let Some(p) = &s.player {
                             match p.subtitle_delay(value) {
                                 Ok(()) => {
-                                    s.controls.subtitle_delay = value;
+                                    s.controls.adjustments.subtitle_delay_ms = value;
                                     s.controls.warning.clear();
                                 }
                                 Err(e) => s.controls.warning = e.to_string(),
@@ -715,26 +722,23 @@ impl Library {
                     row = row.child(
                         Self::subtitle_step(id, name, if delta < 0 { "−" } else { "+" }).on_click(
                             cx.listener(move |s, _, _, cx| {
-                                let mut next = s.controls.subtitle_style;
-                                if size {
-                                    next.size = (next.size as i16 + delta).clamp(50, 200) as u16;
+                                let style = s.controls.adjustments.subtitles;
+                                let next = if size {
+                                    style.size_step(delta)
                                 } else {
-                                    next.opacity = Some(
-                                        (i16::from(next.opacity.unwrap_or(0)) + delta).clamp(0, 100)
-                                            as u8,
-                                    );
-                                }
+                                    style.opacity_step(delta)
+                                };
                                 if let Some(p) = &s.player {
                                     match p.subtitle_style(next.size, next.opacity) {
                                         Ok(()) => {
-                                            s.controls.subtitle_style = next;
+                                            s.controls.adjustments.subtitles = next;
                                             s.update_caption_height();
                                             s.controls.warning.clear();
                                         }
                                         Err(e) => {
                                             let _ = p.subtitle_style(
-                                                s.controls.subtitle_style.size,
-                                                s.controls.subtitle_style.opacity,
+                                                s.controls.adjustments.subtitles.size,
+                                                s.controls.adjustments.subtitles.opacity,
                                             );
                                             s.controls.warning = e.to_string();
                                         }
@@ -752,14 +756,16 @@ impl Library {
             action("reset-live-subtitles", "Reset subtitle adjustments", None)
                 .on_click(cx.listener(|s, _, _, cx| {
                     if let Some(p) = &s.player {
+                        let defaults = rustyfin_core::session::PlaybackAdjustments::default();
                         match p
-                            .subtitle_style(100, None)
-                            .and_then(|_| p.subtitle_delay(0.))
+                            .subtitle_style(defaults.subtitles.size, defaults.subtitles.opacity)
+                            .and_then(|_| p.subtitle_delay(defaults.subtitle_delay_ms))
                         {
                             Ok(()) => {
-                                s.controls.subtitle_style = Default::default();
+                                s.controls.adjustments.subtitles = defaults.subtitles;
                                 s.update_caption_height();
-                                s.controls.subtitle_delay = 0.;
+                                s.controls.adjustments.subtitle_delay_ms =
+                                    defaults.subtitle_delay_ms;
                                 s.controls.warning.clear();
                             }
                             Err(e) => s.controls.warning = e.to_string(),
@@ -824,9 +830,9 @@ impl Library {
                     .map(|(i, v)| {
                         let speed = page == Speed;
                         let current = if speed {
-                            self.controls.speed
+                            self.controls.adjustments.speed
                         } else {
-                            self.controls.zoom
+                            self.controls.adjustments.zoom
                         };
                         let name = if speed {
                             speed_label(v)
@@ -841,9 +847,9 @@ impl Library {
                                     match result {
                                         Ok(()) => {
                                             if speed {
-                                                s.controls.speed = v;
+                                                s.controls.adjustments.speed = v;
                                             } else {
-                                                s.controls.zoom = v;
+                                                s.controls.adjustments.zoom = v;
                                             }
                                             s.controls.warning.clear();
                                         }
@@ -896,22 +902,25 @@ impl Library {
                 .collect(),
             SubtitleSync => self.subtitle_adjustment_rows(p, cx),
             AudioSync => {
-                let current = self.controls.delay;
-                let mut rows = vec![
-                    readout("Offset", format!("{:+.0} ms", current * 1000.)).into_any_element(),
-                ];
-                for (i, (name, delta)) in [("−50 ms", -0.05), ("Reset", 0.), ("+50 ms", 0.05)]
+                let current = self.controls.adjustments.audio_delay_ms;
+                let mut rows =
+                    vec![readout("Offset", format!("{current:+} ms")).into_any_element()];
+                for (i, (name, delta)) in [("−50 ms", -50), ("Reset", 0), ("+50 ms", 50)]
                     .into_iter()
                     .enumerate()
                 {
                     rows.push(
                         action(("sync", i), name, None)
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                let v = if delta == 0. { 0. } else { current + delta };
+                                let v = if delta == 0 {
+                                    0
+                                } else {
+                                    current.saturating_add(delta)
+                                };
                                 if let Some(p) = &s.player {
                                     match p.audio_delay(v) {
                                         Ok(()) => {
-                                            s.controls.delay = v;
+                                            s.controls.adjustments.audio_delay_ms = v;
                                             s.controls.warning.clear();
                                         }
                                         Err(e) => s.controls.warning = e.to_string(),

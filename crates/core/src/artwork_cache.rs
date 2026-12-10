@@ -27,10 +27,30 @@ impl<'a> ArtworkCache<'a> {
     /// Artwork with no revision tag cannot be cached.
     pub fn entry(&self, server: &Server, art: &Art) -> Option<ArtworkEntry> {
         let key = art.cache_key(&server.identity()?.key())?;
-        Some(ArtworkEntry {
+        Some(self.entry_key(&key))
+    }
+
+    // Keep the existing Android chapter key readable across an offline upgrade.
+    pub fn chapter_preview(
+        &self,
+        server: &Server,
+        item: &str,
+        index: usize,
+        edition: Option<&str>,
+    ) -> Option<ArtworkEntry> {
+        let origin = server.identity()?.key();
+        let key = crate::preferences::item_key(&format!(
+            "chapter:{origin}:{item}:{index}:{}",
+            edition.unwrap_or_default()
+        ));
+        Some(self.entry_key(&key))
+    }
+
+    fn entry_key(&self, key: &str) -> ArtworkEntry {
+        ArtworkEntry {
             path: self.root.join(&key[..1]).join(format!("{key}.art")),
             budget: self.budget / BUCKETS,
-        })
+        }
     }
 }
 
@@ -42,6 +62,16 @@ pub struct ArtworkEntry {
 impl ArtworkEntry {
     pub fn read(&self) -> Option<Vec<u8>> {
         read(&self.path)
+    }
+
+    /// Read the old flat cache on an offline upgrade. New writes use the
+    /// budgeted buckets and the old files never grow.
+    pub fn read_with_legacy(&self) -> Option<Vec<u8>> {
+        self.read().or_else(|| {
+            let key = self.path.file_stem()?;
+            let root = self.path.parent()?.parent()?;
+            read(&root.join(key))
+        })
     }
 
     /// Store validated encoded image bytes. A host can display the fetched image
@@ -388,5 +418,30 @@ mod decoded_tests {
             chapter.cache_key("account-a"),
             other_chapter.cache_key("account-a")
         );
+    }
+}
+
+#[cfg(test)]
+mod legacy_tests {
+    use super::*;
+
+    #[test]
+    fn old_flat_artwork_is_readable_and_new_writes_use_budgeted_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ArtworkCache::new(dir.path(), 4096);
+        let entry = cache.entry_key("01234");
+        fs::write(dir.path().join("01234"), b"saved").unwrap();
+        assert_eq!(
+            entry.read_with_legacy().as_deref(),
+            Some(b"saved".as_slice())
+        );
+        entry.store(b"latest").unwrap();
+        assert_eq!(
+            entry.read_with_legacy().as_deref(),
+            Some(b"latest".as_slice())
+        );
+        let oversized = cache.entry_key("12345");
+        oversized.store(&[0; 257]).unwrap();
+        assert!(oversized.read_with_legacy().is_none());
     }
 }

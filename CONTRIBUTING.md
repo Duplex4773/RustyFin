@@ -27,6 +27,8 @@ The [shared policy guide](crates/core/README.md#shared-policies) covers per-addr
 
 For a stream replacement change, exercise a request that negotiates successfully but fails before presenting. Check that play resumes on the previous request with the same reporting session. For a successful replacement, verify the stop and start ordering. [Playback fixture and ownership](crates/mpv/README.md#fixture-and-checks)
 
+When changing download retries or Quick Connect, test a transfer interrupted at one address and a pairing attempt cancelled before Jellyfin approves it. The shared policy owns the outcome. The host controls its worker and credential storage.
+
 ## Requesting a shared change
 
 Bring the request to the Main / Windows chat, or link it to an issue or proposed patch in this repository. Include the following.

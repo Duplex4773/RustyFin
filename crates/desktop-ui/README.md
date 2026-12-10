@@ -36,6 +36,8 @@ The desktop uses the [shared recovery and offline catalog APIs](../core/README.m
 
 The [shared workflow APIs](../core/README.md#download-activity-settings-and-artwork) supply download status and activity, settings backup validation and the palette for artwork-accented surfaces. The desktop stores the activity file in the existing profile location.
 
+Windows and Linux use the shared [transfer, grouping, pairing and adjustment rules](../core/README.md#transfer-retries-downloaded-groups-and-pairing). The desktop schedules retries, owns its pairing UI and applies the saved playback values when reopening a renderer.
+
 ## Playback fallback
 
 For finite online video, RustyFin checks the selected edition’s codec, profile, chroma, bit depth and dimensions against the client’s hardware decoders. A definitive rejection requests one Jellyfin SDR stream before opening the original file. A supported or uncertain result tries hardware Direct Play. libmpv’s hardware decoder failure can still trigger the server fallback. HTTP errors follow normal playback recovery. Windows checks the D3D11 device’s decoder support before opening native Dolby Vision and can try mpv if Media Foundation cannot play that route. The UI reports playback once video is ready.

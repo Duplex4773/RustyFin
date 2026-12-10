@@ -62,7 +62,7 @@ Choose **Use username and password** to sign in directly. For Quick Connect, cho
 
 On Windows, Linux and Android, enter the Jellyfin address reachable from your device. For internet access, use the server’s HTTPS address, including its base path if configured. For example, `https://media.example.com/jellyfin`. When adding a home and a remote address, use **Add connection** to save both. Jellyfin must permit remote access for the account. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
 
-Windows and Linux use the [shared Rust policies](crates/core/README.md#shared-policies) for connection recovery, offline browsing, verified downloads and playback details. The same APIs are available to the Android bridge.
+Windows and Linux use the [shared Rust policies](crates/core/README.md#shared-policies) for connection recovery, offline browsing, verified downloads and playback details. The Android bridge uses the same shared APIs. Common rules also cover queued download retries, the Downloaded Library, pairing expiry and playback adjustments.
 
 Shared [download, artwork and settings APIs](crates/core/README.md#download-activity-settings-and-artwork) provide consistent activity and portable backups. Settings imports retain the receiving device's local download, display and audio choices.
 

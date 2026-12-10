@@ -2,6 +2,12 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.134 - 2026-12-10
+
+- Share download retry decisions and account-scoped grouping for the Downloaded Library. Temporary network and file-lock failures keep unfinished copies queued.
+- Share Quick Connect expiry and cancellation, and preserve live playback adjustments across renderer reopenings.
+- Use the bounded shared artwork cache for posters and chapter previews while preserving earlier offline artwork reads.
+
 ## 0.1.133 - 2026-12-10
 
 - Share download activity and speed, portable settings backups, HDR source compatibility and artwork colour calculation. Imported backups preserve the receiving device’s download folder, display, audio endpoint and custom shader list.

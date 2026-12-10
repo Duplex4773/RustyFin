@@ -118,6 +118,14 @@ Windows and Linux consume these policies in the shared desktop code. Android ado
 
 Windows and Linux consume these 0.1.133 APIs through the shared desktop. Android consumes them through its bridge and retains its own renderer, activity service and system picker.
 
+### Transfer retries, downloaded groups and pairing
+
+- Run \`downloads::attempt::transfer_attempt\` on the host worker. A file lock or connection interruption defers the attempt while keeping its partial bytes. A pause keeps the copy paused. A permanent failure marks that rendition at the current address. The worker schedules the returned delay and keeps its own cancellation and account scope.
+- Pass verified complete copies to \`downloads::library::group_ready_downloads\`. The returned groups include the owning account, a representative title, ordered renditions and a count of distinct episodes. Keep activity history independent from the downloaded library.
+- Use \`jellyfin::account::PairingSession\` for Quick Connect polling and the monotonic expiry. Carry a \`PairingGeneration\` attempt through the worker and check it immediately before saving credentials. Starting another attempt or cancelling advances that generation. A reauthentication attempt also checks the expected saved profile.
+- Keep live renderer settings in \`session::PlaybackAdjustments\`. A host reapplies the snapshot when a stream is reopened, applying only the settings supported by the active renderer. Audio and subtitle offsets are integer milliseconds. Subtitle styling has a defined reset and validated size and opacity.
+- Use \`ArtworkCache\` for new encoded poster and chapter preview writes. The flat-cache read fallback keeps previously saved Android artwork available after an offline upgrade. The host owns decoding and decides whether to request an image from Jellyfin.
+
 ## GitHub Releases updater
 
 Use `updater::UpdateClient::check` on a worker with the installed application version and one explicit `UpdateTarget`. The client selects the highest matching stable public GitHub release above the installed version. It compares version components numerically, including the optional positive Android or Linux hotfix counter.

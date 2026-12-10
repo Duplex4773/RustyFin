@@ -1211,7 +1211,9 @@ impl Server {
         state.received.store(received, Ordering::Relaxed);
         let mut buf = vec![0; 256 * 1024];
         while !state.pause.load(Ordering::Acquire) {
-            let n = response.read(&mut buf)?;
+            let n = response
+                .read(&mut buf)
+                .context(crate::downloads::attempt::InterruptedTransfer)?;
             if n == 0 {
                 break;
             }

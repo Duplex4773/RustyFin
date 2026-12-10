@@ -464,8 +464,9 @@ impl Library {
         .rounded(px(5.))
         .bg(clock_fill)
         .id("player-time-remaining");
-        if !p.status.paused && self.controls.speed > 0. {
-            let seconds = ((duration - time).max(0.) / self.controls.speed).ceil() as i64;
+        if !p.status.paused && self.controls.adjustments.speed > 0. {
+            let seconds =
+                ((duration - time).max(0.) / self.controls.adjustments.speed).ceil() as i64;
             if let Some(end) = chrono::TimeDelta::try_seconds(seconds)
                 .and_then(|d| chrono::Local::now().checked_add_signed(d))
             {
@@ -1052,7 +1053,7 @@ impl Library {
         }
         let time = p.status.position;
         let duration = p.status.duration;
-        let speed = self.controls.speed.max(0.25);
+        let speed = self.controls.adjustments.speed.max(0.25);
         let auto = self.prefs.playback.autoplay
             || self.controls.queue.is_some()
             || self.downloads.playing.is_some();
@@ -1102,7 +1103,7 @@ impl Library {
 
     fn active_caption(&self, p: &Player) -> String {
         self.controls.captions.active(
-            p.status.position - self.controls.subtitle_delay,
+            p.status.position - self.controls.adjustments.subtitle_delay_seconds(),
             |index, at| p.text_at(index, at),
         )
     }
@@ -1207,12 +1208,12 @@ impl Library {
                                 outlined_text(text, |d| d.text_center().line_clamp(2))
                                     .max_w(px(cw))
                                     .when_some(
-                                        self.controls.subtitle_style.opacity,
+                                        self.controls.adjustments.subtitles.opacity,
                                         |d, opacity| d.bg(rgba(u32::from(opacity) * 255 / 100)),
                                     )
                                     .text_size(px(self.prefs.playback.subtitle_size as f32
                                         * 0.8
-                                        * f32::from(self.controls.subtitle_style.size)
+                                        * f32::from(self.controls.adjustments.subtitles.size)
                                         / 100.)),
                             ),
                     );

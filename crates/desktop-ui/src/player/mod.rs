@@ -832,15 +832,19 @@ impl Player {
     }
 
     pub fn subtitle_style(&self, size: u16, opacity: Option<u8>) -> Result<()> {
+        rustyfin_core::session::SubtitleAdjustment { size, opacity }.validate()?;
         if let Engine::Mpv(p) = &self.engine {
             p.adjust_subtitle_style(size, opacity)?;
         }
         Ok(())
     }
 
-    pub fn subtitle_delay(&self, seconds: f64) -> Result<()> {
+    pub fn subtitle_delay(&self, milliseconds: i32) -> Result<()> {
         if let Engine::Mpv(p) = &self.engine {
-            p.set_numeric(NumericProperty::SubtitleDelay, seconds)?;
+            p.set_numeric(
+                NumericProperty::SubtitleDelay,
+                rustyfin_core::session::delay_seconds(milliseconds),
+            )?;
         }
         Ok(())
     }
@@ -1015,18 +1019,33 @@ impl Player {
             Engine::Native(p) => p.speed(rate),
         }
     }
-    pub fn audio_delay(&self, seconds: f64) -> Result<()> {
+    pub fn audio_delay(&self, milliseconds: i32) -> Result<()> {
         match &self.engine {
-            Engine::Mpv(p) => p.set_numeric(NumericProperty::AudioDelay, seconds),
+            Engine::Mpv(p) => p.set_numeric(
+                NumericProperty::AudioDelay,
+                rustyfin_core::session::delay_seconds(milliseconds),
+            ),
             _ => anyhow::bail!("Audio offset requires mpv."),
         }
     }
     pub fn zoom(&self, scale: f64) -> Result<()> {
+        let scale = rustyfin_core::session::playback_zoom(scale)?;
         match &self.engine {
             Engine::Mpv(p) => p.set_numeric(NumericProperty::VideoZoom, scale.log2()),
             _ => anyhow::bail!("Zoom requires mpv."),
         }
     }
+    /// Reapply the saved choices when reopening. Commands unsupported by the
+    /// new renderer leave the session values available for a later reopen.
+    pub fn apply_adjustments(&self, values: rustyfin_core::session::PlaybackAdjustments) {
+        let _ = self.speed(values.speed);
+        let _ = self.zoom(values.zoom);
+        let _ = self.audio_delay(values.audio_delay_ms);
+        let _ = self.subtitle_delay(values.subtitle_delay_ms);
+        let style = values.subtitles;
+        let _ = self.subtitle_style(style.size, style.opacity);
+    }
+
     pub fn toggle(&self) -> Result<()> {
         match &self.engine {
             Engine::Mpv(p) => p.toggle(),
