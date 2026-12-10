@@ -679,9 +679,11 @@ impl Server {
             username: auth.user.name,
             token: auth.access_token,
         };
-        if let Some(id) = auth.server_id {
-            download_accounts::bind(&self.config.storage.data, &account.profile(), &id)?;
-        }
+        download_accounts::bind(
+            &self.config.storage.data,
+            &account.profile(),
+            auth.server_id.as_deref().unwrap_or_default(),
+        )?;
         Ok(account)
     }
 

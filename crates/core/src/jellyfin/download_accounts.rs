@@ -31,6 +31,10 @@ pub(super) fn bound(root: &Path, account: &AccountProfile) -> Result<bool> {
 
 pub(super) fn bind(root: &Path, account: &AccountProfile, instance: &str) -> Result<()> {
     if instance.trim().is_empty() {
+        ensure!(
+            !bound(root, account)?,
+            "Jellyfin did not identify this server. Retry sign-in before using this linked profile."
+        );
         return Ok(());
     }
     let group = preferences::account_key(instance.trim(), &account.user);
@@ -109,6 +113,8 @@ mod tests {
         assert_eq!(profiles(&path(&other_user))?, [path(&other_user)]);
         assert_eq!(profiles(&path(&other_instance))?, [path(&other_instance)]);
         assert!(bind(root.path(), &lan, "different-instance").is_err());
+        assert!(bind(root.path(), &lan, "").is_err());
+        assert_eq!(profiles(&path(&lan))?, [path(&lan), path(&remote)]);
         Ok(())
     }
 }

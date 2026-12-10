@@ -2,7 +2,7 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
-## Unreleased
+## 0.1.130 - 2026-12-10
 
 - Windows and Linux recognise completed and queued downloads when switching between authenticated LAN and remote addresses for the same Jellyfin server and user. Original files can resume from a validated byte offset.
 
