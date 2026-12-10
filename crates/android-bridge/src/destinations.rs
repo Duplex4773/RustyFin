@@ -1,5 +1,5 @@
 use super::{BridgeError, Client, Profile, Title, TitleKey, action, failure};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rustyfin_core::{
     jellyfin::{
         CredentialStore, Item, Server, ShelfKind,
@@ -9,14 +9,12 @@ use rustyfin_core::{
         home_state::{Home, home_feed_enabled},
         search::remember_search,
     },
-    preferences::{self, HomePreferences, PosterSize, Preferences, Shader},
+    preferences::{self, HomePreferences, PosterSize, Preferences},
     services::{anilist::AniList, mdblist::Ratings, seerr},
     session::ResumeRewind,
     timeline::seconds_from_ticks,
 };
 use std::{
-    fs,
-    io::Write,
     num::NonZeroU32,
     path::Path,
     sync::{Arc, Mutex},
@@ -499,15 +497,6 @@ pub enum ServiceKind {
     MdbList,
 }
 
-fn scrub_device_paths(prefs: &mut Preferences) {
-    prefs.mpv.custom_shaders.clear();
-    if matches!(&prefs.mpv.shader, Shader::Custom(_)) {
-        prefs.mpv.shader = Shader::Off;
-    }
-    prefs.audio_endpoint = None;
-    prefs.fullscreen_display = None;
-}
-
 #[uniffi::export]
 impl Client {
     pub fn phone_settings(&self, origin: String) -> Result<PhoneSettings, BridgeError> {
@@ -530,6 +519,7 @@ impl Client {
         action(
             (|| {
                 let profile = owner.profile_path()?;
+                let _write = self.preferences_write.lock().unwrap();
                 let mut prefs = load_preferences(&profile)?;
                 match change {
                     SettingsChange::RotateFeatured { enabled } => prefs.rotate = enabled,
@@ -588,15 +578,9 @@ impl Client {
     pub fn export_phone_settings(&self, origin: String) -> Result<Vec<u8>, BridgeError> {
         let owner = self.owner(Some(&origin))?;
         action(
-            (|| {
-                fs::create_dir_all(&self.config.storage.cache)?;
-                let temp = tempfile::tempdir_in(&self.config.storage.cache)?;
-                let path = temp.path().join("settings.json");
-                let mut portable = load_preferences(&owner.profile_path()?)?.portable_copy();
-                scrub_device_paths(&mut portable);
-                portable.export(&path)?;
-                Ok(fs::read(path)?)
-            })(),
+            owner.profile_path()
+                .and_then(|profile| load_preferences(&profile))
+                .and_then(|prefs| prefs.encode_backup()),
             "Could not export this profile's settings.",
         )
     }
@@ -609,17 +593,9 @@ impl Client {
         let owner = self.owner(Some(&origin))?;
         action(
             (|| {
-                ensure!(
-                    bytes.len() <= 1024 * 1024,
-                    "The settings file is too large."
-                );
-                fs::create_dir_all(&self.config.storage.cache)?;
-                let mut temp = tempfile::NamedTempFile::new_in(&self.config.storage.cache)?;
-                temp.write_all(&bytes)?;
-                let mut prefs = Preferences::import(temp.path())?;
-                prefs.validate_portable()?;
-                scrub_device_paths(&mut prefs);
+                let mut prefs = Preferences::decode_backup(&bytes)?;
                 let profile = owner.profile_path()?;
+                let _write = self.preferences_write.lock().unwrap();
                 prefs.restore_device_settings(&load_preferences(&profile)?);
                 preferences::save(&profile.join("preferences.json"), &prefs)?;
                 Ok(prefs.into())

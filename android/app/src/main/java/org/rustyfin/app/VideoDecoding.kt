@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo.CodecProfileLevel as Profile
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import org.rustyfin.bridge.NativeHdrVideo
 import org.rustyfin.bridge.softwareVideoDecoders
 
 internal enum class VideoDecodeMode(val label: String) {
@@ -54,13 +55,7 @@ private val videoFormats = listOf(
 )
 
 internal fun queryVideoDecoderSupport(): List<VideoDecoderSupport> {
-    val hardware = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        runCatching {
-            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter {
-                !it.isEncoder && it.isHardwareAccelerated && !it.isSoftwareOnly
-            }
-        }.getOrNull()
-    } else null
+    val hardware = hardwareVideoDecoders()
     val software = runCatching {
         softwareVideoDecoders(videoFormats.flatMap(VideoFormat::software).distinct())?.toSet()
     }.getOrNull()
@@ -75,4 +70,27 @@ internal fun queryVideoDecoderSupport(): List<VideoDecoderSupport> {
         }
         VideoDecoderSupport(format.label, supported, software?.let { decoders -> format.software.any(decoders::contains) })
     }
+}
+
+private fun hardwareVideoDecoders() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+    runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter {
+            !it.isEncoder && it.isHardwareAccelerated && !it.isSoftwareOnly
+        }
+    }.getOrNull()
+} else null
+
+internal fun NativeHdrVideo.hasNativeDecoder(): Boolean {
+    val mime = MediaFormat.MIMETYPE_VIDEO_HEVC
+    val profiles = setOf(Profile.HEVCProfileMain10, Profile.HEVCProfileMain10HDR10, Profile.HEVCProfileMain10HDR10Plus)
+    val width = width?.toInt()
+    val height = height?.toInt()
+    return hardwareVideoDecoders()?.any { decoder ->
+        if (decoder.supportedTypes.none { it.equals(mime, ignoreCase = true) }) return@any false
+        runCatching {
+            val caps = decoder.getCapabilitiesForType(mime)
+            caps.profileLevels.any { it.profile in profiles } &&
+                (width == null || height == null || caps.videoCapabilities.isSizeSupported(width, height))
+        }.getOrDefault(false)
+    } == true
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,17 +84,29 @@ private fun Details.metadata(): List<String> = buildList {
 internal fun DetailsHeader(model: PhoneModel, details: Details) {
     val title = details.title
     val art = details.backdrop?.takeUnless { it.maskPreview(details.hideUnwatchedPreviews) }
-    val backdrop by produceState<Bitmap?>(null, art?.key, details.offline) {
-        value = art?.let { model.poster(it, wide = true, localOnly = details.offline) }
+    val fallback = Secondary.toArgb()
+    val artwork by produceState<Pair<Bitmap, org.rustyfin.bridge.DetailsPalette?>?>(null, art?.key, details.offline, fallback) {
+        value = null
+        val bitmap = art?.let { model.poster(it, wide = true, localOnly = details.offline) }
+        value = bitmap?.let { it to model.artworkPalette(it, fallback) }
     }
+    val palette = artwork?.second
     val theme = model.detailBackdropGeneration.takeUnless { details.offline || model.cast.routeSelected }
-    val image = backdrop.takeIf { art != null }
+    val image = artwork?.first.takeIf { art != null }
     val copy = details.downloads.firstOrNull { it.ready } ?: model.downloadedCopy(title)
     val largeText = LocalDensity.current.fontScale >= 1.5f
     val artworkHero = (largeText || title.kind in listOf("Movie", "BoxSet", "Episode", "Series")) && image != null
     val metadata: @Composable () -> Unit = {
         Text(title.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
-        Text(details.metadata().joinToString(" · "), color = Secondary, style = MaterialTheme.typography.bodyMedium)
+        val summary = details.metadata().joinToString(" · ")
+        if (palette == null) {
+            Text(summary, color = Secondary, style = MaterialTheme.typography.bodyMedium)
+        } else {
+            Surface(color = Color(palette.surfaceArgb.toInt()), shape = MaterialTheme.shapes.extraSmall) {
+                Text(summary, Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = Color(palette.accentArgb.toInt()), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
         if (details.offlineEpisodes > 0u) {
             Text("${details.offlineEpisodes} episode${if (details.offlineEpisodes == 1u) "" else "s"} offline",
                 color = Available, style = MaterialTheme.typography.labelMedium)
@@ -106,8 +119,9 @@ internal fun DetailsHeader(model: PhoneModel, details: Details) {
         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).heightIn(min = 248.dp)) {
             if (theme != null) DetailThemeBackdrop(model, theme, Modifier.matchParentSize())
             else image?.let { Image(it.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
+            val tint = palette?.let { Color(it.surfaceArgb.toInt()) } ?: Canvas
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-                0f to Color.Transparent, .48f to Canvas.copy(alpha = .45f), 1f to Canvas.copy(alpha = .98f))))
+                0f to Color.Transparent, .48f to tint.copy(alpha = .45f), 1f to Canvas.copy(alpha = .98f))))
             Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 16.dp, top = 68.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) { metadata() }
         }

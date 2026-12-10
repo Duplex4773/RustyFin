@@ -544,6 +544,28 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         client.artwork(title.key, wide && title.hasBackdrop, localOnly)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
 
+    suspend fun artworkPalette(image: Bitmap, fallbackArgb: Int): org.rustyfin.bridge.DetailsPalette? =
+        withContext(Dispatchers.Default) {
+            // getPixels returns unpremultiplied sRGB ARGB colour ints, including for wide-gamut bitmaps.
+            val sample = Bitmap.createScaledBitmap(image, 64, 64, true)
+            val pixels = IntArray(sample.width * sample.height)
+            try {
+                sample.getPixels(pixels, 0, sample.width, 0, 0, sample.width, sample.height)
+                val rgba = ByteArray(pixels.size * 4)
+                pixels.forEachIndexed { pixel, argb ->
+                    val offset = pixel * 4
+                    rgba[offset] = (argb ushr 16).toByte()
+                    rgba[offset + 1] = (argb ushr 8).toByte()
+                    rgba[offset + 2] = argb.toByte()
+                    rgba[offset + 3] = (argb ushr 24).toByte()
+                }
+                org.rustyfin.bridge.detailsPalette(rgba, sample.width.toUInt(), sample.height.toUInt(),
+                    fallbackArgb.toUInt())
+            } finally {
+                if (sample !== image) sample.recycle()
+            }
+        }
+
     suspend fun portrait(key: TitleKey): Bitmap? = withContext(io) {
         client.artwork(key, false, false)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
@@ -794,8 +816,11 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
                     throw BridgeException.Failed("Android could not initialize the native media libraries.")
                 }
                 val useNative = !offline && hardware && native != false &&
+                    NativeSurface.nativeHdrAvailable() &&
                     ((BuildConfig.NATIVE_HDR_PROTOTYPE && native == true) ||
-                        prepared.nativeHdrFormat()?.supportedOn(display) == true)
+                        prepared.nativeHdrVideo()?.let { video ->
+                            video.format.supportedOn(display) && video.hasNativeDecoder()
+                        } == true)
                 val next = prepared.player(useNative, hardware, transition?.options, framing,
                     app.cacheDir.resolve("mpv-shaders").path, transition?.queue ?: queue, chapter)
                 Triple(next, next.info(), next.tracks())
@@ -1303,7 +1328,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     fun clearDownloadActivity() = request {
         val origin = libraryProfile?.key ?: return@request
-        withContext(localDownloads) { client.clearDownloadActivity(origin) }
+        val active = runtime.downloadWork.activeKey
+        withContext(localDownloads) { client.clearDownloadActivity(origin, active) }
         refreshDownloads()
     }
 

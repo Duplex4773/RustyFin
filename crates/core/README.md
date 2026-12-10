@@ -116,7 +116,7 @@ Windows and Linux consume these policies in the shared desktop code. Android ado
 - `jellyfin::hdr::standard_hdr` recognises ordinary HDR10, HDR10+ and HLG tracks. Dolby Vision source facts include `base_layer`, which identifies HDR10, HLG and SDR compatibility separately. Use them with the host's observed decoder, renderer and display capabilities. Windows uses the HDR10 result for its existing compatible base-layer path.
 - Capture the current `ResumeState`, `ResumeCheckpoint`, playback request and `SessionReports` only after negotiation succeeds. Put the previous request and reports in `session::StreamReplacement` while the replacement renderer opens. For video, confirm on the first presented frame. Use `finish_previous` and submit its stop before the new session's start. If startup fails or ends prematurely, use `rollback` to reopen the previous request and reuse its reporting state. If the viewer exits during the attempt, finish the previous report. The host owns surfaces and reapplying the playback controls.
 
-Windows and Linux consume these 0.1.133 APIs through the shared desktop. Android's bridge adoption of these APIs is pending.
+Windows and Linux consume these 0.1.133 APIs through the shared desktop. Android consumes them through its bridge and retains its own renderer, activity service and system picker.
 
 ## GitHub Releases updater
 

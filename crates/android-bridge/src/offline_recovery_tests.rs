@@ -109,6 +109,76 @@ fn save_copy(profile: &Path, item: serde_json::Value, quality: DownloadQuality, 
 }
 
 #[test]
+fn portable_settings_keep_receiving_device_values() {
+    use rustyfin_core::preferences::Preferences;
+    let root = tempfile::tempdir().unwrap();
+    let record = |user| serde_json::to_vec(&json!({
+        "server": "http://127.0.0.1:9", "device": "fixture", "user": user, "token": "fixture",
+    })).unwrap();
+    let (sender, first) = restore(root.path(), &record("east"));
+    let (receiver, second) = restore(root.path(), &record("west"));
+    let path = |client: &Client, profile: &Profile| {
+        client.owner(Some(&profile.key)).unwrap().profile_path().unwrap().join("preferences.json")
+    };
+    let sender_path = path(&sender, &first);
+    let receiver_path = path(&receiver, &second);
+    let from = Preferences {
+        subtitle_size: 60,
+        audio_endpoint: Some("sender-audio".into()),
+        fullscreen_display: Some("sender-display".into()),
+        download_destination: Some(root.path().join("sender-downloads")),
+        discord_app: Some("sender-service".into()),
+        ..Default::default()
+    };
+    let to = Preferences {
+        audio_endpoint: Some("receiver-audio".into()),
+        fullscreen_display: Some("receiver-display".into()),
+        download_destination: Some(root.path().join("receiver-downloads")),
+        discord_app: Some("receiver-service".into()),
+        anime_sync: true,
+        ..Default::default()
+    };
+    preferences::save(&sender_path, &from).unwrap();
+    preferences::save(&receiver_path, &to).unwrap();
+    let data = sender.export_phone_settings(first.key).unwrap();
+    assert!(!String::from_utf8_lossy(&data).contains("sender-"));
+    receiver.import_phone_settings(second.key, data).unwrap();
+    let updated: Preferences = preferences::load(&receiver_path).unwrap();
+    assert_eq!(updated.subtitle_size, 60);
+    assert_eq!(updated.audio_endpoint, to.audio_endpoint);
+    assert_eq!(updated.fullscreen_display, to.fullscreen_display);
+    assert_eq!(updated.download_destination, to.download_destination);
+    assert_eq!(updated.discord_app, to.discord_app);
+    assert!(updated.anime_sync);
+}
+
+#[test]
+fn clearing_activity_updates_history_and_keeps_saved_media() {
+    let root = tempfile::tempdir().unwrap();
+    let record = serde_json::to_vec(&json!({
+        "server": "http://127.0.0.1:9", "device": "fixture", "user": "west", "token": "fixture",
+    })).unwrap();
+    let (client, account) = restore(root.path(), &record);
+    let profile = client.owner(Some(&account.key)).unwrap().profile_path().unwrap();
+    save_copy(&profile, json!({"Id":"film","Name":"Film","Type":"Movie"}),
+        DownloadQuality::Original, 140_000_000);
+    let key = || offline::DownloadKey {
+        origin: account.key.clone(),
+        source: "saved-film".into(),
+        storage_key: preferences::item_key("saved-film"),
+    };
+    let media = profile.join("downloads").join(key().storage_key).join("original");
+    let bytes = fs::read(&media).unwrap();
+    client.clear_download_activity(account.key.clone(), Some(key())).unwrap();
+    assert!(client.saved_downloads(account.key.clone()).unwrap()[0].show_in_activity);
+    client.clear_download_activity(account.key.clone(), None).unwrap();
+    let rows = client.saved_downloads(account.key).unwrap();
+    assert!(rows[0].ready && !rows[0].show_in_activity);
+    assert_eq!(rows[0].resume_seconds, 14.);
+    assert_eq!(fs::read(media).unwrap(), bytes);
+}
+
+#[test]
 fn cold_start_recovers_unvisited_libraries_and_saved_rendition_checkpoints() {
     check_cold_recovery(false);
 }

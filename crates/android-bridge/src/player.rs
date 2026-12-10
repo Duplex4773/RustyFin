@@ -35,7 +35,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use stream::{PendingStream, PreviousStream, StreamPreference, StreamQuality};
+use stream::{OpeningStream, PendingStream, StreamPreference, StreamQuality};
 
 type Handle = *mut c_void;
 
@@ -180,7 +180,7 @@ impl VideoOutput {
         if !request.is_server_sdr()
             && facts.dolby.is_some_and(|dolby| {
                 dolby.profile() == Some(5)
-                    || (dolby.profile().is_none() && !dolby.has_standard_base_layer())
+                    || (dolby.profile().is_none() && dolby.base_layer().is_none())
             })
         {
             // Profile 5 needs its RPU for color conversion. Keep it with the software decoder
@@ -580,7 +580,7 @@ struct Session {
     stream_preference: StreamPreference,
     decoder_retry_attempted: bool,
     pending_stream: Option<PendingStream>,
-    previous_stream: Option<PreviousStream>,
+    previous_stream: Option<OpeningStream>,
     remote_quality: RemoteQuality,
     rules: SessionRules,
     resume_checkpoint: ResumeCheckpoint,
@@ -725,7 +725,7 @@ impl Session {
         if let Some(warning) = renderer.0.track_warning.take() {
             self.track_warning = Some(warning);
         }
-        if self.previous_stream.is_some() && !frame.as_ref().is_ok_and(|frame| !frame.ended) {
+        if self.previous_stream.as_ref().is_some_and(|opening| opening.failed(&frame, self.request.audio_only)) {
             self.restore_stream(surface)?;
             return Ok(None);
         }
@@ -740,6 +740,16 @@ impl Session {
                 return Err(failure(
                     "Hardware decoding could not open this saved video. Use Software only in Video playback settings.",
                 ));
+            }
+        }
+        if frame.as_ref().is_ok_and(|frame| frame.ready) && !self.renderer_ready {
+            self.renderer_ready = true;
+            if self.apply_pause().is_err() {
+                if self.previous_stream.is_some() {
+                    self.restore_stream(surface)?;
+                    return Ok(None);
+                }
+                return Err(failure("Could not start playback."));
             }
         }
         action(
@@ -865,9 +875,12 @@ impl Session {
         self.pending_stream = None;
         self.detach_video(false);
         self.ended = true;
-        let position = self.previous_stream.as_ref()
-            .map_or_else(|| self.resume_checkpoint.position(self.position), |stream| stream.report_position);
-        let report = self.reports.finish(position, self.paused());
+        let position = self.resume_checkpoint.position(self.position);
+        let report = if let Some(opening) = self.previous_stream.take() {
+            opening.finish_previous()
+        } else {
+            self.reports.finish(position, self.paused())
+        };
         self.send(report);
         if std::mem::take(&mut self.played)
             && let Some(local) = &self.offline
@@ -1206,10 +1219,12 @@ impl Player {
         width: u32,
         height: u32,
     ) -> Result<(), BridgeError> {
-        self.0
-            .lock()
-            .unwrap()
-            .attach_video((token, overlay), (width, height))
+        let mut session = self.0.lock().unwrap();
+        let surfaces = (token, overlay);
+        match session.attach_video(surfaces, (width, height)) {
+            Err(_) if session.previous_stream.is_some() => session.restore_stream(surfaces),
+            result => result,
+        }
     }
 
     pub fn detach_surface(&self, token: u64) {
@@ -1573,13 +1588,9 @@ impl Player {
         let frame = if session.decoder_retry_pending() { None } else { session.poll_renderer()? };
         if let Some(frame) = frame {
             buffering = frame.buffering;
-            if frame.ready && !session.renderer_ready {
-                session.renderer_ready = true;
-                action(session.apply_pause(), "Could not start playback.")?;
-            }
             session.rendered = frame.ready
-                && frame.video_presented
-                && (session.previous_stream.is_none() || !frame.seeking);
+                && (session.request.audio_only || frame.video_presented)
+                && (session.previous_stream.is_none() || (!frame.seeking && !frame.ended));
             if session.rendered {
                 session.confirm_stream();
                 if !frame.seeking && !frame.buffering {

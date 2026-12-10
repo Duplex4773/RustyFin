@@ -1,14 +1,14 @@
-use super::{BridgeError, MediaChoice, OriginalPlayback, Session, action, failure};
+use super::{BridgeError, MediaChoice, OriginalPlayback, PictureFraming, Session, action, failure};
 use crate::{OnlinePlayback, StreamTranscode, TranscodeReason};
 use anyhow::{Result, bail};
 use rustyfin_core::buffering::{BITRATE_LIMITS, RemoteQualitySample};
-use rustyfin_core::playback_info::{Delivery, OutputColor, PlaybackSummary, Transfer, VideoFormat};
 use rustyfin_core::jellyfin::{PlaybackPolicy, PlaybackRequest, PlaybackSelection};
-use rustyfin_core::session::SessionReports;
+use rustyfin_core::playback_info::{Delivery, OutputColor, PlaybackSummary, Transfer, VideoFormat};
+use rustyfin_core::session::{ResumeState, SessionReports, StreamReadiness, StreamReplacement};
 use rustyfin_mpv::Status;
 use std::{
     num::NonZeroU32,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Instant,
 };
@@ -54,12 +54,32 @@ pub(super) struct PendingStream {
     change: StreamChange,
 }
 
-pub(super) struct PreviousStream {
+#[derive(Clone)]
+struct PreviousStream {
     request: OriginalPlayback,
     transcode: Option<StreamTranscode>,
-    position: f64,
-    pub(super) report_position: f64,
+    resume: ResumeState,
+    crop: Option<(String, PictureFraming, f64)>,
+}
+
+pub(super) struct OpeningStream {
+    previous: Arc<PreviousStream>,
+    replacement: StreamReplacement<Arc<PreviousStream>>,
     change: StreamChange,
+}
+
+impl OpeningStream {
+    pub(super) fn finish_previous(self) -> Option<rustyfin_core::session::PendingReport> {
+        self.replacement.finish_previous()
+    }
+
+    pub(super) fn failed(&self, result: &Result<Status>, audio_only: bool) -> bool {
+        let presented = result.as_ref().is_ok_and(|frame| {
+            frame.ready && !frame.ended && (audio_only || (frame.video_presented && !frame.seeking))
+        });
+        let ended = !result.as_ref().is_ok_and(|frame| !frame.ended);
+        self.replacement.readiness(Instant::now(), presented, ended) == StreamReadiness::Failed
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -252,10 +272,13 @@ impl Session {
         // Capture the latest playhead after the HTTP request. The existing report owner
         // stays active until the replacement presents a frame.
         self.detach_video(false);
-        if self.letterbox_crop.take().is_some() {
-            self.options.framing = super::PictureFraming::Fit;
+        let crop = self.letterbox_crop.take().map(|crop| {
+            let old = (crop, self.options.framing, self.options.zoom);
+            self.options.framing = PictureFraming::Fit;
             self.options.zoom = 1.0;
-        }
+            old
+        });
+        let resume = ResumeState::capture(self.request.seekable, self.position, self.paused());
         let (mut request, transcode) = match stream {
             PlaybackRequest::Original(request) => (request, None),
             PlaybackRequest::ServerSdr(stream) => {
@@ -263,12 +286,23 @@ impl Session {
                 (stream.into_renderer_input(), Some(transcode))
             }
         };
-        request.resume = self.position;
-        self.previous_stream = Some(PreviousStream {
+        request.resume = resume.position;
+        let previous = Arc::new(PreviousStream {
             request: std::mem::replace(&mut self.request, request),
             transcode: std::mem::replace(&mut self.transcode, transcode),
-            position: self.position,
-            report_position: self.resume_checkpoint.position(self.position),
+            resume,
+            crop,
+        });
+        let reports = std::mem::replace(&mut self.reports, SessionReports::new(None));
+        self.previous_stream = Some(OpeningStream {
+            replacement: StreamReplacement::new(
+                Arc::clone(&previous),
+                reports,
+                resume,
+                self.resume_checkpoint,
+                Instant::now(),
+            ),
+            previous,
             change,
         });
         if self.attach_video(surface, self.surface_size).is_err() {
@@ -281,31 +315,44 @@ impl Session {
         &mut self,
         surface: (u64, Option<u64>),
     ) -> Result<(), BridgeError> {
-        let previous = self
+        let OpeningStream {
+            previous,
+            replacement,
+            change,
+        } = self
             .previous_stream
             .take()
             .expect("stream replacement in flight");
-        if previous.change.is_recovery() {
-            return Err(failure(previous.change.failure()));
-        }
+        drop(previous);
+        let (previous, reports) = replacement.rollback();
+        let previous = Arc::unwrap_or_clone(previous);
         self.detach_video(false);
         self.request = previous.request;
         self.transcode = previous.transcode;
-        self.position = previous.position;
-        self.track_warning = Some(previous.change.failure().into());
+        self.position = previous.resume.position;
+        self.reports = reports;
+        if let Some((crop, framing, zoom)) = previous.crop {
+            self.letterbox_crop = Some(crop);
+            self.options.framing = framing;
+            self.options.zoom = zoom;
+        }
+        if change.is_recovery() {
+            return Err(failure(change.failure()));
+        }
+        self.track_warning = Some(change.failure().into());
         self.attach_video(surface, self.surface_size)
     }
 
     pub(super) fn confirm_stream(&mut self) {
-        if let Some(previous) = self.previous_stream.take() {
-            let stop = self.reports.finish(previous.report_position, self.paused());
-            self.send(stop);
+        if let Some(opening) = self.previous_stream.take() {
+            self.send(opening.replacement.finish_previous());
             self.reports = SessionReports::new(self.request.reporter.clone());
-            if let StreamChange::Manual(preference) = previous.change {
+            if let StreamChange::Manual(preference) = opening.change {
                 self.stream_preference = preference;
             }
-            if self.request.audio_index != previous.request.audio_index
-                || self.request.subtitle_index != previous.request.subtitle_index
+            let previous = &opening.previous.request;
+            if self.request.audio_index != previous.audio_index
+                || self.request.subtitle_index != previous.subtitle_index
             {
                 let choice = self.request.media_choice();
                 if let Err(error) = self.save_tracks(|saved| *saved = choice) {
@@ -316,43 +363,68 @@ impl Session {
     }
 
     pub(super) fn confirmed_stream(&self) -> (&OriginalPlayback, Option<StreamTranscode>) {
-        self.previous_stream.as_ref().map_or(
-            (&self.request, self.transcode),
-            |previous| (&previous.request, previous.transcode),
-        )
+        self.previous_stream
+            .as_ref()
+            .map_or((&self.request, self.transcode), |opening| {
+                (&opening.previous.request, opening.previous.transcode)
+            })
     }
 
     pub(super) fn quality(&self, input: Option<&str>, target: Option<&str>) -> StreamQuality {
         let (request, transcode) = self.confirmed_stream();
-        let format = self.renderer.as_ref().filter(|_| self.rendered && self.previous_stream.is_none())
+        let format = self
+            .renderer
+            .as_ref()
+            .filter(|_| self.rendered && self.previous_stream.is_none())
             .map(|renderer| {
-                let number = |metric| renderer.0.metric(metric).and_then(|value| value.parse().ok()).unwrap_or(0);
+                let number = |metric| {
+                    renderer
+                        .0
+                        .metric(metric)
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0)
+                };
                 VideoFormat {
                     width: number(rustyfin_mpv::Metric::Width),
                     height: number(rustyfin_mpv::Metric::Height),
                     input: transfer(input),
                     target: transfer(target),
                 }
-            }).unwrap_or_default();
-        let delivery = if self.offline.is_some() { Delivery::Local }
-            else if transcode.is_some() { Delivery::Transcode }
-            else { Delivery::Direct };
+            })
+            .unwrap_or_default();
+        let delivery = if self.offline.is_some() {
+            Delivery::Local
+        } else if transcode.is_some() {
+            Delivery::Transcode
+        } else {
+            Delivery::Direct
+        };
         let color = if self.output.is_native() || format.target.is_none() {
             OutputColor::Unreported
         } else {
             OutputColor::Renderer
         };
-        let summary = PlaybackSummary::new(&request.source, format, delivery, color, transcode.map(|s| s.reason));
+        let summary = PlaybackSummary::new(
+            &request.source,
+            format,
+            delivery,
+            color,
+            transcode.map(|s| s.reason),
+        );
         StreamQuality {
             format: request.format.clone(),
             delivery: summary.delivery.label().into(),
             source_video: summary.source.label(),
             playback_video: summary.playback.label(),
             transcode_reason: summary.transcode_reason.map(|reason| reason.label().into()),
-            bitrate: if let Some(stream) = transcode { stream.limit.map(|cap| u64::from(cap.get())) }
-                else { request.source.bitrate },
+            bitrate: if let Some(stream) = transcode {
+                stream.limit.map(|cap| u64::from(cap.get()))
+            } else {
+                request.source.bitrate
+            },
             server_sdr: transcode.is_some(),
-            adaptive: transcode.is_some_and(|stream| stream.reason == TranscodeReason::RemoteBuffering),
+            adaptive: transcode
+                .is_some_and(|stream| stream.reason == TranscodeReason::RemoteBuffering),
             preference: self.stream_preference,
             can_change: self.can_change_stream(),
             changing: self.stream_changing(),
@@ -386,8 +458,11 @@ fn prepare(
             PlaybackRequest::Original(_),
             StreamChange::Manual(StreamPreference::Automatic | StreamPreference::Original),
         ) => Ok(prepared.request),
-        (PlaybackRequest::Original(_), StreamChange::Tracks) if policy == PlaybackPolicy::PreferOriginal =>
-            Ok(prepared.request),
+        (PlaybackRequest::Original(_), StreamChange::Tracks)
+            if policy == PlaybackPolicy::PreferOriginal =>
+        {
+            Ok(prepared.request)
+        }
         (PlaybackRequest::Original(_), _) => bail!("Jellyfin did not return an SDR stream."),
         (PlaybackRequest::ServerSdr(_), _) => Ok(prepared.request),
     }

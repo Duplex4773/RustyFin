@@ -9,6 +9,7 @@ use rustyfin_core::{
         catalog_cache as shared_catalog,
         episodes::{EpisodeProgress, following_episodes, spotlight_index},
         failure::{FailureKind, LibraryProbe, classify, unreachable},
+        hdr::{DolbyBaseLayer, StandardHdr, VideoFacts, standard_hdr},
         offline::{Download, SavedEdition},
     },
     preferences::{self, StorageRoots},
@@ -21,6 +22,7 @@ use std::{
     time::Duration,
 };
 
+mod artwork;
 mod cast;
 mod catalog_cache;
 mod destinations;
@@ -301,27 +303,42 @@ pub struct Edition {
     pub video_labels: Vec<String>,
 }
 
-fn native_hdr_format(source: &rustyfin_core::jellyfin::Source) -> Option<NativeHdrFormat> {
-    let video = source
-        .media_streams
-        .iter()
-        .flatten()
-        .find(|stream| stream.kind == "Video")?;
-    if video.is_dolby_vision() || !matches!(video.codec.as_deref(), Some("hevc" | "h265")) {
+fn native_hdr_stream(source: &rustyfin_core::jellyfin::Source) -> Option<(&Stream, NativeHdrFormat)> {
+    let streams = source.media_streams.as_deref()?;
+    // The native host cannot promise the transfer of another selectable video track.
+    let facts = VideoFacts::from_streams(streams);
+    if facts.track_count != 1 || facts.dolby.is_some() {
         return None;
     }
-    let range = video.video_range_type.as_deref().unwrap_or_default().to_ascii_lowercase();
-    match range.as_str() {
-        "hdr10" => Some(NativeHdrFormat::Hdr10),
-        "hdr10plus" => Some(NativeHdrFormat::Hdr10Plus),
-        "hlg" => Some(NativeHdrFormat::Hlg),
-        "" | "unknown" | "hdr" if video.color_transfer.as_deref()
-            .is_some_and(|transfer| transfer.eq_ignore_ascii_case("arib-std-b67")) =>
-        {
-            Some(NativeHdrFormat::Hlg)
-        }
-        _ => None,
+    let stream = streams.iter().find(|stream| stream.kind == "Video" && !stream.is_attached_pic)?;
+    if !matches!(stream.codec.as_deref(), Some("hevc" | "h265")) {
+        return None;
     }
+    let format = match standard_hdr(stream)? {
+        StandardHdr::Hdr10 => NativeHdrFormat::Hdr10,
+        StandardHdr::Hdr10Plus => NativeHdrFormat::Hdr10Plus,
+        StandardHdr::Hlg => NativeHdrFormat::Hlg,
+    };
+    Some((stream, format))
+}
+
+fn native_hdr_format(source: &rustyfin_core::jellyfin::Source) -> Option<NativeHdrFormat> {
+    native_hdr_stream(source).map(|(_, format)| format)
+}
+
+fn dolby_base_label(source: &rustyfin_core::jellyfin::Source) -> Option<&'static str> {
+    match VideoFacts::from_streams(source.media_streams.as_deref()?).dolby?.base_layer()? {
+        DolbyBaseLayer::Hdr10 => Some("HDR10 base layer"),
+        DolbyBaseLayer::Hlg => Some("HLG base layer"),
+        DolbyBaseLayer::Sdr => Some("SDR base layer"),
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct NativeHdrVideo {
+    pub format: NativeHdrFormat,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[test]
@@ -336,6 +353,12 @@ fn native_hdr_matches_the_hevc_transfer_and_excludes_dolby_vision() {
     assert_eq!(native_hdr_format(&source("hevc", "HDR10PLUS")), Some(NativeHdrFormat::Hdr10Plus));
     assert_eq!(native_hdr_format(&source("h265", "HDR10")), Some(NativeHdrFormat::Hdr10));
     assert_eq!(native_hdr_format(&source("hevc", "DOVIWithHDR10Plus")), None);
+    let dolby = source("hevc", "DOVIWithHLG");
+    assert_eq!(dolby_base_label(&dolby), Some("HLG base layer"));
+    assert_eq!(native_hdr_format(&dolby), None);
+    let mut profile_five = source("hevc", "DOVIWithHDR10");
+    profile_five.media_streams.as_mut().unwrap()[0].dv_profile = Some(5);
+    assert_eq!(dolby_base_label(&profile_five), None);
     assert_eq!(native_hdr_format(&source("hevc", "SDR")), None);
     assert_eq!(native_hdr_format(&source("hevc", "HLG")), Some(NativeHdrFormat::Hlg));
     let mut tagged = source("hevc", "Unknown");
@@ -495,6 +518,7 @@ pub struct Client {
     vault: Vault,
     state: Mutex<ClientState>,
     downloads: Mutex<HashMap<String, Coordinator>>,
+    preferences_write: Mutex<()>,
 }
 
 impl Client {
@@ -647,6 +671,7 @@ impl Client {
             vault: Vault(vault),
             state: Mutex::new(ClientState::default()),
             downloads: Mutex::default(),
+            preferences_write: Mutex::default(),
         })
     }
 
@@ -866,6 +891,7 @@ impl Client {
                         s.height.map(|height| format!("{height}{}", if s.is_interlaced == Some(true) { "i" } else { "p" })),
                         s.codec.as_ref().map(|codec| codec.to_uppercase()),
                         s.video_range_type.clone().filter(|range| !range.eq_ignore_ascii_case("unknown")),
+                        dolby_base_label(source).map(str::to_owned),
                     ].into_iter().flatten().collect()).unwrap_or_default(),
                 name: source
                     .name
@@ -1180,8 +1206,13 @@ impl Client {
 
 #[uniffi::export]
 impl Prepared {
-    pub fn native_hdr_format(&self) -> Option<NativeHdrFormat> {
-        native_hdr_format(&self.request.source)
+    pub fn native_hdr_video(&self) -> Option<NativeHdrVideo> {
+        let (stream, format) = native_hdr_stream(&self.request.source)?;
+        (!self.request.is_server_sdr()).then_some(NativeHdrVideo {
+            format,
+            width: stream.width,
+            height: stream.height,
+        })
     }
 
     pub fn resume_seconds(&self) -> f64 {

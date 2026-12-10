@@ -12,7 +12,6 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +33,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.rustyfin.bridge.BridgeException
 import org.rustyfin.bridge.Client
+import org.rustyfin.bridge.DownloadKey
 import org.rustyfin.bridge.DownloadTransfer
 
 class RustyFinApplication : Application() {
@@ -68,6 +68,7 @@ internal class DownloadWork {
     val changes = change.asStateFlow()
     var running = false
     var active: DownloadTransfer? = null
+    var activeKey: DownloadKey? = null
 
     fun update(activity: TransferActivity) {
         progress.value = activity
@@ -75,6 +76,7 @@ internal class DownloadWork {
 
     fun finished() {
         active = null
+        activeKey = null
         progress.value = null
         change.value += 1
     }
@@ -140,31 +142,27 @@ class DownloadService : Service() {
     private suspend fun runTransfer(transfer: DownloadTransfer): Boolean = coroutineScope {
         val key = transfer.key()
         work.active = transfer
+        work.activeKey = key
         val lock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RustyFin:Download")
         lock.acquire(6 * 60 * 60 * 1000L)
         val monitor = launch {
-            var previous: Long? = null
-            var lastSample = SystemClock.elapsedRealtime()
             var lastPercent: Int? = null
             while (isActive) {
                 val progress = withContext(Dispatchers.IO) {
                     transfer.pauseIfRequested()
                     transfer.progress()
                 }
-                val now = SystemClock.elapsedRealtime()
                 val received = progress.received.coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
                 val total = progress.total?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong()
-                val elapsed = (now - lastSample).coerceAtLeast(1)
-                val speed = previous?.let { ((received - it).coerceAtLeast(0) * 1000.0 / elapsed).toLong() }
+                val speed = progress.bytesPerSecond.takeIf { it > 0uL }
+                    ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong()
                 work.update(TransferActivity(key, received, total, speed))
                 val percent = total?.let { (received.toDouble() / it * 100).toInt().coerceIn(0, 100) }
                 if (percent != lastPercent) {
                     notifications.notify(NOTIFICATION_ID, notification(percent))
                     lastPercent = percent
                 }
-                previous = received
-                lastSample = now
                 delay(400)
             }
         }

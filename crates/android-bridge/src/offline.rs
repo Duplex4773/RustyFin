@@ -1,7 +1,7 @@
 use super::{BridgeError, Client, Prepared, Selection, Title, TitleKey, action};
 use anyhow::Result;
 use rustyfin_core::{
-    downloads::{self, SyncRule},
+    downloads::{self, SyncRule, activity::{ActivityHistory, FileStatus, TransferRate}},
     jellyfin::{
         MediaChoice, Server, TranscodeCodec,
         offline::{Download, DownloadQuality, SavedEdition, Transfer},
@@ -9,11 +9,10 @@ use rustyfin_core::{
     preferences,
 };
 use std::{
-    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -152,12 +151,14 @@ pub struct DownloadTransfer {
     profile: PathBuf,
     download: Download,
     state: Transfer,
+    rate: Mutex<TransferRate>,
 }
 
 #[derive(uniffi::Record)]
 pub struct DownloadProgress {
     pub received: u64,
     pub total: Option<u64>,
+    pub bytes_per_second: u64,
 }
 
 #[uniffi::export]
@@ -179,9 +180,13 @@ impl DownloadTransfer {
 
     pub fn progress(&self) -> DownloadProgress {
         let total = self.state.total.load(Ordering::Relaxed);
+        let received = self.state.received.load(Ordering::Relaxed);
+        let mut rate = self.rate.lock().unwrap();
+        rate.sample(Instant::now(), received);
         DownloadProgress {
-            received: self.state.received.load(Ordering::Relaxed),
+            received,
             total: (total > 0).then_some(total),
+            bytes_per_second: rate.bytes_per_second() as u64,
         }
     }
 
@@ -203,7 +208,7 @@ impl DownloadTransfer {
                     }
                     return Err(error);
                 }
-                Ok(self.download.ready(&self.profile))
+                Ok(matches!(self.download.file_status(&self.profile), Some(FileStatus::Complete(_))))
             })(),
             "Could not download this rendition.",
         )
@@ -262,23 +267,24 @@ impl Client {
         profile: &Path,
         item_id: Option<&str>,
     ) -> Result<Vec<SavedDownload>> {
-        let dismissed: BTreeMap<String, u64> =
+        let history: ActivityHistory =
             preferences::load(&profile.join(DISMISSED_ACTIVITY)).unwrap_or_default();
         Download::list(profile)?
             .into_iter()
-            .filter(|download| {
-                !download.removed(profile)
-                    && item_id
-                        .is_none_or(|id| download.item.id == id && download.playable_on_disk(profile))
+            .filter(|download| item_id.is_none_or(|id| download.item.id == id))
+            .filter_map(|download| {
+                let status = download.file_status(profile)?;
+                let ready = matches!(status, FileStatus::Complete(_));
+                if item_id.is_some() && !ready {
+                    return None;
+                }
+                Some((download, status, ready))
             })
-            .map(|download| {
+            .map(|(download, status, ready)| {
                 let item = download.item_with_progress(profile)?;
                 let key = download_key(&download);
-                let ready = download.playable_on_disk(profile);
-                let damaged = !ready && download.ready(profile);
                 Ok(SavedDownload {
-                    show_in_activity: !ready
-                        || dismissed.get(&key.storage_key) != Some(&download.queued),
+                    show_in_activity: !ready || !history.is_cleared(&key.storage_key, &download),
                     key,
                     resume_seconds: rustyfin_core::timeline::seconds_from_ticks(item.position()),
                     series_id: item.series_id.clone(),
@@ -288,9 +294,9 @@ impl Client {
                     episode: item.index_number,
                     title: self.title(item),
                     ready,
-                    damaged,
-                    destination_available: download.destination_available(profile),
-                    paused: download.paused(profile),
+                    damaged: status == FileStatus::Incomplete,
+                    destination_available: status != FileStatus::FolderUnavailable,
+                    paused: status == FileStatus::Paused,
                     automatic: download.automatic(),
                     pinned: download.pinned(),
                     quality: download.quality.label().into(),
@@ -312,22 +318,27 @@ impl Client {
         )
     }
 
-    pub fn clear_download_activity(&self, origin: String) -> Result<(), BridgeError> {
+    pub fn clear_download_activity(
+        &self, origin: String, active: Option<DownloadKey>,
+    ) -> Result<(), BridgeError> {
         let (_, profile) = self.download_owner(&origin)?;
         action(
             (|| {
                 let path = profile.join(DISMISSED_ACTIVITY);
-                let prior: BTreeMap<String, u64> = preferences::load(&path).unwrap_or_default();
-                let dismissed: BTreeMap<String, u64> = Download::list(&profile)?
-                    .into_iter()
-                    .filter(|d| !d.removed(&profile))
-                    .filter_map(|d| {
-                        let key = d.storage_key();
-                        (d.playable_on_disk(&profile) || prior.get(&key) == Some(&d.queued))
-                            .then_some((key, d.queued))
-                    })
-                    .collect();
-                preferences::save(&path, &dismissed)
+                let history: ActivityHistory = preferences::load(&path).unwrap_or_default();
+                let records = Download::list(&profile)?;
+                // The worker may be using a verified alias of the selected address.
+                let active = active.and_then(|key| {
+                    let (_, active_profile) = self.download_owner(&key.origin).ok()?;
+                    let active_record = find_copy(&active_profile, &key).ok()?;
+                    records.iter().find(|copy| copy.storage_key() == key.storage_key
+                        && copy.dir(&profile) == active_record.dir(&active_profile))?;
+                    Some(key.storage_key)
+                });
+                let history = history.with_completed_cleared(&records, active.as_deref(), |_, d| {
+                    d.file_status(&profile)
+                });
+                preferences::save(&path, &history)
             })(),
             "Could not clear download activity.",
         )
@@ -465,6 +476,7 @@ impl Client {
                 profile,
                 download,
                 state: Transfer::default(),
+                rate: Mutex::default(),
             })
         }))
     }
