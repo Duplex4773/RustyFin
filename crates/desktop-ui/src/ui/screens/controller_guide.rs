@@ -13,6 +13,7 @@ enum Button {
     Guide,
     Direction,
     Stick,
+    RightStick,
 }
 
 struct Cap {
@@ -42,6 +43,7 @@ impl Button {
             (Self::Guide, DualSense) => ("Create", Some("pad/create"), BODY),
             (Self::Guide, Xbox) => ("View", Some("pad/view"), BODY),
             (Self::Direction, _) => ("D-pad", Some("pad/dpad"), BODY),
+            (Self::RightStick, _) => ("Right stick", None, BODY),
             (Self::Stick, _) => ("Left stick", None, BODY),
         };
         Cap { name, glyph, color }
@@ -199,6 +201,10 @@ impl Library {
         let mut card = settings::group().p_4().gap_2().child(switch);
         for (buttons, action) in [
             (&[Direction, Stick][..], "Move focus"),
+            (
+                &[RightStick],
+                "Scroll up or down. Tilt farther to scroll faster.",
+            ),
             (&[Select], "Select the focused item"),
             (&[Back], "Go back or close a panel"),
             (&[Previous, Next], "Focus the previous or next control"),

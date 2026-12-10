@@ -241,21 +241,14 @@ impl Library {
         }
     }
 
-    pub(super) fn smooth_scrolling(
-        &mut self,
-        w: &Window,
-        cx: &Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let primary = match self.player.as_ref().filter(|_| !self.controls.mini) {
+    fn primary_scroll_surface(&self) -> Option<(Surface, ScrollHandle)> {
+        Some(match self.player.as_ref().filter(|_| !self.controls.mini) {
             Some(p) if p.panel_open => (
                 Surface::PlayerMenu(self.controls.menu),
                 self.menu_focus.scroll.clone(),
             ),
             Some(p) if p.audio_only => (Surface::Lyrics, self.controls.lyric_scroll.clone()),
-            Some(_) => {
-                self.state.wheel_motion = None;
-                return None;
-            }
+            Some(_) => return None,
             None => self
                 .settings_overlay
                 .as_ref()
@@ -264,6 +257,54 @@ impl Library {
                     || (Surface::Page, self.state.page_scroll()),
                     |overlay| (Surface::Settings, overlay.scroll.clone()),
                 ),
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn scroll_with_controller(
+        &mut self,
+        delta: f32,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.server.is_none()
+            || self.gallery.session.is_some()
+            || self.adding_connection.is_some()
+            || self.popup_menu.is_some()
+            || self.downloads.activity_open
+            || self.search_keyboard.is_some()
+            || self.state.editor.is_some()
+            || self.filters_open
+            || w.has_active_dialog(cx)
+        {
+            return;
+        }
+        self.gallery.input();
+        let Some((surface, mut handle)) = self.primary_scroll_surface() else {
+            return;
+        };
+        if surface == Surface::Settings
+            && let Some(overlay) = &self.settings_overlay
+        {
+            handle = overlay.controller_scroll_handle(w, cx);
+        }
+        let offset = handle.offset();
+        let next = (offset.y + px(delta)).clamp(-handle.max_offset().y, px(0.));
+        if next != offset.y {
+            self.state.wheel_motion = None;
+            handle.set_offset(point(offset.x, next));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn smooth_scrolling(
+        &mut self,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let Some(primary) = self.primary_scroll_surface() else {
+            self.state.wheel_motion = None;
+            return None;
         };
         let sidebar = self
             .settings_overlay

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.127 - 2026-12-10
+
+- Scroll lists, Settings and player menus on Windows with the right analog stick. Both controller guides show the new binding.
+
 ## 0.1.126 - 2026-12-10
 
 - Toggle RTX Video HDR for the current video from the Windows player’s Shaders menu. Give Playback details labels enough room and reset the panel scroll position when reopened.

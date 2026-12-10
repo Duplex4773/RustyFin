@@ -1,4 +1,6 @@
 use super::*;
+use windows::Gaming::Input::Gamepad;
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 #[path = "../platform/windows/dualsense.rs"]
 mod dualsense;
 use windows::Win32::UI::Input::XboxController::*;
@@ -25,6 +27,7 @@ impl Family {
 enum Event {
     Device(Option<Family>),
     Keys(u16),
+    Scroll { delta: f32, sampled: Instant },
 }
 
 const BUTTONS: &[(XINPUT_GAMEPAD_BUTTON_FLAGS, &str)] = &[
@@ -58,13 +61,28 @@ fn buttons(state: &XINPUT_GAMEPAD) -> u16 {
     bits
 }
 
+// A dead zone suppresses drift. A quadratic response gives fine movement near
+// centre and roughly a page per half-second at full travel in a 1080p window.
+fn scroll_delta(axis: f32, elapsed: Duration) -> f32 {
+    const DEAD_ZONE: f32 = 0.23;
+    let travel = ((axis.abs() - DEAD_ZONE) / (1. - DEAD_ZONE)).clamp(0., 1.);
+    axis.signum() * travel * travel * 1600. * elapsed.as_secs_f32().min(0.04)
+}
+
+fn strongest(a: f32, b: f32) -> f32 {
+    if b.abs() > a.abs() { b } else { a }
+}
+
 // Keep device enumeration and driver calls off the GPUI thread. Only navigation
 // edges and held directions wake the UI, and only the foreground window reads input.
 fn poll_controllers(hwnd: HWND, sender: async_channel::Sender<Event>) {
     let mut pad = None;
-    let mut slot = None;
+    let apartment = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    let mut mapped_pads: Vec<Gamepad> = Vec::new();
+    let mut slots = [false; 4];
     let mut scan = Instant::now();
     let mut active = None;
+    let mut last_sample = Instant::now();
     let mut previous = 0;
     let mut next_repeat = Instant::now();
     while !sender.is_closed() && unsafe { IsWindow(Some(hwnd)).as_bool() } {
@@ -76,30 +94,44 @@ fn poll_controllers(hwnd: HWND, sender: async_channel::Sender<Event>) {
             continue;
         }
         let now = Instant::now();
-        let mut state = XINPUT_STATE::default();
-        let mut xbox = slot.filter(|i| unsafe { XInputGetState(*i, &mut state) } == 0);
-        if now >= scan {
+        let refresh = now >= scan;
+        if refresh {
             scan = now + Duration::from_secs(1);
-            if xbox.is_none() {
-                xbox = (0..4).find(|&i| unsafe { XInputGetState(i, &mut state) } == 0);
+            if apartment.is_ok() {
+                mapped_pads = Gamepad::Gamepads().into_iter().flatten().collect();
             }
             if pad.is_none() {
                 pad = dualsense::Pad::open();
             }
         }
-        slot = xbox;
-        let current_xbox = if xbox.is_some() {
-            buttons(&state.Gamepad)
-        } else {
-            0
-        };
+        let mut current_xbox = 0;
+        let mut right_y = 0.;
+        for (index, connected) in slots.iter_mut().enumerate() {
+            if refresh || *connected {
+                let mut state = XINPUT_STATE::default();
+                *connected = unsafe { XInputGetState(index as u32, &mut state) } == 0;
+                if *connected {
+                    current_xbox |= buttons(&state.Gamepad);
+                    right_y = strongest(right_y, f32::from(state.Gamepad.sThumbRY) / 32768.);
+                }
+            }
+        }
+        let xbox = slots.contains(&true);
+        // Also accept any gamepad for which Windows supplies a logical right
+        // stick. Taking the strongest reading avoids doubling mirrored input.
+        for pad in &mapped_pads {
+            if let Ok(state) = pad.GetCurrentReading() {
+                right_y = strongest(right_y, state.RightThumbstickY as f32);
+            }
+        }
         let sony = pad.as_mut().and_then(dualsense::Pad::sample);
         if sony.is_none() {
             pad = None;
         }
         // A mapper can expose the same physical press through both interfaces.
-        let (sony_held, sony_pressed) = sony.unwrap_or_default();
-        let device = match (sony.is_some(), xbox.is_some()) {
+        let (sony_held, sony_pressed, sony_y) = sony.unwrap_or_default();
+        right_y = strongest(right_y, sony_y);
+        let device = match (sony.is_some(), xbox) {
             (true, true) if sony_pressed != 0 => Some(Family::DualSense),
             (true, true) if current_xbox & !previous != 0 => Some(Family::Xbox),
             (true, true) => active.or(Some(Family::DualSense)),
@@ -122,11 +154,25 @@ fn poll_controllers(hwnd: HWND, sender: async_channel::Sender<Event>) {
         if keys != 0 {
             let _ = sender.try_send(Event::Keys(keys));
         }
-        std::thread::sleep(Duration::from_millis(if pad.is_some() || xbox.is_some() {
-            16
-        } else {
-            150
-        }));
+        let delta = scroll_delta(right_y, now.duration_since(last_sample));
+        last_sample = now;
+        if delta != 0. && sender.is_empty() {
+            let _ = sender.try_send(Event::Scroll {
+                delta,
+                sampled: now,
+            });
+        }
+        std::thread::sleep(Duration::from_millis(
+            if pad.is_some() || xbox || !mapped_pads.is_empty() {
+                16
+            } else {
+                150
+            },
+        ));
+    }
+    drop(mapped_pads);
+    if apartment.is_ok() {
+        unsafe { RoUninitialize() };
     }
 }
 
@@ -152,6 +198,14 @@ pub(super) fn listen(w: &Window, cx: &mut Context<Library>) {
                                 s.connected_pad = device;
                                 cx.notify();
                             });
+                            return;
+                        }
+                        Event::Scroll { delta, sampled } => {
+                            if w.is_window_active() && sampled.elapsed() < Duration::from_millis(75)
+                            {
+                                let _ =
+                                    view.update(cx, |s, cx| s.scroll_with_controller(delta, w, cx));
+                            }
                             return;
                         }
                         Event::Keys(keys) => keys,
@@ -289,4 +343,29 @@ pub(super) fn listen(w: &Window, cx: &mut Context<Library>) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{scroll_delta, strongest};
+    use std::time::Duration;
+
+    #[test]
+    fn right_stick_has_a_dead_zone_and_proportional_speed() {
+        let tick = Duration::from_millis(16);
+        for drift in [-0.22, 0., 0.22] {
+            assert_eq!(scroll_delta(drift, tick), 0.);
+        }
+        let fine = scroll_delta(0.4, tick);
+        let full = scroll_delta(1., tick);
+        assert!(0. < fine && fine < full);
+        assert_eq!(scroll_delta(-1., tick), -full);
+        assert_eq!(scroll_delta(1., tick * 2), full * 2.);
+        assert_eq!(
+            scroll_delta(1., Duration::from_secs(1)),
+            scroll_delta(1., Duration::from_millis(40))
+        );
+        assert_eq!(strongest(0.9, 0.9), 0.9);
+        assert_eq!(strongest(0., -0.8), -0.8);
+    }
 }

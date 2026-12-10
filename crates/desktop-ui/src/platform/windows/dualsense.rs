@@ -5,6 +5,7 @@ pub(super) struct Pad {
     device: HidDevice,
     bus: BusType,
     held: u16,
+    right_y: f32,
 }
 
 impl Pad {
@@ -20,12 +21,13 @@ impl Pad {
             device: gamepad.open_device(&api).ok()?,
             bus: gamepad.bus_type(),
             held: 0,
+            right_y: 0.,
         })
     }
 
     // Consume buffered reports without blocking. Preserve a short tap even if
     // its press and release both arrived between navigation ticks.
-    pub(super) fn sample(&mut self) -> Option<(u16, u16)> {
+    pub(super) fn sample(&mut self) -> Option<(u16, u16, f32)> {
         let mut pressed = 0;
         let mut report = [0; 78];
         for _ in 0..64 {
@@ -33,16 +35,17 @@ impl Pad {
             if len == 0 {
                 break;
             }
-            if let Some(current) = buttons(&report[..len], self.bus) {
+            if let Some((current, right_y)) = controls(&report[..len], self.bus) {
                 pressed |= current & !self.held;
                 self.held = current;
+                self.right_y = right_y;
             }
         }
-        Some((self.held, pressed))
+        Some((self.held, pressed, self.right_y))
     }
 }
 
-fn buttons(report: &[u8], bus: BusType) -> Option<u16> {
+fn controls(report: &[u8], bus: BusType) -> Option<(u16, f32)> {
     // Enhanced Bluetooth has an extra transport byte. Basic Bluetooth and USB
     // both use ID 1 but place the face buttons at different offsets. Windows
     // can pad basic Bluetooth reports to the full HID collection report length.
@@ -76,7 +79,8 @@ fn buttons(report: &[u8], bus: BusType) -> Option<u16> {
             bits |= action.0;
         }
     }
-    Some(bits)
+    // HID Y increases downwards. The scroll path uses positive for stick up.
+    Some((bits, (127.5 - f32::from(report[sticks + 3])) / 127.5))
 }
 
 #[cfg(test)]
@@ -93,9 +97,13 @@ mod tests {
             .read_timeout(&mut report, 1500)
             .expect("read HID report");
         assert!(
-            buttons(&report[..len], pad.bus).is_some(),
+            controls(&report[..len], pad.bus).is_some(),
             "unrecognised report ID or length"
         );
+    }
+
+    fn buttons(report: &[u8], bus: BusType) -> Option<u16> {
+        controls(report, bus).map(|(buttons, _)| buttons)
     }
 
     #[test]
@@ -110,6 +118,10 @@ mod tests {
             report[0] = id;
             report[sticks..=sticks + 1].fill(128);
             report[controls] = 8;
+            for (raw, expected) in [(0, 1.), (128, -0.5 / 127.5), (255, -1.)] {
+                report[sticks + 3] = raw;
+                assert_eq!(super::controls(&report, bus), Some((0, expected)));
+            }
             assert_eq!(buttons(&report, bus), Some(0));
             for (face, expected) in [
                 (0x18, XINPUT_GAMEPAD_X),

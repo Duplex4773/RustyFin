@@ -28,6 +28,20 @@ pub(in crate::ui) struct SettingsOverlay {
 }
 
 impl SettingsOverlay {
+    #[cfg(windows)]
+    pub(in crate::ui) fn controller_scroll_handle(&self, w: &Window, cx: &App) -> ScrollHandle {
+        let focused = w.focused(cx);
+        if self.sidebar_scroll.max_offset().y > px(0.)
+            && self.nav.painted.borrow().iter().any(|(handle, _, region)| {
+                *region == SettingsRegion::Sidebar && Some(handle) == focused.as_ref()
+            })
+        {
+            self.sidebar_scroll.clone()
+        } else {
+            self.scroll.clone()
+        }
+    }
+
     pub(super) fn has_parent(&self) -> bool {
         !self.history.is_empty()
     }

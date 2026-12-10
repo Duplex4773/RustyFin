@@ -38,7 +38,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 accesskit_windows = { version = "0.34.0", path = "../../vendor/accesskit_windows" }
 windows-core = "0.61"
 windows = { version = "0.61", features = [
-    "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Graphics", "Win32_Devices_Display", "Media", "Devices_Display_Core", "Foundation_Collections", "Foundation_Numerics", "Win32_Foundation",
+    "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Graphics", "Win32_Devices_Display", "Media", "Devices_Display_Core", "Gaming_Input", "Foundation_Collections", "Foundation_Numerics", "Win32_Foundation",
     "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_MediaFoundation",
     "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Com_StructuredStorage",

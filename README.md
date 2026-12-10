@@ -138,6 +138,8 @@ Account tokens and service keys are stored in Windows Credential Manager. New in
 | DualSense on Windows | Connect the controller to Windows over Bluetooth and focus RustyFin. Use the D-pad or left stick to navigate, Cross to select, Circle to go back and L1/R1 to step through controls. Square, Triangle and Options use the X, Y and Start actions below. |
 | XInput controller | D-pad or left stick navigates, A selects, B goes back and shoulders move focus. In Search, A opens the on-screen keyboard, X deletes and Start submits. In Settings, the D-pad moves between controls and B returns focus to the setting you opened. During playback, Y opens settings and X previews a seek. |
 
+On Windows, tilt the right stick up or down to scroll. A larger tilt scrolls faster, and releasing the stick stops it. This works with native DualSense, XInput controllers and other gamepads that expose a mapped right stick through Windows Gaming Input.
+
 On Windows, a controller notification offers a button guide. Choose **Dismiss** to hide it for that controller layout on the current profile. While browsing, press **Create** on DualSense or **View** on Xbox to reopen the guide. You can also compare both layouts in **Settings → Playback → Controls**.
 
 ## Check a Dolby Vision setup
