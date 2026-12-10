@@ -52,7 +52,7 @@ def exercise(phone, fixture, images):
     panel_row(phone, "Performance overlay")
     phone.wait("fps", contains=True)
     panel_row(phone, "Quality")
-    phone.wait("Original file")
+    phone.wait("Direct Play")
     back(phone)
     panel_row(phone, "Sleep Timer")
     phone.click("15 minutes")

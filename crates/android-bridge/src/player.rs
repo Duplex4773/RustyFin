@@ -576,7 +576,7 @@ struct Session {
     renderer: Option<Renderer>,
     request: OriginalPlayback,
     online: Option<Arc<OnlinePlayback>>,
-    stream_policy: Option<super::PlaybackPolicy>,
+    transcode: Option<super::StreamTranscode>,
     stream_preference: StreamPreference,
     decoder_retry_attempted: bool,
     pending_stream: Option<PendingStream>,
@@ -1028,7 +1028,7 @@ impl Prepared {
         Ok(Arc::new(Player(Mutex::new(Session {
             renderer: None,
             online: self.online.clone(),
-            stream_policy: self.stream_policy,
+            transcode: self.transcode,
             stream_preference: StreamPreference::default(),
             decoder_retry_attempted: false,
             pending_stream: None,
@@ -1290,7 +1290,7 @@ impl Player {
             let session = self.0.lock().unwrap();
             let online = session.online.clone()?;
             let source = session.request.source.id.clone();
-            let frame = online.item.trickplay_frame(&source, seconds, 240)?;
+            let frame = online.item.seek_preview(&source, seconds, 240).tile?;
             (online, source, frame, Arc::clone(&session.preview_sheet))
         };
         // Keep the sheet fetch and decode off the renderer's lock.
@@ -1402,12 +1402,12 @@ impl Player {
 
     pub fn change_audio(&self, index: i32) -> Result<(), BridgeError> {
         let mut session = self.0.lock().unwrap();
-        if let Some(policy) = session.stream_policy {
+        if session.transcode.is_some() {
             action(
                 session.request.source.selected_audio(Some(index)),
                 "The selected audio track is unavailable.",
             )?;
-            return session.switch_sdr_tracks(policy, |choice| choice.audio = Some(index));
+            return session.switch_sdr_tracks(|choice| choice.audio = Some(index));
         }
         action(
             session.active_player()?.select_audio(index),
@@ -1437,9 +1437,9 @@ impl Player {
         if index.is_some() && track.is_none() {
             return Err(failure("This embedded subtitle track is unavailable."));
         }
-        if let Some(policy) = session.stream_policy {
+        if session.transcode.is_some() {
             return session
-                .switch_sdr_tracks(policy, |choice| choice.subtitle = index.or(Some(-1)));
+                .switch_sdr_tracks(|choice| choice.subtitle = index.or(Some(-1)));
         }
         action(
             session.active_player()?.select_subtitle(index),
@@ -1632,6 +1632,9 @@ impl Player {
         let track_warning = session.track_warning.take();
         let renderer = session.renderer.as_ref();
         let (request, _) = session.confirmed_stream();
+        let source_transfer = renderer.and_then(|mpv| mpv.text(c"video-params/gamma"));
+        let renderer_target_transfer = renderer.and_then(|mpv| mpv.text(c"video-target-params/gamma"));
+        let quality = session.quality(source_transfer.as_deref(), renderer_target_transfer.as_deref());
         Ok(PlayerStatus {
             position: session.position,
             duration: session.duration,
@@ -1648,13 +1651,13 @@ impl Player {
             sleep_at_end: session.sleep_at_end,
             video_output: renderer.and_then(|mpv| mpv.text(c"current-vo")),
             hardware_decoder: renderer.and_then(|mpv| mpv.text(c"hwdec-current")),
-            source_transfer: renderer.and_then(|mpv| mpv.text(c"video-params/gamma")),
+            source_transfer,
             video_aspect: renderer
                 .and_then(|mpv| mpv.read(c"video-params/aspect", MPV_FORMAT_DOUBLE)),
             native_video_rect: renderer.filter(|_| session.output.is_native())
                 .and_then(|mpv| mpv.text(c"android-video-rect"))
                 .and_then(|value| VideoRect::parse(&value)),
-            renderer_target_transfer: renderer.and_then(|mpv| mpv.text(c"video-target-params/gamma")),
+            renderer_target_transfer,
             audio_label: request.audio_index.and_then(|index| {
                 request
                     .source
@@ -1671,7 +1674,7 @@ impl Player {
                 .and_then(Track::from_stream)
                 .map_or_else(|| "Off".into(), |track| track.name),
             track_warning,
-            quality: session.quality(),
+            quality,
             options: session.options,
             speed_boost: session.speed_boost,
             queue: session.queue.iter().cloned().collect(),

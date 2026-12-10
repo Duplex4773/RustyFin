@@ -43,6 +43,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.rustyfin.bridge.BridgeException
 import org.rustyfin.bridge.Client
+import org.rustyfin.bridge.ConnectionState
 import org.rustyfin.bridge.Details
 import org.rustyfin.bridge.DownloadKey
 import org.rustyfin.bridge.DownloadOption
@@ -153,6 +154,11 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var catalogWarmup: Job? = null
     private var refreshDownloadsJob: Job? = null
     private val lastConnectionProbe = mutableMapOf<String, Long>()
+    private var connectionGeneration = 0
+    private var signInRequired by mutableStateOf(emptySet<String>())
+    var reauthenticating by mutableStateOf<Profile?>(null)
+        private set
+    val libraryNeedsSignIn: Boolean get() = libraryProfile?.key in signInRequired
     private val checkedConnections = mutableSetOf<String>()
     private var offlineAccounts by mutableStateOf(emptySet<String>())
     private val mediaSession = MediaSession(app, "RustyFin").apply {
@@ -280,14 +286,22 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun signIn(server: String, user: String, password: String) {
         cancelPairing()
         request {
-            signedIn(withContext(io) { client.signIn(server, user, password) })
+            val owner = reauthenticating
+            signedIn(withContext(io) {
+                if (owner == null) client.signIn(server, user, password)
+                else client.reauthenticate(owner.key, user, password)
+            })
         }
     }
 
     fun quickConnect(server: String) {
         cancelPairing()
         request {
-            code = withContext(io) { client.beginPairing(server) }
+            val owner = reauthenticating
+            code = withContext(io) {
+                if (owner == null) client.beginPairing(server)
+                else client.beginReauthenticationPairing(owner.key)
+            }
             pairing = viewModelScope.launch {
                 try {
                     repeat(60) {
@@ -317,7 +331,15 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     fun addAccount(value: Boolean) {
         cancelPairing()
+        reauthenticating = null
         addingAccount = value
+    }
+
+    fun reauthenticateLibrary() {
+        val owner = libraryProfile ?: return
+        cancelPairing()
+        reauthenticating = owner
+        addingAccount = true
     }
 
     private suspend fun refreshProfiles() {
@@ -328,16 +350,38 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private suspend fun signedIn(connected: Profile) {
         if (profile == null || profile?.key == connected.key) profile = connected
         refreshProfiles()
+        val recovering = reauthenticating != null
+        reauthenticating = null
         addingAccount = false
-        browse(connected)
+        connectionGeneration++
+        lastConnectionProbe.remove(connected.key)
+        signInRequired = signInRequired - connected.key
+        markOffline(connected.key, false)
+        if (recovering && libraryProfile?.key == connected.key) {
+            refreshDownloads()
+            refreshOpenDetails(connected.key, false)
+            if (destination == BrowserDestination.HOME && !downloadsVisible) {
+                if (tab == HomeTab.DISCOVER) destinations.loadDiscover(force = true) else loadLibrary()
+            }
+        } else {
+            browse(connected)
+        }
         scheduleDownloads()
     }
 
     fun browse(owner: Profile) {
         val changed = libraryProfile?.key != owner.key
         libraryProfile = owner
-        if (changed) catalogWarmup?.cancel()
-        if (changed) destinations.profileChanged() else destinations.invalidateHome()
+        if (changed) {
+            connectionGeneration++
+            lastConnectionProbe.remove(owner.key)
+            libraryGeneration++
+            loadingLibrary = false
+            catalogWarmup?.cancel()
+            destinations.profileChanged()
+        } else {
+            destinations.invalidateHome()
+        }
         savedDownloads = emptyList()
         openedFrom = null
         restoreGrid = null
@@ -380,6 +424,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             savedDownloads = emptyList()
             offlineAccounts = emptySet()
             checkedConnections.clear()
+            signInRequired = emptySet()
+            connectionGeneration++
             lastConnectionProbe.clear()
             details = null
             titles = emptyList()
@@ -502,8 +548,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         client.artwork(key, false, false)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
 
-    suspend fun chapterArtwork(key: TitleKey, index: UInt, localOnly: Boolean): Bitmap? = withContext(io) {
-        client.chapterArtwork(key, index, localOnly)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    suspend fun chapterArtwork(key: TitleKey, index: UInt, edition: String?, localOnly: Boolean): Bitmap? = withContext(io) {
+        client.chapterArtwork(key, index, edition, localOnly)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
 
     fun setHiddenPreviews(key: TitleKey, enabled: Boolean) = request {
@@ -519,8 +565,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         client.downloadedArtwork(download.key)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     }
 
-    suspend fun seasonPreview(key: TitleKey, offline: Boolean): Details =
-        withContext(if (offline) localDownloads else io) { client.details(key, offline, null) }
+    suspend fun seasonPreview(key: TitleKey, parent: TitleKey, offline: Boolean): Details =
+        withContext(if (offline) localDownloads else io) { client.childDetails(key, offline, null, parent) }
 
     suspend fun similarTitles(key: TitleKey): List<Title> =
         withContext(Dispatchers.IO) { client.similarTitles(key) }
@@ -538,7 +584,8 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     fun open(key: TitleKey) = request {
         if (destination == BrowserDestination.SEARCH) destinations.rememberQuery()
         val offline = key.origin in offlineAccounts
-        val next = withContext(if (offline) localDownloads else io) { client.details(key, offline, null) }
+        val parent = details?.title?.key
+        val next = withContext(if (offline) localDownloads else io) { client.childDetails(key, offline, null, parent) }
         markOffline(key.origin, next.offline)
         details?.let(detailParents::addLast)
         showDetails(next)
@@ -1301,7 +1348,10 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         val chosen = selection
         val explicit = chosen.takeUnless { it == current.selection }
         val updated = try {
-            withContext(if (offline) localDownloads else io) { client.details(current.title.key, offline, explicit) }
+            val parent = detailParents.lastOrNull()?.title?.key
+            withContext(if (offline) localDownloads else io) {
+                client.childDetails(current.title.key, offline, explicit, parent)
+            }
         } catch (_: BridgeException) {
             return
         }
@@ -1318,8 +1368,19 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         val interval = if (origin in offlineAccounts) 5_000 else 30_000
         if (lastConnectionProbe[origin]?.let { now - it < interval } == true) return
         lastConnectionProbe[origin] = now
-        val online = withContext(downloadMaintenance) { client.connectionAvailable(origin) }
-        if (libraryProfile?.key != origin) return
+        val generation = connectionGeneration
+        val probe = withContext(downloadMaintenance) { client.connectionState(origin) }
+        if (libraryProfile?.key != origin || generation != connectionGeneration) return
+        val online = when (probe) {
+            ConnectionState.ONLINE -> true
+            ConnectionState.OFFLINE, ConnectionState.SIGN_IN_REQUIRED -> false
+            ConnectionState.FAILED -> null
+        }
+        when (probe) {
+            ConnectionState.SIGN_IN_REQUIRED -> signInRequired = signInRequired + origin
+            ConnectionState.ONLINE -> signInRequired = signInRequired - origin
+            else -> Unit
+        }
         val first = checkedConnections.add(origin)
         val wasOffline = origin in offlineAccounts
         if (online != null) {
@@ -1331,7 +1392,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             refreshDownloads()
             warmLibraryCache(origin)
         }
-        if (online == false && first && tab == HomeTab.DISCOVER && destination == BrowserDestination.HOME &&
+        if (online == false && (first || !wasOffline) && tab == HomeTab.DISCOVER && destination == BrowserDestination.HOME &&
             !downloadsVisible && details == null && playingTitle == null && !addingAccount) {
             val (cached, hasDownloads) = try {
                 withContext(localDownloads) {

@@ -1,6 +1,8 @@
 use super::{BridgeError, MediaChoice, OriginalPlayback, Session, action, failure};
-use crate::{OnlinePlayback, stream_policy};
+use crate::{OnlinePlayback, StreamTranscode, TranscodeReason};
 use anyhow::{Result, bail};
+use rustyfin_core::buffering::{BITRATE_LIMITS, RemoteQualitySample};
+use rustyfin_core::playback_info::{Delivery, OutputColor, PlaybackSummary, Transfer, VideoFormat};
 use rustyfin_core::jellyfin::{PlaybackPolicy, PlaybackRequest, PlaybackSelection};
 use rustyfin_core::session::SessionReports;
 use rustyfin_mpv::Status;
@@ -8,12 +10,8 @@ use std::{
     num::NonZeroU32,
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
-
-const BITRATE_STEPS: [u32; 8] = [
-    20_000_000, 12_000_000, 8_000_000, 5_000_000, 3_000_000, 2_000_000, 1_000_000, 500_000,
-];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
 pub enum StreamPreference {
@@ -58,7 +56,7 @@ pub(super) struct PendingStream {
 
 pub(super) struct PreviousStream {
     request: OriginalPlayback,
-    policy: Option<PlaybackPolicy>,
+    transcode: Option<StreamTranscode>,
     position: f64,
     pub(super) report_position: f64,
     change: StreamChange,
@@ -67,6 +65,10 @@ pub(super) struct PreviousStream {
 #[derive(uniffi::Record)]
 pub struct StreamQuality {
     pub format: String,
+    pub delivery: String,
+    pub source_video: String,
+    pub playback_video: String,
+    pub transcode_reason: Option<String>,
     pub bitrate: Option<u64>,
     pub server_sdr: bool,
     pub adaptive: bool,
@@ -76,14 +78,6 @@ pub struct StreamQuality {
 }
 
 impl Session {
-    fn stream_choice(&self) -> MediaChoice {
-        MediaChoice {
-            source: Some(self.request.source.id.clone()),
-            audio: self.request.audio_index,
-            subtitle: Some(self.request.subtitle_index.unwrap_or(-1)),
-        }
-    }
-
     fn negotiate_stream(
         &mut self,
         choice: MediaChoice,
@@ -112,7 +106,6 @@ impl Session {
 
     pub(super) fn switch_sdr_tracks(
         &mut self,
-        policy: PlaybackPolicy,
         update: impl FnOnce(&mut MediaChoice),
     ) -> Result<(), BridgeError> {
         self.active_player()?;
@@ -121,11 +114,21 @@ impl Session {
                 "Wait for the new stream to open before switching tracks.",
             ));
         }
-        let mut choice = self.stream_choice();
+        let mut choice = self.request.media_choice();
         update(&mut choice);
-        if choice == self.stream_choice() {
+        if choice == self.request.media_choice() {
             return Ok(());
         }
+        let manual = match self.stream_preference {
+            StreamPreference::Capped { bits_per_second } => NonZeroU32::new(bits_per_second),
+            _ => None,
+        };
+        let policy = PlaybackPolicy::for_track_change(
+            choice.source.as_deref() == Some(&self.request.source.id),
+            manual,
+            self.transcode.map(|stream| stream.reason),
+            self.transcode.and_then(|stream| stream.limit),
+        );
         self.negotiate_stream(choice, policy, StreamChange::Tracks)
     }
 
@@ -146,17 +149,17 @@ impl Session {
             }
             StreamPreference::Capped { bits_per_second } => PlaybackPolicy::RequireCappedServerSdr(
                 NonZeroU32::new(bits_per_second)
-                    .filter(|rate| BITRATE_STEPS.contains(&rate.get()))
+                    .filter(|rate| BITRATE_LIMITS.contains(&rate.get()))
                     .ok_or_else(|| failure("Unsupported bitrate."))?,
             ),
         };
         self.remote_quality = Default::default();
-        if self.stream_policy.is_none() && !matches!(preference, StreamPreference::Capped { .. }) {
+        if self.transcode.is_none() && !matches!(preference, StreamPreference::Capped { .. }) {
             self.stream_preference = preference;
             return Ok(());
         }
         self.negotiate_stream(
-            self.stream_choice(),
+            self.request.media_choice(),
             policy,
             StreamChange::Manual(preference),
         )
@@ -187,7 +190,7 @@ impl Session {
         }
         self.decoder_retry_attempted = true;
         self.negotiate_stream(
-            self.stream_choice(),
+            self.request.media_choice(),
             PlaybackPolicy::RequireServerSdr,
             StreamChange::DecoderRetry,
         )?;
@@ -195,48 +198,31 @@ impl Session {
     }
 
     pub(super) fn observe_remote_quality(&mut self, frame: &Status, now: Instant) {
-        if frame.seeking {
-            self.remote_quality.after_seek(now);
-        }
-        if self.online.is_none()
-            || self.stream_preference != StreamPreference::Automatic
-            || !self.request.remote_connection
-            || (!self.request.can_request_server_sdr() && self.stream_policy.is_none())
-            || self.stream_changing()
-            || !self.rendered
-            || self.paused()
-            || frame.seeking
-            || now.saturating_duration_since(self.surface_opened_at) < Duration::from_secs(4)
-            || self.duration - self.position < 5.0
-        {
-            self.remote_quality.reset_samples();
-            return;
-        }
-        let caps = self
-            .stream_policy
-            .and_then(PlaybackPolicy::bitrate_limit)
-            .into_iter()
-            .chain(self.request.remote_bitrate_limit)
-            .map(|limit| u64::from(limit.get()));
-        let Some(baseline) = self
-            .request
-            .source
-            .estimated_bitrate()
-            .into_iter()
-            .chain(caps)
-            .min()
-        else {
-            return;
+        let sample = RemoteQualitySample {
+            now,
+            opened_at: self.surface_opened_at,
+            position: self.position,
+            duration: self.duration,
+            eligible: self.online.is_some()
+                && self.request.remote_connection
+                && self.request.seekable
+                && self.stream_preference == StreamPreference::Automatic
+                && (self.request.can_request_server_sdr() || self.transcode.is_some())
+                && self.rendered
+                && !self.stream_changing(),
+            paused: self.paused(),
+            seeking: frame.seeking,
+            buffering: frame.buffering,
         };
-        let limit = BITRATE_STEPS
-            .iter()
-            .copied()
-            .find(|&step| u64::from(step) <= baseline.saturating_mul(3) / 4)
-            .and_then(NonZeroU32::new);
+        let limit = self.remote_quality.step_down(
+            sample,
+            self.request.source.estimated_bitrate(),
+            self.transcode.and_then(|stream| stream.limit),
+            self.request.remote_bitrate_limit,
+        );
         if let Some(limit) = limit
-            && self.remote_quality.observe(now, frame.buffering)
             && let Err(error) = self.negotiate_stream(
-                self.stream_choice(),
+                self.request.media_choice(),
                 PlaybackPolicy::AdaptRemote(limit),
                 StreamChange::Adaptive,
             )
@@ -270,17 +256,17 @@ impl Session {
             self.options.framing = super::PictureFraming::Fit;
             self.options.zoom = 1.0;
         }
-        let (mut request, policy) = match stream {
+        let (mut request, transcode) = match stream {
             PlaybackRequest::Original(request) => (request, None),
             PlaybackRequest::ServerSdr(stream) => {
-                let policy = stream_policy(&stream);
-                (stream.into_renderer_input(), Some(policy))
+                let transcode = StreamTranscode::from(&stream);
+                (stream.into_renderer_input(), Some(transcode))
             }
         };
         request.resume = self.position;
         self.previous_stream = Some(PreviousStream {
             request: std::mem::replace(&mut self.request, request),
-            policy: std::mem::replace(&mut self.stream_policy, policy),
+            transcode: std::mem::replace(&mut self.transcode, transcode),
             position: self.position,
             report_position: self.resume_checkpoint.position(self.position),
             change,
@@ -304,7 +290,7 @@ impl Session {
         }
         self.detach_video(false);
         self.request = previous.request;
-        self.stream_policy = previous.policy;
+        self.transcode = previous.transcode;
         self.position = previous.position;
         self.track_warning = Some(previous.change.failure().into());
         self.attach_video(surface, self.surface_size)
@@ -321,7 +307,7 @@ impl Session {
             if self.request.audio_index != previous.request.audio_index
                 || self.request.subtitle_index != previous.request.subtitle_index
             {
-                let choice = self.stream_choice();
+                let choice = self.request.media_choice();
                 if let Err(error) = self.save_tracks(|saved| *saved = choice) {
                     self.track_warning = Some(error.to_string());
                 }
@@ -329,27 +315,58 @@ impl Session {
         }
     }
 
-    pub(super) fn confirmed_stream(&self) -> (&OriginalPlayback, Option<PlaybackPolicy>) {
-        self.previous_stream
-            .as_ref()
-            .map_or((&self.request, self.stream_policy), |previous| {
-                (&previous.request, previous.policy)
-            })
+    pub(super) fn confirmed_stream(&self) -> (&OriginalPlayback, Option<StreamTranscode>) {
+        self.previous_stream.as_ref().map_or(
+            (&self.request, self.transcode),
+            |previous| (&previous.request, previous.transcode),
+        )
     }
 
-    pub(super) fn quality(&self) -> StreamQuality {
-        let (request, policy) = self.confirmed_stream();
+    pub(super) fn quality(&self, input: Option<&str>, target: Option<&str>) -> StreamQuality {
+        let (request, transcode) = self.confirmed_stream();
+        let format = self.renderer.as_ref().filter(|_| self.rendered && self.previous_stream.is_none())
+            .map(|renderer| {
+                let number = |metric| renderer.0.metric(metric).and_then(|value| value.parse().ok()).unwrap_or(0);
+                VideoFormat {
+                    width: number(rustyfin_mpv::Metric::Width),
+                    height: number(rustyfin_mpv::Metric::Height),
+                    input: transfer(input),
+                    target: transfer(target),
+                }
+            }).unwrap_or_default();
+        let delivery = if self.offline.is_some() { Delivery::Local }
+            else if transcode.is_some() { Delivery::Transcode }
+            else { Delivery::Direct };
+        let color = if self.output.is_native() || format.target.is_none() {
+            OutputColor::Unreported
+        } else {
+            OutputColor::Renderer
+        };
+        let summary = PlaybackSummary::new(&request.source, format, delivery, color, transcode.map(|s| s.reason));
         StreamQuality {
             format: request.format.clone(),
-            bitrate: policy.map_or(request.source.bitrate, |policy| {
-                policy.bitrate_limit().map(|cap| u64::from(cap.get()))
-            }),
-            server_sdr: policy.is_some(),
-            adaptive: matches!(policy, Some(PlaybackPolicy::AdaptRemote(_))),
+            delivery: summary.delivery.label().into(),
+            source_video: summary.source.label(),
+            playback_video: summary.playback.label(),
+            transcode_reason: summary.transcode_reason.map(|reason| reason.label().into()),
+            bitrate: if let Some(stream) = transcode { stream.limit.map(|cap| u64::from(cap.get())) }
+                else { request.source.bitrate },
+            server_sdr: transcode.is_some(),
+            adaptive: transcode.is_some_and(|stream| stream.reason == TranscodeReason::RemoteBuffering),
             preference: self.stream_preference,
             can_change: self.can_change_stream(),
             changing: self.stream_changing(),
         }
+    }
+}
+
+fn transfer(value: Option<&str>) -> Option<Transfer> {
+    match value? {
+        "pq" => Some(Transfer::Pq),
+        "hlg" => Some(Transfer::Hlg),
+        "srgb" | "bt.1886" | "bt.709" | "gamma1.8" | "gamma2.0" | "gamma2.2" | "gamma2.4"
+        | "gamma2.6" | "gamma2.8" => Some(Transfer::Sdr),
+        _ => None,
     }
 }
 
@@ -369,6 +386,8 @@ fn prepare(
             PlaybackRequest::Original(_),
             StreamChange::Manual(StreamPreference::Automatic | StreamPreference::Original),
         ) => Ok(prepared.request),
+        (PlaybackRequest::Original(_), StreamChange::Tracks) if policy == PlaybackPolicy::PreferOriginal =>
+            Ok(prepared.request),
         (PlaybackRequest::Original(_), _) => bail!("Jellyfin did not return an SDR stream."),
         (PlaybackRequest::ServerSdr(_), _) => Ok(prepared.request),
     }

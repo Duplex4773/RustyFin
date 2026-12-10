@@ -4,7 +4,7 @@ use rustyfin_core::{
     downloads::{self, SyncRule},
     jellyfin::{
         MediaChoice, Server, TranscodeCodec,
-        offline::{Download, DownloadQuality, LocalIntegrity, Transfer},
+        offline::{Download, DownloadQuality, SavedEdition, Transfer},
     },
     preferences,
 };
@@ -223,54 +223,26 @@ fn find_copy(profile: &Path, key: &DownloadKey) -> Result<Download> {
     })
 }
 
-pub(super) fn playable(download: &Download, profile: &Path) -> bool {
-    !download.removed(profile)
-        && matches!(
-            download.integrity(profile),
-            Ok(LocalIntegrity::Ready { .. })
-        )
-}
-
-pub(super) fn belongs_to(download: &Download, id: &str) -> bool {
-    download.item.id == id
-        || download.item.series_id.as_deref() == Some(id)
-        || download.item.season_id.as_deref() == Some(id)
-}
-
 pub(super) fn saved_copy<'a>(
-    records: &'a [Download],
-    profile: &Path,
-    key: &TitleKey,
-    preferred: Option<&str>,
+    records: &'a [Download], profile: &Path, key: &TitleKey, preferred: Option<&str>,
 ) -> Option<&'a Download> {
-    records
-        .iter()
-        .filter(|d| {
-            d.item.origin.as_deref() == Some(key.origin.as_str())
-                && belongs_to(d, &key.id)
-                && playable(d, profile)
-        })
-        .min_by_key(|d| {
-            let priority = if d.item.id == key.id {
-                0
-            } else {
-                let episode = d
-                    .item_with_progress(profile)
-                    .unwrap_or_else(|_| d.item.clone());
-                match episode.user_data.as_ref().and_then(|data| data.played) {
-                    Some(true) => 2,
-                    _ if episode.position() > 0 => 0,
-                    _ => 1,
-                }
-            };
-            (
-                preferred.is_some_and(|source| d.source.id != source),
-                priority,
-                d.item.parent_index_number,
-                d.item.index_number,
-                d.transcode_codec().is_some(),
-            )
-        })
+    let item = super::catalog_cache::title(profile, key, None).or_else(|| {
+        let mut owned = records.iter().filter(|copy| copy.item.origin.as_ref() == Some(&key.origin));
+        if let Some(copy) = owned.clone().find(|copy| copy.item.id == key.id) {
+            return Some(copy.item.clone());
+        }
+        let (descendant, kind) = owned.find_map(|copy| {
+            let item = &copy.item;
+            if item.series_id.as_ref() == Some(&key.id) { Some((item, "Series")) }
+            else if item.season_id.as_ref() == Some(&key.id) { Some((item, "Season")) }
+            else { None }
+        })?;
+        let mut item = descendant.clone();
+        item.id = key.id.clone();
+        item.kind = kind.into();
+        Some(item)
+    })?;
+    Download::saved_copy(records, profile, &item, preferred.map_or(SavedEdition::Any, SavedEdition::Prefer))
 }
 
 const DISMISSED_ACTIVITY: &str = "android-dismissed-downloads.json";
@@ -297,12 +269,12 @@ impl Client {
             .filter(|download| {
                 !download.removed(profile)
                     && item_id
-                        .is_none_or(|id| download.item.id == id && playable(download, profile))
+                        .is_none_or(|id| download.item.id == id && download.playable_on_disk(profile))
             })
             .map(|download| {
                 let item = download.item_with_progress(profile)?;
                 let key = download_key(&download);
-                let ready = playable(&download, profile);
+                let ready = download.playable_on_disk(profile);
                 let damaged = !ready && download.ready(profile);
                 Ok(SavedDownload {
                     show_in_activity: !ready
@@ -351,7 +323,7 @@ impl Client {
                     .filter(|d| !d.removed(&profile))
                     .filter_map(|d| {
                         let key = d.storage_key();
-                        (playable(&d, &profile) || prior.get(&key) == Some(&d.queued))
+                        (d.playable_on_disk(&profile) || prior.get(&key) == Some(&d.queued))
                             .then_some((key, d.queued))
                     })
                     .collect();
@@ -600,7 +572,7 @@ pub(super) fn prepare_local(
 ) -> Result<Arc<Prepared>, BridgeError> {
     action(
         (|| {
-            anyhow::ensure!(playable(&download, &profile));
+            anyhow::ensure!(download.playable_on_disk(&profile));
             let (item, mut request, _) = download.local(&profile)?;
             if from_beginning {
                 request.resume = 0.0;
@@ -624,7 +596,7 @@ pub(super) fn prepare_local(
             Ok(Arc::new(Prepared {
                 request,
                 online: None,
-                stream_policy: None,
+                transcode: None,
                 playback_defaults: super::destinations::load_preferences(&profile)?.into(),
                 title: item.into(),
                 chapters,

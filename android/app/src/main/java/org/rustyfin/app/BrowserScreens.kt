@@ -185,7 +185,11 @@ internal fun OfflineLibraryBanner(model: PhoneModel) {
             modifier = Modifier.padding(start = 12.dp, end = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Offline", Modifier.align(Alignment.CenterVertically), color = PrimaryText)
+            Text(if (model.libraryNeedsSignIn) "Jellyfin sign-in expired" else "Offline",
+                Modifier.align(Alignment.CenterVertically), color = PrimaryText)
+            if (model.libraryNeedsSignIn) {
+                TextButton(onClick = model::reauthenticateLibrary) { Text("Sign in again") }
+            }
             TextButton(onClick = model::openDownloadedLibrary) {
                 Icon(painterResource(R.drawable.ic_download), null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))

@@ -767,11 +767,12 @@ private fun PlaybackSheet(
                                     style = MaterialTheme.typography.bodySmall, color = Secondary) }
                             }
                             val quality = status?.quality
-                            Readout("Source", when {
-                                quality?.adaptive == true -> "Adaptive remote stream"
-                                quality?.serverSdr == true -> "Jellyfin SDR stream"
-                                else -> "Original file"
-                            })
+                            if (quality != null) {
+                                Readout("Delivery", quality.delivery)
+                                Readout("Source video", quality.sourceVideo)
+                                Readout("Playback video", quality.playbackVideo)
+                                quality.transcodeReason?.let { Readout("Transcode reason", it) }
+                            }
                             if (quality?.serverSdr != true && info?.dolbyVisionSdr == true && status?.videoOutput == "gpu-next") {
                                 Readout("Video output", "Dolby Vision → SDR")
                             }

@@ -108,7 +108,7 @@ python -B android/verification/shared_media.py --serial emulator-5554 --output a
 
 ### Shared policy adoption
 
-The newer [core policy APIs](../crates/core/README.md#shared-policies) can replace the phone's local catalog snapshot, outage classification, saved-copy selection and bitrate ladder. Use the exact shared pin in both native dependencies when adopting them. Keep the Android cache readable on an offline upgrade, pass the address-specific origin through UniFFI, and surface the reauthentication result in Compose. Use shared playback summaries and season and chapter data with the phone's existing layouts. Android continues to own Surface, audio focus, foreground service and permission handling.
+Android uses the [shared core policies](../crates/core/README.md#shared-policies) for library recovery, offline Browse and Details, saved-copy selection, automatic remote quality, and track renegotiation. The shared catalog reads existing Android snapshots during an offline upgrade. When Jellyfin rejects an expired sign-in, the cached library stays accessible and **Sign in again** renews the selected address and user. Compose also uses shared delivery and video summaries, episode progress, chapter images and Trickplay tiles. Android owns the Surface, audio focus, secure credentials, foreground services and permissions.
 
 ## Exercise shared playback and downloads
 

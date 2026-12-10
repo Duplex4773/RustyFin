@@ -236,9 +236,10 @@ class MainActivity : FragmentActivity() {
 
 @Composable
 private fun SignInScreen(model: PhoneModel) {
-    var address by rememberSaveable { mutableStateOf("") }
-    var username by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val owner = model.reauthenticating
+    var address by rememberSaveable(owner?.key) { mutableStateOf(owner?.server.orEmpty()) }
+    var username by rememberSaveable(owner?.key) { mutableStateOf(owner?.name.orEmpty()) }
+    var password by remember(owner?.key) { mutableStateOf("") }
     val code = model.code
     val focus = LocalFocusManager.current
     val canSignIn = address.isNotBlank() && username.isNotBlank() && !model.busy
@@ -259,11 +260,13 @@ private fun SignInScreen(model: PhoneModel) {
             if (model.addingAccount) {
                 TextButton(onClick = { model.addAccount(false) }) { Text("‹ Back") }
             }
-            Text("Connect to Jellyfin", style = MaterialTheme.typography.headlineMedium)
+            Text(if (owner == null) "Connect to Jellyfin" else "Sign in again",
+                style = MaterialTheme.typography.headlineMedium)
             OutlinedTextField(
                 address, { address = it }, label = { Text("Server address") },
                 placeholder = { Text("https://jellyfin.example.com") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                readOnly = owner != null,
                 enabled = !model.busy, modifier = Modifier.fillMaxWidth(),
             )
             if (code != null) {
@@ -440,7 +443,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
     var previewFailed by remember(season?.key, details.offline) { mutableStateOf(false) }
     LaunchedEffect(season?.key, details.offline) {
         if (season != null) try {
-            preview = model.seasonPreview(season.key, details.offline)
+            preview = model.seasonPreview(season.key, details.title.key, details.offline)
         } catch (e: org.rustyfin.bridge.BridgeException) {
             previewFailed = true
         }
@@ -509,7 +512,8 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                             Text("Unavailable offline", color = Secondary)
                         }
                     }
-                    if (singleVideo) DetailsProgress(title.runtimeSeconds, details.resumeSeconds)
+                    if (singleVideo && !title.watched) DetailsProgress(title.runtimeSeconds, details.resumeSeconds,
+                        title.episodeProgress.takeIf { title.kind == "Episode" })
                     details.nextEpisode?.let { next ->
                         NextEpisode(model, details, next)
                     }
@@ -566,7 +570,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                     }
                     details.overview?.takeIf { it.isNotBlank() }?.let { DetailsSynopsis(it) }
                     if (singleVideo && details.chapters.isNotEmpty()) {
-                        ChapterStrip(model, details, playEnabled) { model.play(true, useNative, it) }
+                        ChapterStrip(model, details, edition?.id, playEnabled) { model.play(true, useNative, it) }
                     }
                     if (!details.offline) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -635,7 +639,7 @@ private fun DetailsScreen(model: PhoneModel, details: Details) {
                 item("synopsis") { DetailsSynopsis(it) }
             }
             if (details.offline && details.canPlayOffline && singleVideo && details.chapters.isNotEmpty()) item("chapters") {
-                ChapterStrip(model, details, playEnabled) { model.play(true, useNative, it) }
+                ChapterStrip(model, details, edition?.id, playEnabled) { model.play(true, useNative, it) }
             }
             if (title.kind == "Series" || title.kind == "Season") item("spoilers") {
                 Row(Modifier.fillMaxWidth().toggleable(value = details.hideUnwatchedPreviews,

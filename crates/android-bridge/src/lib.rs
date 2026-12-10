@@ -6,6 +6,10 @@ use rustyfin_core::{
         Item, MediaChoice, OriginalPlayback, PlaybackLimits, PlaybackOptions, PlaybackPolicy,
         PlaybackRequest, PlaybackSelection, PreparedPlayback, SdrPlayback, Segment, Server, Stream,
         TranscodeReason,
+        catalog_cache as shared_catalog,
+        episodes::{EpisodeProgress, following_episodes, spotlight_index},
+        failure::{FailureKind, LibraryProbe, classify, unreachable},
+        offline::{Download, SavedEdition},
     },
     preferences::{self, StorageRoots},
     timeline::seconds_from_ticks,
@@ -121,6 +125,7 @@ pub struct Title {
     pub favourite: bool,
     pub watched: bool,
     pub resume_seconds: f64,
+    pub episode_progress: f32,
 }
 
 impl From<Item> for Title {
@@ -128,6 +133,9 @@ impl From<Item> for Title {
         let has_artwork = item.art(ArtKind::Poster).is_some();
         let has_backdrop = browse_landscape(&item).is_some();
         let resume_seconds = seconds_from_ticks(item.position());
+        let episode_progress = if item.kind == "Episode" {
+            EpisodeProgress::from_item(&item).fraction()
+        } else { 0.0 };
         let watched = item.user_data.as_ref().and_then(|data| data.played) == Some(true);
         Self {
             key: TitleKey {
@@ -145,6 +153,7 @@ impl From<Item> for Title {
             favourite: item.user_data.and_then(|data| data.is_favorite).unwrap_or(false),
             watched,
             resume_seconds,
+            episode_progress,
         }
     }
 }
@@ -352,6 +361,7 @@ pub struct DetailChapter {
     pub name: Option<String>,
     pub position: f64,
     pub has_image: bool,
+    pub resume_progress: Option<f32>,
 }
 
 #[derive(uniffi::Record)]
@@ -372,6 +382,7 @@ pub struct Details {
     pub selection: Selection,
     pub children: Vec<Title>,
     pub next_episode: Option<Title>,
+    pub following: Vec<Title>,
     pub offline: bool,
     pub downloads: Vec<offline::SavedDownload>,
     pub offline_episodes: u32,
@@ -385,7 +396,7 @@ pub struct Prepared {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     online: Option<Arc<OnlinePlayback>>,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    stream_policy: Option<PlaybackPolicy>,
+    transcode: Option<StreamTranscode>,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     playback_defaults: destinations::PlaybackDefaults,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -433,19 +444,32 @@ impl OnlinePlayback {
     }
 }
 
-fn stream_policy(stream: &SdrPlayback) -> PlaybackPolicy {
-    match (stream.reason, stream.bitrate_limit) {
-        (TranscodeReason::RemoteBuffering, Some(limit)) => PlaybackPolicy::AdaptRemote(limit),
-        (_, Some(limit)) => PlaybackPolicy::RequireCappedServerSdr(limit),
-        _ => PlaybackPolicy::RequireServerSdr,
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct StreamTranscode {
+    reason: TranscodeReason,
+    limit: Option<std::num::NonZeroU32>,
+}
+
+impl From<&SdrPlayback> for StreamTranscode {
+    fn from(stream: &SdrPlayback) -> Self {
+        Self { reason: stream.reason, limit: stream.bitrate_limit }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum ConnectionState {
+    Online,
+    Offline,
+    SignInRequired,
+    Failed,
 }
 
 #[derive(Default)]
 struct ClientState {
     server: Option<Server>,
     connected: Vec<Server>,
-    pairing: Option<(Server, String)>,
+    pairing: Option<(Server, String, Option<String>)>,
     artwork: HashMap<(String, String, ArtKind), rustyfin_core::jellyfin::Art>,
 }
 
@@ -524,6 +548,26 @@ impl Client {
         self.register(account, active)
     }
 
+    fn reauthentication_address(&self, origin: &str) -> Result<String, BridgeError> {
+        self.owner(Some(origin))?.identity().map(|profile| profile.server.clone())
+            .ok_or_else(|| failure("This library account is unavailable."))
+    }
+
+    fn finish_sign_in(&self, account: Account, expected: Option<&str>) -> Result<Profile, BridgeError> {
+        if expected.is_some_and(|origin| origin != account.key()) {
+            return Err(failure("Use the Jellyfin account already associated with this address."));
+        }
+        self.save_account(account)
+    }
+
+    fn pair_at(&self, address: &str, expected: Option<String>) -> Result<String, BridgeError> {
+        let server = self.server_at(address)?;
+        let pairing = action(server.pair(), "Could not contact Jellyfin for Quick Connect.")?
+            .ok_or_else(|| failure("Quick Connect is disabled. Sign in with a password."))?;
+        self.state.lock().unwrap().pairing = Some((server, pairing.secret, expected));
+        Ok(pairing.code)
+    }
+
     fn owner(&self, origin: Option<&str>) -> Result<Server, BridgeError> {
         let state = self.state.lock().unwrap();
         let server = state
@@ -543,6 +587,10 @@ impl Client {
     fn title(&self, item: Item) -> Title {
         self.state.lock().unwrap().title(item)
     }
+}
+
+fn cached_fallback(error: &anyhow::Error) -> bool {
+    unreachable(error) || classify(error) == FailureKind::Unauthorized
 }
 
 fn detail_children(owner: &Server, item: &Item) -> Result<Vec<Item>> {
@@ -643,19 +691,29 @@ impl Client {
         self.save_account(account)
     }
 
-    pub fn begin_pairing(&self, address: String) -> Result<String, BridgeError> {
+    pub fn reauthenticate(
+        &self, origin: String, username: String, password: String,
+    ) -> Result<Profile, BridgeError> {
+        let address = self.reauthentication_address(&origin)?;
         let server = self.server_at(&address)?;
-        let pairing = action(
-            server.pair(),
-            "Could not contact Jellyfin for Quick Connect.",
-        )?
-        .ok_or_else(|| failure("Quick Connect is disabled. Sign in with a password."))?;
-        self.state.lock().unwrap().pairing = Some((server, pairing.secret));
-        Ok(pairing.code)
+        let account = action(
+            server.authenticate_by_name(&username, &password),
+            "Sign-in failed. Check your Jellyfin username and password.",
+        )?;
+        self.finish_sign_in(account, Some(&origin))
+    }
+
+    pub fn begin_pairing(&self, address: String) -> Result<String, BridgeError> {
+        self.pair_at(&address, None)
+    }
+
+    pub fn begin_reauthentication_pairing(&self, origin: String) -> Result<String, BridgeError> {
+        let address = self.reauthentication_address(&origin)?;
+        self.pair_at(&address, Some(origin))
     }
 
     pub fn claim_pairing(&self) -> Result<Option<Profile>, BridgeError> {
-        let (server, secret) = self
+        let (server, secret, expected) = self
             .state
             .lock()
             .unwrap()
@@ -666,7 +724,7 @@ impl Client {
             server.claim(&secret),
             "Quick Connect failed. Request a new code or use a password.",
         )?
-        .map(|account| self.save_account(account))
+        .map(|account| self.finish_sign_in(account, expected.as_deref()))
         .transpose()
     }
 
@@ -680,26 +738,32 @@ impl Client {
         Ok(())
     }
 
-    pub fn connection_available(&self, origin: String) -> Option<bool> {
-        let server = self.owner(Some(&origin)).ok()?;
-        match server.libraries_with_timeout(Duration::from_secs(4)) {
-            Ok(_) => Some(true),
-            Err(error) if catalog_cache::unreachable(&error) => Some(false),
-            Err(_) => None,
+    pub fn connection_state(&self, origin: String) -> ConnectionState {
+        let Ok(server) = self.owner(Some(&origin)) else { return ConnectionState::Failed; };
+        match server.probe_libraries(Duration::from_secs(4)) {
+            LibraryProbe::Online(libraries) => {
+                if let Ok(profile) = server.profile_path() {
+                    shared_catalog::remember_libraries(&profile, &libraries);
+                }
+                ConnectionState::Online
+            }
+            LibraryProbe::Offline => ConnectionState::Offline,
+            LibraryProbe::SignInRequired => ConnectionState::SignInRequired,
+            LibraryProbe::Failed(_) => ConnectionState::Failed,
         }
     }
 
     pub fn cache_library(&self, origin: String, library: BrowseLibrary) -> Result<(), BridgeError> {
         let server = self.owner(Some(&origin))?;
         let result = server.profile_path()
-            .and_then(|profile| catalog_cache::warm_library(&server, &profile, &library.query()));
+            .and_then(|profile| shared_catalog::cache_library(&server, &profile, &library.query()));
         action(result, "Could not refresh the cached library.")
     }
 
     pub fn cached_library(&self, origin: String) -> Option<BrowseLibrary> {
         let profile = self.owner(Some(&origin)).ok()?.profile_path().ok()?;
         BrowseLibrary::ALL.into_iter().find(|library| {
-            catalog_cache::cached_page(&profile, &library.query(), &origin, 0, 1)
+            shared_catalog::cached_catalog(&profile, &library.query(), &origin)
                 .is_some_and(|page| !page.items.is_empty())
         })
     }
@@ -729,22 +793,22 @@ impl Client {
         let account = server.identity().ok_or_else(|| failure("Sign in first."))?.key();
         let offset = offset as usize;
         const PAGE_SIZE: usize = 36;
-        let probe_offline = offline || (offset == 0 && catalog_cache::has_view(&profile, &query)
-            && server.libraries_with_timeout(Duration::from_secs(4))
-                .is_err_and(|error| catalog_cache::unreachable(&error)));
-        let live = (!probe_offline).then(|| server.catalog(&query, None, offset, PAGE_SIZE));
+        let live = (!offline).then(|| server.catalog(&query, None, offset, PAGE_SIZE));
         let (page, offline) = match live {
             Some(Ok(page)) => {
-                catalog_cache::remember_page(&profile, &query, offset, &page);
+                shared_catalog::remember_page(&profile, shared_catalog::View::Catalog(&query), offset, &page);
                 (page, false)
             }
-            Some(Err(error)) if !catalog_cache::unreachable(&error) =>
+            Some(Err(error)) if !cached_fallback(&error) =>
                 return Err(failure("Could not load the library.")),
-            _ => (catalog_cache::cached_page(&profile, &query, &account, offset, PAGE_SIZE)
-                .unwrap_or(rustyfin_core::jellyfin::Page {
-                    items: Vec::new(),
-                    total_record_count: 0,
-                }), true),
+            _ => {
+                let page = catalog_cache::browse(&profile, &query, &account)
+                    .unwrap_or(rustyfin_core::jellyfin::Page { items: Vec::new(), total_record_count: 0 });
+                (rustyfin_core::jellyfin::Page {
+                    items: page.items.into_iter().skip(offset).take(PAGE_SIZE).collect(),
+                    total_record_count: page.total_record_count,
+                }, true)
+            }
         };
         Ok(CatalogPage {
             titles: self.titles(page.items),
@@ -759,6 +823,13 @@ impl Client {
         offline: bool,
         edition_override: Option<Selection>,
     ) -> Result<Details, BridgeError> {
+        self.child_details(key, offline, edition_override, None)
+    }
+
+    pub fn child_details(
+        &self, key: TitleKey, offline: bool, edition_override: Option<Selection>,
+        parent: Option<TitleKey>,
+    ) -> Result<Details, BridgeError> {
         let owner = self.owner(Some(&key.origin))?;
         let profile = action(owner.profile_path(), "Could not open this library.")?;
         let live = (!offline).then(|| {
@@ -768,15 +839,15 @@ impl Client {
         });
         let (item, children, offline) = match live {
             Some(Ok((item, children))) => {
-                catalog_cache::remember_details(&profile, &item, &children);
+                let children = catalog_cache::remember_details(&profile, &item, children);
                 (item, children, false)
             }
-            Some(Err(error)) if !catalog_cache::unreachable(&error) =>
+            Some(Err(error)) if !cached_fallback(&error) =>
                 return Err(failure("Could not load title details.")),
             _ => {
-                let cached = catalog_cache::cached_details(&profile, &key.origin, &key.id)
+                let (item, children) = catalog_cache::cached_details(&profile, &key, parent.as_ref())
                     .ok_or_else(|| failure("This title was not cached. Open Downloads to see what you can play offline."))?;
-                (cached.item, cached.children, true)
+                (item, children, true)
             }
         };
         let saved: MediaChoice = action(
@@ -814,10 +885,11 @@ impl Client {
         } else {
             Vec::new()
         };
-        let local_records = rustyfin_core::jellyfin::offline::Download::list(&profile).unwrap_or_default();
+        let local_records = Download::list(&profile).unwrap_or_default();
         let preferred = edition_override.as_ref()
             .map_or(saved.source.as_deref(), |choice| choice.edition.as_deref());
-        let offline_copy = offline::saved_copy(&local_records, &profile, &key, preferred);
+        let offline_copy = Download::saved_copy(&local_records, &profile, &item,
+            preferred.map_or(SavedEdition::Any, SavedEdition::Prefer));
         let next_episode = if item.kind != "Series" {
             None
         } else if offline {
@@ -825,8 +897,29 @@ impl Client {
         } else {
             next_series_episode(&owner, &item, &children)
         };
+        let following = next_episode.as_ref().map_or_else(Vec::new, |target| {
+            let episodes = if offline {
+                let mut seen = std::collections::HashSet::new();
+                let mut saved: Vec<_> = local_records.iter()
+                    .filter(|copy| copy.belongs_to(&item)
+                        && copy.item.season_id == target.season_id
+                        && copy.playable_on_disk(&profile)
+                        && seen.insert(copy.item.id.clone()))
+                    .filter_map(|copy| copy.item_with_progress(&profile).ok())
+                    .collect();
+                saved.sort_by_key(|episode| (episode.parent_index_number, episode.index_number));
+                saved
+            } else if children.iter().any(|child| child.kind == "Season") {
+                owner.season_episodes(&item.id, target.season_id.as_deref()).unwrap_or_default()
+            } else {
+                children.clone()
+            };
+            spotlight_index(&episodes, Some(target), |_| true)
+                .filter(|&index| episodes[index].id == target.id && episodes[index].origin == target.origin)
+                .map_or_else(Vec::new, |index| following_episodes(&episodes, index, &[]).cloned().collect())
+        });
         let offline_episodes = if matches!(item.kind.as_str(), "Series" | "Season") {
-            local_records.iter().filter(|d| offline::belongs_to(d, &item.id) && offline::playable(d, &profile))
+            local_records.iter().filter(|d| d.belongs_to(&item) && d.playable_on_disk(&profile))
                 .map(|d| &d.item.id).collect::<std::collections::HashSet<_>>().len() as u32
         } else { 0 };
         let resume_ticks = if offline {
@@ -854,15 +947,22 @@ impl Client {
         };
         let chapters = {
             let mut state = self.state.lock().unwrap();
-            item.chapters.iter().flatten().enumerate().map(|(index, chapter)| {
+            let chapters = item.chapters.as_deref().unwrap_or_default();
+            let active = (resume_ticks > 0).then(|| rustyfin_core::timeline::chapter_at_ticks(chapters, resume_ticks)).flatten();
+            chapters.iter().enumerate().map(|(index, chapter)| {
                 let kind = ArtKind::Chapter(index);
                 let art = item.art(kind);
-                let has_image = art.is_some();
+                let has_image = art.is_some() || item.trickplay.is_some();
                 if let Some(art) = art {
                     state.artwork.insert((key.origin.clone(), key.id.clone(), kind), art);
                 }
+                let end = chapters.get(index + 1).map(|next| next.start_position_ticks)
+                    .or(item.run_time_ticks);
+                let resume_progress = (active == Some(index)).then(|| {
+                    rustyfin_core::timeline::chapter_progress(resume_ticks, chapter.start_position_ticks, end)
+                }).flatten();
                 DetailChapter { index: index as u32, name: chapter.name.clone(),
-                    position: chapter.start_seconds(), has_image }
+                    position: chapter.start_seconds(), has_image, resume_progress }
             }).collect()
         };
         Ok(Details {
@@ -892,6 +992,7 @@ impl Client {
             },
             children: self.titles(children),
             next_episode: next_episode.map(|episode| self.title(episode)),
+            following: self.titles(following),
             offline,
             downloads,
             offline_episodes,
@@ -903,8 +1004,27 @@ impl Client {
         self.detail_art(&key, if wide { ArtKind::Backdrop } else { ArtKind::Poster }, local_only)
     }
 
-    pub fn chapter_artwork(&self, key: TitleKey, index: u32, local_only: bool) -> Option<Vec<u8>> {
-        self.detail_art(&key, ArtKind::Chapter(index as usize), local_only)
+    pub fn chapter_artwork(
+        &self, key: TitleKey, index: u32, edition: Option<String>, local_only: bool,
+    ) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.detail_art(&key, ArtKind::Chapter(index as usize), true) {
+            return Some(bytes);
+        }
+        let dir = self.config.storage.cache.join("posters");
+        let path = dir.join(preferences::item_key(&format!(
+            "chapter:{}:{}:{index}:{}", key.origin, key.id, edition.as_deref().unwrap_or_default(),
+        )));
+        if let Ok(bytes) = std::fs::read(&path) { return Some(bytes); }
+        if local_only { return None; }
+        let owner = self.owner(Some(&key.origin)).ok()?;
+        let item = owner.profile_path().ok()
+            .and_then(|profile| catalog_cache::title(&profile, &key, None))
+            .or_else(|| owner.item(&key.id).ok())?;
+        let bytes = owner.chapter_preview_bytes(&item, index as usize, edition.as_deref(), 240).ok()??;
+        if std::fs::create_dir_all(dir).is_ok() {
+            let _ = std::fs::write(path, &bytes);
+        }
+        Some(bytes)
     }
 }
 
@@ -945,7 +1065,7 @@ impl Client {
             });
             match live {
                 Ok(prepared) => return Ok(prepared),
-                Err(error) if !catalog_cache::unreachable(&error) => {
+                Err(error) if !cached_fallback(&error) => {
                     return Err(failure("Jellyfin could not open this edition or its selected tracks."));
                 }
                 Err(_) => {}
@@ -957,7 +1077,7 @@ impl Client {
             "Could not read this title's track preferences.",
         )?;
         let preferred = choice.as_ref().unwrap_or(&saved).source.as_deref();
-        let records = action(rustyfin_core::jellyfin::offline::Download::list(&profile), "Could not open saved downloads.")?;
+        let records = action(Download::list(&profile), "Could not open saved downloads.")?;
         let download = offline::saved_copy(&records, &profile, &key, preferred)
             .ok_or_else(|| failure("This title has no playable download on this device."))?;
         offline::prepare_local(download.clone(), owner, profile, from_beginning)
@@ -1033,18 +1153,18 @@ impl Client {
             (None, None)
         };
         let chapters = prepared.item.chapters.clone().unwrap_or_default();
-        let (request, stream_policy) = match prepared.request {
+        let (request, transcode) = match prepared.request {
             PlaybackRequest::Original(request) => (request, None),
             PlaybackRequest::ServerSdr(stream) => {
-                let policy = stream_policy(&stream);
-                (stream.into_renderer_input(), Some(policy))
+                let transcode = StreamTranscode::from(&stream);
+                (stream.into_renderer_input(), Some(transcode))
             }
         };
         online.item = prepared.item.clone();
         Ok(Arc::new(Prepared {
             request,
             online: Some(Arc::new(online)),
-            stream_policy,
+            transcode,
             playback_defaults: prefs.into(),
             title: prepared.item.into(),
             chapters,

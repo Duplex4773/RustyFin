@@ -47,6 +47,49 @@ fn restore(data: &Path, record: &[u8]) -> (Arc<Client>, Profile) {
     (client, profile)
 }
 
+#[test]
+fn library_probe_distinguishes_expired_credentials_from_forbidden_access() {
+    for (status, expected) in [
+        ("401 Unauthorized", ConnectionState::SignInRequired),
+        ("403 Forbidden", ConnectionState::Failed),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let record = serde_json::to_vec(&json!({
+            "server": format!("http://{}", listener.local_addr().unwrap()),
+            "device": "fixture", "user": "west", "token": "fixture",
+        })).unwrap();
+        let (client, profile) = restore(data.path(), &record);
+        let fixture = thread::spawn(move || {
+            let (mut connection, _) = listener.accept().unwrap();
+            connection.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            let mut lines = BufReader::new(&connection).lines();
+            assert!(lines.next().unwrap().unwrap().starts_with("GET /UserViews?"));
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(connection, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        assert_eq!(client.connection_state(profile.key), expected);
+        fixture.join().unwrap();
+    }
+}
+
+#[test]
+fn reauthentication_rejects_a_different_user_before_writing_credentials() {
+    let data = tempfile::tempdir().unwrap();
+    let record = |user| serde_json::to_vec(&json!({
+        "server": "http://127.0.0.1:9", "device": "fixture", "user": user, "token": "fixture",
+    })).unwrap();
+    let (client, profile) = restore(data.path(), &record("west"));
+    let wrong_user = Account::decode_from_vault(&record("east")).unwrap();
+    // StoredAccount fails the test if any credential write is attempted.
+    assert!(client.finish_sign_in(wrong_user, Some(&profile.key)).is_err());
+    assert_eq!(client.profiles().first().unwrap().key, profile.key);
+}
+
 fn save_copy(profile: &Path, item: serde_json::Value, quality: DownloadQuality, ticks: u64) {
     let bytes = b"fixture download body";
     let source = format!("saved-{}", item["Id"].as_str().unwrap());
@@ -67,6 +110,15 @@ fn save_copy(profile: &Path, item: serde_json::Value, quality: DownloadQuality, 
 
 #[test]
 fn cold_start_recovers_unvisited_libraries_and_saved_rendition_checkpoints() {
+    check_cold_recovery(false);
+}
+
+#[test]
+fn cold_start_recovers_legacy_library_and_details_without_rewriting_them() {
+    check_cold_recovery(true);
+}
+
+fn check_cold_recovery(legacy: bool) {
     let data = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let authority = format!("http://{}", listener.local_addr().unwrap());
@@ -109,48 +161,66 @@ fn cold_start_recovers_unvisited_libraries_and_saved_rendition_checkpoints() {
             json!({"Items":[{"Id":"set","Name":"Collection","Type":"BoxSet"}],"TotalRecordCount":1}),
         ),
     ];
-    let fixture = thread::spawn(move || {
-        for (kind, offset, response) in pages {
-            let (mut connection, _) = listener.accept().unwrap();
-            connection
-                .set_read_timeout(Some(Duration::from_secs(4)))
-                .unwrap();
-            let mut lines = BufReader::new(&connection).lines();
-            let request = lines.next().unwrap().unwrap();
-            assert!(request.starts_with("GET /Items?"));
-            assert!(request.contains(&format!("includeItemTypes={kind}")));
-            assert!(request.contains(&format!("startIndex={offset}")));
-            for line in lines {
-                if line.unwrap().is_empty() {
-                    break;
-                }
-            }
-            let body = response.to_string();
-            write!(
-                connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            ).unwrap();
-        }
-    });
     let (initial, profile) = restore(data.path(), &record(&format!("{authority}/")));
-    for library in BrowseLibrary::ALL {
-        initial.cache_library(profile.key.clone(), library).unwrap();
-    }
     let storage = initial
         .owner(Some(&profile.key))
         .unwrap()
         .profile_path()
         .unwrap();
+    if legacy {
+        drop(listener);
+        let dir = storage.join("android-catalog-v1");
+        for library in BrowseLibrary::ALL {
+            let query = library.query();
+            let key = preferences::item_key(&serde_json::to_string(&query).unwrap());
+            let items: Vec<_> = pages.iter().filter(|(kind, _, _)| *kind == query.kind)
+                .flat_map(|(_, _, page)| page["Items"].as_array().unwrap().iter().cloned())
+                .collect();
+            preferences::save(&dir.join(format!("base-{key}.json")), &items).unwrap();
+        }
+        let key = preferences::item_key("show");
+        preferences::save(&dir.join(format!("detail-{key}.json")), &json!({
+            "item": { "Id": "show", "Type": "Series", "Name": "Legacy show", "Overview": "Cached before upgrade" },
+            "children": [{ "Id": "season", "Type": "Season", "Name": "Season 1", "SeriesId": "show" }]
+        })).unwrap();
+    } else {
+        let fixture = thread::spawn(move || {
+            for (kind, offset, response) in pages {
+                let (mut connection, _) = listener.accept().unwrap();
+                connection
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut lines = BufReader::new(&connection).lines();
+                let request = lines.next().unwrap().unwrap();
+                assert!(request.starts_with("GET /Items?"));
+                assert!(request.contains(&format!("includeItemTypes={kind}")));
+                assert!(request.contains(&format!("startIndex={offset}")));
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let body = response.to_string();
+                write!(
+                    connection, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ).unwrap();
+            }
+        });
+        for library in BrowseLibrary::ALL {
+            initial.cache_library(profile.key.clone(), library).unwrap();
+        }
+        fixture.join().unwrap();
+    }
     save_copy(&storage, optimized, DownloadQuality::P720, 670_000_000);
     save_copy(&storage, original, DownloadQuality::Original, 830_000_000);
-    fixture.join().unwrap();
     drop(initial);
 
     let (cold, restored) = restore(data.path(), &record(&authority));
     let origin = restored.key;
     assert_eq!(origin, profile.key);
     assert_eq!(cold.owner(Some(&origin)).unwrap().profile_path().unwrap(), storage);
-    assert_eq!(cold.connection_available(origin.clone()), Some(false));
+    assert_eq!(cold.connection_state(origin.clone()), ConnectionState::Offline);
     assert!(matches!(
         cold.cached_library(origin.clone()),
         Some(BrowseLibrary::Movies)
@@ -213,15 +283,16 @@ fn cold_start_recovers_unvisited_libraries_and_saved_rendition_checkpoints() {
             .unwrap()
             .can_play_offline
     );
-    assert!(
-        !fs::read_dir(storage.join("android-catalog-v1"))
-            .unwrap()
-            .any(|entry| entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("view-"))
-    );
+    if legacy {
+        let show = cold.details(TitleKey { origin: origin.clone(), id: "show".into() }, true, None).unwrap();
+        assert_eq!(show.overview.as_deref(), Some("Cached before upgrade"));
+        assert_eq!(show.children[0].key.origin, origin);
+        assert_eq!(show.children[0].key.id, "season");
+        assert!(!storage.join("offline-catalog-v1").exists());
+    } else {
+        assert!(storage.join("offline-catalog-v1").is_dir());
+        assert!(!storage.join("android-catalog-v1").exists());
+    }
 
     let unavailable_edition = || {
         Some(Selection {

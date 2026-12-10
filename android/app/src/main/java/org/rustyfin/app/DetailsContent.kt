@@ -130,7 +130,7 @@ internal fun Title.maskPreview(enabled: Boolean) =
     enabled && kind == "Episode" && !watched && resumeSeconds <= 0
 
 @Composable
-internal fun ChapterStrip(model: PhoneModel, details: Details, enabled: Boolean, play: (UInt) -> Unit) {
+internal fun ChapterStrip(model: PhoneModel, details: Details, edition: String?, enabled: Boolean, play: (UInt) -> Unit) {
     val chapters = remember(details.chapters) { details.chapters.sortedBy { it.position } }
     val current = chapters.indexOfLast { details.resumeSeconds > 0 && it.position <= details.resumeSeconds }
     val state = rememberLazyListState(initialFirstVisibleItemIndex = current.coerceAtLeast(0))
@@ -145,8 +145,9 @@ internal fun ChapterStrip(model: PhoneModel, details: Details, enabled: Boolean,
                     Column {
                         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Raised)) {
                             if (cue.hasImage) {
-                                val image by produceState<Bitmap?>(null, details.title.key, cue.index, details.offline) {
-                                    value = model.chapterArtwork(details.title.key, cue.index, details.offline)
+                                val image by produceState<Bitmap?>(null, details.title.key, cue.index, edition, details.offline) {
+                                    value = null
+                                    value = model.chapterArtwork(details.title.key, cue.index, edition, details.offline)
                                 }
                                 image?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                             }
@@ -157,7 +158,13 @@ internal fun ChapterStrip(model: PhoneModel, details: Details, enabled: Boolean,
                         Column(Modifier.padding(10.dp)) {
                             Text(cue.name?.takeIf { it.isNotBlank() } ?: "Chapter ${cue.index + 1u}",
                                 style = MaterialTheme.typography.titleSmall)
-                            if (active) Text("Current chapter", color = Secondary, style = MaterialTheme.typography.labelSmall)
+                            if (active) {
+                                Text("Current chapter", color = Secondary, style = MaterialTheme.typography.labelSmall)
+                                cue.resumeProgress?.let { progress ->
+                                    LinearProgressIndicator(progress = { progress },
+                                        modifier = Modifier.fillMaxWidth().height(4.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -209,22 +216,36 @@ internal fun NextEpisode(model: PhoneModel, details: Details, next: Title) {
                 Text("Next up", Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = Secondary)
                 Text(listOfNotNull(next.episodeNumber(), next.name.takeUnless { masked }).joinToString(" · ")
                     .ifEmpty { "Next episode" }, style = MaterialTheme.typography.titleLarge)
-                if (next.resumeSeconds > 0) DetailsProgress(next.runtimeSeconds, next.resumeSeconds)
+                if (next.episodeProgress > 0f && !next.watched)
+                    DetailsProgress(next.runtimeSeconds, next.resumeSeconds, next.episodeProgress)
                 else next.runtimeSeconds?.let { Text(runtimeLabel(it), color = Secondary) }
                 LightButton(label, enabled = !model.busy) { model.playSeriesEpisode(next) }
+                if (details.following.isNotEmpty()) {
+                    Text("Following episodes", style = MaterialTheme.typography.labelLarge, color = Secondary)
+                    details.following.forEach { episode ->
+                        TextButton(onClick = { model.open(episode) }, enabled = !model.busy) {
+                            Text(listOfNotNull(episode.episodeNumber(),
+                                episode.name.takeUnless { episode.maskPreview(details.hideUnwatchedPreviews) })
+                                .joinToString(" · ").ifEmpty { "Episode" })
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-internal fun DetailsProgress(runtime: Double?, position: Double) {
-    if (runtime == null || runtime <= 0 || position <= 0) return
-    val watched = position.coerceAtMost(runtime)
-    val minutesLeft = kotlin.math.ceil((runtime - watched) / 60).toLong()
-    Text("$minutesLeft min left", color = Secondary, style = MaterialTheme.typography.bodySmall)
-    LinearProgressIndicator(progress = { (watched / runtime).toFloat() },
-        modifier = Modifier.fillMaxWidth().height(4.dp))
+internal fun DetailsProgress(runtime: Double?, position: Double, episodeFraction: Float? = null) {
+    val progress = episodeFraction ?: runtime?.takeIf { it > 0.0 }?.let {
+        (position / it).coerceIn(0.0, 1.0).toFloat()
+    } ?: return
+    if (progress <= 0f) return
+    if (runtime != null && runtime > 0.0 && position > 0.0) {
+        val minutesLeft = kotlin.math.ceil((runtime - position.coerceAtMost(runtime)) / 60).toLong()
+        Text("$minutesLeft min left", color = Secondary, style = MaterialTheme.typography.bodySmall)
+    }
+    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(4.dp))
 }
 
 @Composable
@@ -331,7 +352,8 @@ internal fun DetailsChildRow(
                 child.resumeSeconds.takeIf { it > 0 && !child.watched && child.runtimeSeconds == null }?.let { "${clock(it)} watched" },
             )
             if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), color = Secondary, style = MaterialTheme.typography.bodySmall)
-            if (!child.watched) DetailsProgress(child.runtimeSeconds, child.resumeSeconds)
+            if (!child.watched) DetailsProgress(child.runtimeSeconds, child.resumeSeconds,
+                child.episodeProgress.takeIf { child.kind == "Episode" })
             if (availability != null || download != null) AvailabilityTag(download != null)
         }
         if (stacked) Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
