@@ -744,7 +744,9 @@ impl Library {
             );
         }
         if unavailable {
-            let message = if offline && self.shelves.is_empty() {
+            let message = if self.offline.sign_in_required {
+                "Sign in again to load Discover from this server."
+            } else if offline && self.shelves.is_empty() {
                 "No Discover titles have been saved yet."
             } else if offline {
                 "Showing saved Discover titles."
@@ -763,15 +765,27 @@ impl Library {
                     .gap_2()
                     .child(label(message, 15., TEXT))
                     .when(!self.home.loading(), |d| {
-                        d.child(pill("retry-home", "Retry", Some(REFRESH), false).on_click(
-                            cx.listener(move |s, _, w, cx| {
-                                if offline {
-                                    s.retry_offline_connection(w, cx);
+                        d.child(
+                            pill(
+                                "retry-home",
+                                if self.offline.sign_in_required {
+                                    "Sign in again"
                                 } else {
-                                    s.refresh(w, cx);
-                                }
-                            }),
-                        ))
+                                    "Retry"
+                                },
+                                Some(REFRESH),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, w, cx| {
+                                    if offline {
+                                        s.retry_offline_connection(w, cx);
+                                    } else {
+                                        s.refresh(w, cx);
+                                    }
+                                },
+                            )),
+                        )
                     })
                     .when(self.home.loading(), |d| {
                         d.child(label("Retrying…", 14., MUTED))

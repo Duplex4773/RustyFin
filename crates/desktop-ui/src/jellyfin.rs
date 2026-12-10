@@ -536,7 +536,7 @@ pub fn restore(account: Account) -> Result<Server> {
 pub fn connect(address: &str) -> Result<Server> {
     let root = crate::preferences::directory()?;
     let id = account::installation_id(&root, || uuid::Uuid::new_v4().to_string())?;
-    Server::new(address, config(id)?)
+    Server::new_for_sign_in(address, config(id)?)
 }
 
 pub fn subtitle_limitation(stream: &Stream, native_dolby: bool) -> Option<&'static str> {

@@ -17,6 +17,7 @@ const CATALOG_CACHE_AGE: Duration = Duration::from_secs(60 * 60);
 #[derive(Default)]
 pub(super) struct Offline {
     pub checked: bool,
+    pub sign_in_required: bool,
     last_probe: Option<Instant>,
     unreachable: HashSet<String>,
     catalog_job: Option<Task<()>>,
@@ -337,7 +338,23 @@ impl Library {
         self.offline.unreachable.insert(owner);
     }
 
-    pub(super) fn retry_offline_connection(&mut self, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn retry_offline_connection(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.offline.sign_in_required {
+            if let Some(address) = self
+                .server
+                .as_ref()
+                .and_then(Server::identity)
+                .map(|a| a.server.clone())
+            {
+                // Leave the stored credential and downloads in place until login succeeds.
+                self.clear_session(w, cx);
+                self.address
+                    .update(cx, |input, cx| input.set_value(address, w, cx));
+                self.message = "Sign in again to reconnect to this Jellyfin server.".into();
+                cx.notify();
+            }
+            return;
+        }
         self.offline.last_probe = None;
         self.refresh_library_connection(w, cx);
     }
@@ -430,7 +447,11 @@ impl Library {
     }
 
     pub(super) fn refresh_library_connection(&mut self, w: &Window, cx: &mut Context<Self>) {
-        let delay = if self.is_offline(None) { 5 } else { 30 };
+        let delay = if self.is_offline(None) && !self.offline.sign_in_required {
+            5
+        } else {
+            30
+        };
         if self.library_list_job.is_some()
             || self
                 .offline
@@ -472,6 +493,9 @@ impl Library {
                 s.library_list_job = None;
                 let first = !std::mem::replace(&mut s.offline.checked, true);
                 let was_offline = s.is_offline(None);
+                s.offline.sign_in_required = result
+                    .as_ref()
+                    .is_err_and(|e| classify(e) == FailureKind::Unauthorized);
                 match result {
                     Ok(libraries) => {
                         s.offline.unreachable.remove(&owner);
@@ -498,7 +522,7 @@ impl Library {
                             s.load_home(w, cx);
                         }
                     }
-                    Err(e) if unavailable(&e) => {
+                    Err(e) if s.offline.sign_in_required || unavailable(&e) => {
                         s.mark_offline(owner);
                         if !was_offline {
                             s.offline.catalog_job = None;
@@ -509,7 +533,7 @@ impl Library {
                             }
                         }
                         if matches!(s.state.screen, Screen::Discover) {
-                            s.load_offline_home(w, cx, first);
+                            s.load_offline_home(w, cx, first && !s.offline.sign_in_required);
                         }
                     }
                     Err(_) => {

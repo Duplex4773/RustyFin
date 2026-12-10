@@ -506,6 +506,58 @@ fn library_probe_distinguishes_a_closed_connection_from_http_and_decode_errors()
     Ok(())
 }
 
+#[test]
+fn lan_session_recovers_after_an_unreachable_remote_and_a_rejected_saved_login() -> Result<()> {
+    use rustyfin_core::jellyfin::{
+        failure::{FailureKind, classify},
+        federation::{HomeFeed, HomePayload},
+    };
+    let root = tempfile::tempdir()?;
+    let config = fixture_config(root.path());
+    let remote = Fixture::start()?;
+    let remote_login = Server::new_for_sign_in(&remote.url("west"), config.clone())?
+        .authenticate_by_name("west", "fixture-password")?;
+    let remote_device = remote_login.device.clone();
+    drop(remote);
+    let failed_remote = Server::restore(remote_login, config.clone())?
+        .libraries()
+        .err()
+        .unwrap();
+    assert_eq!(classify(&failed_remote), FailureKind::Connection);
+
+    let lan = Fixture::start()?;
+    let address = lan.url("west");
+    let expired = Account::decode_from_vault(&serde_json::to_vec(&json!({
+        "server": address, "device": "pre-upgrade-device", "user": "same-user", "token":"revoked",
+    }))?)?;
+    let profile = Server::restore(expired.clone(), config.clone())?.profile_path()?;
+    let rejected = Server::restore(expired, config.clone())?
+        .libraries()
+        .err()
+        .unwrap();
+    assert_eq!(classify(&rejected), FailureKind::Unauthorized);
+
+    let renewed = Server::new_for_sign_in(&address, config.clone())?
+        .authenticate_by_name("west", "fixture-password")?;
+    assert_ne!(renewed.device, remote_device);
+    let same_address = format!("{}/web/index.html", address.trim_end_matches('/'));
+    let paired = Server::new_for_sign_in(&same_address, config.clone())?
+        .claim("pairing")?
+        .unwrap();
+    assert_eq!(renewed.device, paired.device);
+    let restored = Server::restore(renewed, config)?;
+    assert_eq!(restored.profile_path()?, profile);
+    assert!(!restored.libraries()?.is_empty());
+    let home = restored.home_items(
+        HomeFeed::RecentTv,
+        &Default::default(),
+        false,
+        &Default::default(),
+    )?;
+    assert!(matches!(home, HomePayload::Items(items) if !items.is_empty()));
+    Ok(())
+}
+
 fn fixture_config(root: &std::path::Path) -> ClientConfig {
     ClientConfig {
         device_name: "Linux".into(),

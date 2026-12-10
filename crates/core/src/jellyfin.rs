@@ -521,6 +521,15 @@ fn server_base(address: &str) -> Result<Url> {
 }
 
 impl Server {
+    /// A new desktop login has its own stable device session at each address.
+    /// Restored credentials continue to use the device ID issued at sign-in.
+    pub fn new_for_sign_in(address: &str, config: ClientConfig) -> Result<Self> {
+        let mut server = Self::new(address, config)?;
+        server.config.installation_id =
+            crate::preferences::account_key(server.base.as_str(), &server.config.installation_id);
+        Ok(server)
+    }
+
     pub fn new(address: &str, config: ClientConfig) -> Result<Self> {
         ensure!(
             [

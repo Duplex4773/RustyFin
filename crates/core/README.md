@@ -17,7 +17,7 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 
 | Host input | Contract |
 | --- | --- |
-| Client identity | Pass the device name, durable installation ID and application version in `jellyfin::ClientConfig`. Pass the full server URL, including any reverse-proxy prefix. |
+| Client identity | Pass the device name, durable installation ID and application version in `jellyfin::ClientConfig`. Pass the full server URL, including any reverse-proxy prefix. Windows and Linux call `Server::new_for_sign_in` for a stable device session per address. Restore each saved account with its original device ID. |
 | Directories | Supply writable, app-private `preferences::StorageRoots { data, cache }`. Keep the data root across restarts. Use `Server::profile_path()` for preferences, track rules and downloads. |
 | Credentials | Implement `jellyfin::CredentialStore` using the platform vault. Persist the bytes from `Account::encode_for_vault` there and decode them on restore. Give views `Server::identity()` or `Account::profile()`. Both return token-free profile data. |
 | Execution | Run network calls, disk I/O and progress reports on worker threads. Use `session::ReportQueue` to deliver Started, Progress and Stopped in order. |

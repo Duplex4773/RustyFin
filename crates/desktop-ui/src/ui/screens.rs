@@ -2023,7 +2023,11 @@ impl Render for Library {
         .children(cover.and_then(|frame| self.cover_handoff(frame)))
         .when(!connecting, |d| d.child(self.top_navigation(w, cx)))
         .when(!connecting && self.is_offline(None), |d| {
-            let text = "Offline · Showing saved content";
+            let text = if self.offline.sign_in_required {
+                "Jellyfin rejected the saved sign-in · Showing saved content"
+            } else {
+                "Offline · Showing saved content"
+            };
             d.child(
                 div()
                     .flex_none()
@@ -2054,12 +2058,19 @@ impl Render for Library {
                                 ),
                             )
                             .child(
-                                pill("offline-reconnect", "Reconnect", Some(REFRESH), false)
-                                    .on_click(
-                                        cx.listener(|s, _, w, cx| {
-                                            s.retry_offline_connection(w, cx)
-                                        }),
-                                    ),
+                                pill(
+                                    "offline-reconnect",
+                                    if self.offline.sign_in_required {
+                                        "Sign in again"
+                                    } else {
+                                        "Reconnect"
+                                    },
+                                    Some(REFRESH),
+                                    false,
+                                )
+                                .on_click(
+                                    cx.listener(|s, _, w, cx| s.retry_offline_connection(w, cx)),
+                                ),
                             ),
                     ),
             )
