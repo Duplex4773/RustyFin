@@ -185,6 +185,7 @@ pub struct MpvSettings {
     pub normalize: bool,
     pub center: bool,
     pub shader: Shader,
+    pub rtx_video_hdr: bool,
     pub custom_shaders: Vec<PathBuf>,
     pub subtitle: SubtitleStyle,
 }

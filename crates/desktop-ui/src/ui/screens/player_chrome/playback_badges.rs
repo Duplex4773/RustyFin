@@ -117,12 +117,16 @@ fn formats(p: &Player) -> Formats {
         .find(|s| s.kind == "Video" && !s.is_attached_pic);
     let video = p.status.video_format;
     let size = resolution(video, track, delivery);
-    let range = dynamic_range(
-        &request.route,
-        video,
-        track,
-        p.compositor_manages_video_colour(),
-    );
+    let range = if p.status.rtx_hdr_active {
+        Some("HDR")
+    } else {
+        dynamic_range(
+            &request.route,
+            video,
+            track,
+            p.compositor_manages_video_colour(),
+        )
+    };
     Formats {
         delivery,
         source_size: resolution(VideoFormat::default(), track, Delivery::Direct),
@@ -163,6 +167,9 @@ pub(in crate::ui::screens) fn detail_rows(p: &Player) -> Vec<(&'static str, Stri
             .to_owned(),
         ),
     ];
+    if p.status.rtx_hdr_active {
+        rows.push(("Enhancement", "NVIDIA RTX Video HDR".into()));
+    }
     if let Some(reason) = p.opening_request.transcode_reason_label() {
         rows.push(("Reason", reason.to_owned()));
     }

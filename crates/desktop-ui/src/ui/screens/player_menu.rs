@@ -184,7 +184,7 @@ fn readout(name: &str, value: impl Into<String>) -> Div {
         .gap_3()
         .child(
             label(name.to_owned(), 13., SECONDARY)
-                .w(px(82.))
+                .w(rems(7.25))
                 .flex_none(),
         )
         .child(label(value, 14., TEXT).min_w_0().flex_1())
@@ -1207,6 +1207,24 @@ impl Library {
                 }
             };
             rows.push(rtx_row.into_any_element());
+            #[cfg(windows)]
+            {
+                let hdr = match p.hdr_switch() {
+                    Ok(on) => action_row("rtx-video-hdr", "RTX Video HDR", None, Some(on))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(player) = s.player.as_mut() {
+                                s.controls.warning = player
+                                    .toggle_rtx_hdr()
+                                    .err()
+                                    .map(|err| format!("{err:#}"))
+                                    .unwrap_or_default();
+                                cx.notify();
+                            }
+                        })),
+                    Err(reason) => unavailable_shader_row("rtx-video-hdr", "RTX Video HDR", reason),
+                };
+                rows.push(hdr.into_any_element());
+            }
         }
         for (i, shader) in Shader::PRESETS.iter().cloned().chain(custom).enumerate() {
             let id = ("player-shader", i);

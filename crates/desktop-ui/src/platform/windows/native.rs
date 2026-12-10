@@ -481,6 +481,7 @@ impl Native {
                 ready: self.started && self.video_presented,
                 video_presented: self.video_presented,
                 video_format: self.video_format,
+                rtx_hdr_active: false,
                 position,
                 duration: self.engine.GetDuration(),
                 buffered_end,

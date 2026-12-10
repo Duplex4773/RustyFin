@@ -60,6 +60,53 @@ fn advanced_color(
     );
     Ok(info)
 }
+/// Cache the display target, then poll only its inexpensive Windows HDR state.
+#[derive(Default)]
+pub(super) struct PlaybackHdrDisplay {
+    monitor: usize,
+    target: Option<windows::Win32::Devices::Display::DISPLAYCONFIG_DEVICE_INFO_HEADER>,
+    checked: Option<std::time::Instant>,
+    active: bool,
+}
+
+impl PlaybackHdrDisplay {
+    pub(super) fn hdr_active(&self) -> bool {
+        self.active
+    }
+
+    pub(super) fn active(&mut self, hwnd: HWND) -> bool {
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) }.0 as usize;
+        if self.monitor != monitor {
+            *self = Self {
+                monitor,
+                ..Self::default()
+            };
+        }
+        if monitor == 0 || self.checked.is_some_and(|t| t.elapsed().as_secs() < 1) {
+            return self.active;
+        }
+        self.checked = Some(std::time::Instant::now());
+        let info = if let Some(header) = self.target {
+            let mut info = AdvancedColorInfo {
+                header,
+                ..Default::default()
+            };
+            let code = unsafe {
+                windows::Win32::Devices::Display::DisplayConfigGetDeviceInfo(&mut info.header)
+            };
+            (code == 0).then_some(info)
+        } else {
+            display_path(hwnd)
+                .ok()
+                .and_then(|p| p.Target().ok())
+                .and_then(|t| advanced_color(&t).ok())
+        };
+        self.target = info.as_ref().map(|i| i.header);
+        self.active = info.is_some_and(|i| i.active_mode == 2);
+        self.active
+    }
+}
+
 fn color_settings(info: &AdvancedColorInfo) -> String {
     let user = if info.flags & (1 << 5) != 0 {
         "on"

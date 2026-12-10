@@ -25,6 +25,10 @@ pub struct Mpv {
     #[cfg(target_os = "linux")]
     video: Option<video::Video>,
     client: Option<Client>,
+    #[cfg(windows)]
+    hdr_display: Option<super::display::PlaybackHdrDisplay>,
+    #[cfg(windows)]
+    hdr_requested: bool,
     #[cfg(target_os = "linux")]
     direct: Option<DirectWayland>,
     #[cfg(target_os = "linux")]
@@ -97,7 +101,19 @@ impl Mpv {
             settings.scaling = crate::preferences::ScalingQuality::Standard;
         }
         #[cfg(windows)]
-        let mut renderer_options = windows_options(request, hwnd);
+        let eligible_hdr = !request.audio_only
+            && request.route == crate::jellyfin::Route::Mpv
+            && request
+                .source
+                .media_streams
+                .iter()
+                .flatten()
+                .find(|stream| stream.kind == "Video" && !stream.is_attached_pic)
+                .and_then(|stream| stream.range())
+                .as_deref()
+                == Some("SDR");
+        #[cfg(windows)]
+        let mut renderer_options = windows_options(request, hwnd, eligible_hdr);
         #[cfg(target_os = "linux")]
         let mut renderer_options = if request.audio_only {
             vec![("vo".into(), "null".into())]
@@ -241,6 +257,10 @@ impl Mpv {
             #[cfg(target_os = "linux")]
             video,
             client: Some(client),
+            #[cfg(windows)]
+            hdr_display: eligible_hdr.then(Default::default),
+            #[cfg(windows)]
+            hdr_requested: eligible_hdr && settings.rtx_video_hdr,
             #[cfg(target_os = "linux")]
             direct,
             #[cfg(target_os = "linux")]
@@ -267,6 +287,36 @@ impl Mpv {
         }
         Ok(player)
     }
+    #[cfg(windows)]
+    pub(super) fn update_hdr_display(&mut self, hwnd: windows::Win32::Foundation::HWND) {
+        if let Some(display) = &mut self.hdr_display {
+            let display_active = display.active(hwnd);
+            let enable = self.hdr_requested && display_active;
+            self.set_rtx_hdr_display(enable);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn hdr_switch(&self) -> Result<bool, &'static str> {
+        let display = self
+            .hdr_display
+            .as_ref()
+            .ok_or("RTX Video HDR requires an SDR source playing directly through mpv.")?;
+        if !display.hdr_active() {
+            return Err("Turn on HDR on the playback display to use RTX Video HDR.");
+        }
+        self.rtx_hdr_support()?;
+        Ok(self.hdr_requested)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn toggle_hdr(&mut self, hwnd: windows::Win32::Foundation::HWND) -> Result<()> {
+        self.update_hdr_display(hwnd);
+        self.hdr_requested = !self.hdr_switch().map_err(anyhow::Error::msg)?;
+        self.update_hdr_display(hwnd);
+        Ok(())
+    }
+
     pub fn audio_device(&self, id: Option<&str>) -> Result<()> {
         Client::audio_device(self, &super::endpoints::mpv_name(id))
     }
@@ -537,6 +587,7 @@ fn dolby_rendering(request: &PlayRequest) -> video::DolbyRendering {
 fn windows_options(
     request: &PlayRequest,
     hwnd: windows::Win32::Foundation::HWND,
+    rtx_hdr: bool,
 ) -> Vec<(String, String)> {
     use crate::jellyfin::Route;
     let mut options = vec![("wid".into(), (hwnd.0 as usize).to_string())];
@@ -557,7 +608,11 @@ fn windows_options(
         set("gpu-shader-cache", "yes");
         set(
             "target-colorspace-hint",
-            if base || sdr { "yes" } else { "auto" },
+            if base || sdr || rtx_hdr {
+                "yes"
+            } else {
+                "auto"
+            },
         );
         set("target-contrast", "inf");
         set("tone-mapping", "auto");
@@ -574,9 +629,13 @@ fn windows_options(
             set("target-prim", "bt.709");
             set("target-gamut", "bt.709");
             set("d3d11-output-csp", "srgb");
-        } else if base {
+        } else if base || rtx_hdr {
             set("target-colorspace-hint-mode", "source");
         }
     }
     options
 }
+
+#[cfg(all(windows, test))]
+#[path = "../platform/windows/rtx_playback_test.rs"]
+mod rtx_playback_test;

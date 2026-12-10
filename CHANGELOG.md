@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.126 - 2026-12-10
+
+- Toggle RTX Video HDR for the current video from the Windows player’s Shaders menu. Give Playback details labels enough room and reset the panel scroll position when reopened.
+
 ## 0.1.125 - 2026-12-10
 
 - Show a dismissible controller guide on Windows when a DualSense or Xbox controller connects. Both button layouts are available in Settings under Playback → Controls.
@@ -9,6 +13,10 @@ Entries are grouped by development build, newest first. Builds tested locally an
 ## 0.1.124 - 2026-12-09
 
 - Navigate the Windows desktop app with a native PlayStation 5 DualSense over Bluetooth. Cross selects, Circle goes back, and the D-pad or left stick moves focus.
+
+## 0.1.123 - 2026-12-09
+
+- Add optional NVIDIA RTX Video HDR for SDR playback on Windows HDR displays. It can run alongside RTX Video Super Resolution.
 
 ## 0.1.122 - 2026-12-09
 

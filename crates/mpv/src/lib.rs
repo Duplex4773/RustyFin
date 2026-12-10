@@ -14,6 +14,7 @@ pub struct Status {
     pub ready: bool,
     pub video_presented: bool,
     pub video_format: VideoFormat,
+    pub rtx_hdr_active: bool,
     pub paused: bool,
     pub buffering: bool,
     pub seeking: bool,
@@ -44,7 +45,7 @@ pub use commands::NumericProperty;
 pub use metrics::Metric;
 use metrics::Metrics;
 use observed::{NativeTrack, ObservedPlayback};
-use rtx::RtxVsr;
+use rtx::RtxVideo;
 
 type Handle = *mut c_void;
 type SetOption = unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int;
@@ -321,7 +322,7 @@ pub struct Mpv {
     shader_probe_at: Instant,
     shader_probe_pending: bool,
     metrics: Metrics,
-    rtx: RtxVsr,
+    rtx: RtxVideo,
     profile7: bool,
     fel: Option<FelProbe>,
     selection: Option<(Option<i32>, Option<i32>, Option<url::Url>)>,
@@ -472,7 +473,7 @@ impl Mpv {
                 shader_probe_at: Instant::now(),
                 shader_probe_pending: false,
                 metrics: Metrics::default(),
-                rtx: RtxVsr::default(),
+                rtx: RtxVideo::default(),
                 profile7: output.profile7_fel.is_some(),
                 fel: (output.profile7_fel == Some(true)).then(FelProbe::default),
                 selection: Some((
@@ -835,7 +836,9 @@ impl Mpv {
         };
         if self.shader == Shader::RtxVsr && shader != Shader::RtxVsr {
             self.remove_rtx_filter()?;
-            unsafe { (self.request_log)(self.handle.as_ptr(), c"warn".as_ptr()) };
+            if !self.rtx.hdr_display {
+                unsafe { (self.request_log)(self.handle.as_ptr(), c"warn".as_ptr()) };
+            }
         }
         // Set a real list so semicolons and other legal Windows filename characters
         // are passed unchanged. An empty array clears the shaders in one operation.
@@ -1285,6 +1288,7 @@ impl Mpv {
                 && video_ready,
             video_presented: self.video_presented && video_ready,
             video_format: self.video_format,
+            rtx_hdr_active: self.rtx_hdr_active(),
             position: self.number(c"time-pos"),
             duration: self.number(c"duration"),
             buffered_end: self.number(c"demuxer-cache-time"),

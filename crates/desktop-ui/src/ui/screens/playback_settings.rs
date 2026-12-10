@@ -232,6 +232,13 @@ impl Library {
                 cx,
             ))
             .child(self.preference_toggle(
+                "Automatically apply RTX Video HDR",
+                "Enhance SDR video when Windows HDR is active on the playback display. Requires an NVIDIA RTX GPU. Applies to the next video.",
+                self.prefs.video.mpv.rtx_video_hdr,
+                |s| &mut s.video.mpv.rtx_video_hdr,
+                cx,
+            ))
+            .child(self.preference_toggle(
                 "Use Windows Dolby Vision output",
                 "Use the Windows renderer for compatible profiles in HDR. Profile 7 FEL uses mpv.",
                 self.prefs.video.windows_dolby,

@@ -646,6 +646,8 @@ impl Player {
         }
         let mut s = match &mut self.engine {
             Engine::Mpv(p) => {
+                #[cfg(windows)]
+                p.update_hdr_display(self.surface.0);
                 let status =
                     p.poll((self.panel_open || self.performance.enabled) && !self.audio_only)?;
                 if self.performance.enabled && status.ready && !status.ended {
@@ -904,6 +906,22 @@ impl Player {
             _ => Err("RTX Video Super Resolution requires mpv video playback."),
         }
     }
+    #[cfg(windows)]
+    pub fn hdr_switch(&self) -> Result<bool, &'static str> {
+        match &self.engine {
+            Engine::Mpv(p) => p.hdr_switch(),
+            Engine::Native(_) => Err("RTX Video HDR requires mpv video playback."),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn toggle_rtx_hdr(&mut self) -> Result<()> {
+        match &mut self.engine {
+            Engine::Mpv(p) => p.toggle_hdr(self.surface.0),
+            Engine::Native(_) => anyhow::bail!("RTX Video HDR requires mpv video playback."),
+        }
+    }
+
     pub fn set_shader(&mut self, shader: Shader) -> Result<()> {
         match &mut self.engine {
             Engine::Mpv(p) if !self.audio_only && !p.supports_shaders() => {

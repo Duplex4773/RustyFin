@@ -286,6 +286,7 @@ impl Library {
             }
             self.enter_player_menu(page, cx);
             if !already_open {
+                self.menu_focus.scroll.set_offset(Point::default());
                 self.controls.menu_page_motion = None;
                 self.controls.menu_closing = None;
                 self.controls.menu_revealed_at =

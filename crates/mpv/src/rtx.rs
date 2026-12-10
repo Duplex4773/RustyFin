@@ -3,11 +3,37 @@ use super::*;
 const FILTER: &str = "@rustyfin-rtx";
 const UNSUPPORTED: &str = "RTX Video Super Resolution is not supported on the GPU mpv is using.";
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct Filter {
+    scale: Option<u16>,
+    hdr: bool,
+}
+
+impl Filter {
+    fn spec(self) -> Option<String> {
+        let mut options = Vec::new();
+        if let Some(scale) = self.scale {
+            options.push(format!(
+                "scale={:.2}:scaling-mode=nvidia",
+                f64::from(scale) / 100.
+            ));
+        }
+        if self.hdr {
+            options.push("nvidia-true-hdr=yes".into());
+        }
+        (!options.is_empty()).then(|| format!("{FILTER}:d3d11vpp={}", options.join(":")))
+    }
+}
+
 #[derive(Default)]
-pub(super) struct RtxVsr {
+pub(super) struct RtxVideo {
     gpu_supported: Option<bool>,
     rejected: Option<&'static str>,
-    filter_scale: Option<u16>,
+    installed: Filter,
+    pub(super) hdr_display: bool,
+    hdr_accepted: bool,
+    hdr_output_pq: bool,
+    hdr_rejected: bool,
     candidate: Option<u16>,
     last_check: Option<Instant>,
     driver_accepted: bool,
@@ -17,10 +43,46 @@ impl Mpv {
     pub(super) fn finish_rtx_log_probe(&self) {
         if self.rtx.gpu_supported.is_some()
             && self.shader != Shader::RtxVsr
+            && !self.rtx.hdr_display
             && (!self.hardware_video_required || self.hardware_video_seen)
         {
             // Changing the log level can clear pending decoder events during startup.
             unsafe { (self.request_log)(self.handle.as_ptr(), c"warn".as_ptr()) };
+        }
+    }
+
+    /// The host enables this only for eligible SDR sources on a verified HDR monitor.
+    #[cfg(windows)]
+    pub fn set_rtx_hdr_display(&mut self, active: bool) {
+        if self.rtx.hdr_display != active {
+            self.rtx.hdr_display = active;
+            self.rtx.hdr_rejected = false;
+            self.rtx.last_check = None;
+            if active {
+                unsafe { (self.request_log)(self.handle.as_ptr(), c"v".as_ptr()) };
+            } else {
+                self.finish_rtx_log_probe();
+            }
+        }
+    }
+
+    pub(super) fn rtx_hdr_active(&self) -> bool {
+        self.rtx.hdr_display
+            && self.rtx.installed.hdr
+            && self.rtx.hdr_accepted
+            && self.rtx.hdr_output_pq
+            && !self.rtx.hdr_rejected
+            && self.video_format.target == Some(Transfer::Pq)
+    }
+
+    #[cfg(windows)]
+    pub fn rtx_hdr_support(&self) -> Result<(), &'static str> {
+        match self.rtx.gpu_supported {
+            Some(true) => Ok(()),
+            Some(false) => {
+                Err("RTX Video HDR requires a supported NVIDIA RTX GPU using Direct3D 11.")
+            }
+            None => Err("Waiting for mpv to identify the playback GPU."),
         }
     }
 
@@ -44,7 +106,21 @@ impl Mpv {
             self.rtx.gpu_supported = Some(supported_device(device));
             self.finish_rtx_log_probe();
         }
-        if self.shader != Shader::RtxVsr || !prefix.ends_with(b"d3d11vpp") {
+        if !prefix.ends_with(b"d3d11vpp") {
+            return;
+        }
+        if self.rtx.installed.hdr && message.contains("NVIDIA RTX Video HDR") {
+            if message.contains("NVIDIA RTX Video HDR enabled") {
+                self.rtx.hdr_accepted = true;
+            } else if message.contains("not supported") || message.contains("Failed to enable") {
+                self.rtx.hdr_rejected = true;
+            }
+            return;
+        }
+        if self.rtx.installed.hdr && level < 30 && !message.contains("Super Resolution") {
+            self.rtx.hdr_rejected = true;
+        }
+        if self.rtx.installed.scale.is_none() {
             return;
         }
         if message.contains("NVIDIA RTX Super Resolution enabled") {
@@ -56,9 +132,11 @@ impl Mpv {
     }
 
     pub(super) fn remove_rtx_filter(&mut self) -> Result<()> {
-        if self.rtx.filter_scale.is_some() {
+        if self.rtx.installed != Filter::default() {
             self.run(&["vf", "remove", FILTER])?;
-            self.rtx.filter_scale = None;
+            self.rtx.installed = Filter::default();
+            self.rtx.hdr_output_pq = false;
+            self.rtx.hdr_accepted = false;
         }
         self.rtx.candidate = None;
         self.rtx.driver_accepted = false;
@@ -75,15 +153,14 @@ impl Mpv {
             self.rtx.gpu_supported = Some(false);
             self.finish_rtx_log_probe();
         }
-        if self.shader != Shader::RtxVsr {
+        let vsr = self.shader == Shader::RtxVsr;
+        if !vsr && !self.rtx.hdr_display && self.rtx.installed == Filter::default() {
             return;
         }
-        if self.rtx.gpu_supported.is_none() && self.number(c"osd-width") <= 0. {
-            return;
-        }
-        if let Err(reason) = self.rtx_support() {
-            let _ = self.remove_rtx_filter();
-            self.shader_status = ShaderStatus::RtxUnavailable(reason);
+        if self.rtx.gpu_supported != Some(true) {
+            if vsr && let Err(reason) = self.rtx_support() {
+                self.shader_status = ShaderStatus::RtxUnavailable(reason);
+            }
             return;
         }
         if self
@@ -104,15 +181,52 @@ impl Mpv {
             return;
         }
         let scale = rtx_scale(width, height, target_width, target_height);
-        if self.rtx.candidate.replace(scale) != Some(scale) && self.rtx.filter_scale.is_some() {
-            // Wait for the size to settle before rebuilding the video filter.
+        let hdr = self.rtx.hdr_display
+            && !self.rtx.hdr_rejected
+            && self.video_format.input == Some(Transfer::Sdr);
+        let wanted = Filter {
+            scale: (vsr && self.rtx.rejected.is_none() && scale > 100).then_some(scale),
+            hdr,
+        };
+        if self.rtx.candidate.replace(scale) != Some(scale)
+            && self.rtx.installed.scale.is_some()
+            && wanted.hdr == self.rtx.installed.hdr
+        {
             return;
         }
-        if scale <= 100 {
-            if let Err(error) = self.remove_rtx_filter() {
+        if self.rtx.installed != wanted {
+            if let Some(spec) = wanted.spec() {
+                // A labelled add replaces our existing filter without touching other filters.
+                if self.run(&["vf", "add", &spec]).is_err() {
+                    if wanted.hdr {
+                        self.rtx.hdr_rejected = true;
+                    } else {
+                        self.rtx.rejected =
+                            Some("This mpv build could not start its Direct3D 11 RTX filter.");
+                    }
+                    return;
+                }
+                self.rtx.installed = wanted;
+                self.rtx.hdr_output_pq = false;
+                self.rtx.hdr_accepted = false;
+                self.rtx.driver_accepted = false;
+                if vsr {
+                    self.shader_status = ShaderStatus::Checking;
+                }
+            } else if let Err(error) = self.remove_rtx_filter() {
                 self.shader_error = Some(format!("Could not remove the RTX filter. {error:#}"));
                 return;
             }
+        }
+        self.rtx.hdr_output_pq = self.rtx.installed.hdr
+            && self.rtx.hdr_accepted
+            && self.string_property(c"video-out-params/gamma").as_deref() == Some("pq");
+        if !vsr {
+            return;
+        }
+        if let Some(reason) = self.rtx.rejected {
+            self.shader_status = ShaderStatus::RtxUnavailable(reason);
+        } else if scale <= 100 {
             let display_scale = (target_width / width).min(target_height / height);
             self.shader_status = if display_scale > 1.
                 && (width.max(height) >= 3840. || width.min(height) >= 2160.)
@@ -124,22 +238,6 @@ impl Mpv {
                     required: 1.,
                 }
             };
-        } else if self.rtx.filter_scale != Some(scale) {
-            self.rtx.driver_accepted = false;
-            let filter = format!(
-                "{FILTER}:d3d11vpp=scale={:.2}:scaling-mode=nvidia",
-                f64::from(scale) / 100.
-            );
-            match self.run(&["vf", "add", &filter]) {
-                Ok(()) => {
-                    self.rtx.filter_scale = Some(scale);
-                    self.shader_status = ShaderStatus::Checking;
-                }
-                Err(_) => {
-                    self.rtx.rejected =
-                        Some("This mpv build could not start its Direct3D 11 RTX filter.");
-                }
-            }
         } else if self.number(c"video-out-params/w") > width
             && self.number(c"video-out-params/h") > height
         {
@@ -168,6 +266,25 @@ fn rtx_scale(width: f64, height: f64, target_width: f64, target_height: f64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_and_super_resolution_share_one_optional_video_processor() {
+        assert_eq!(Filter::default().spec(), None);
+        for (scale, hdr, expected) in [
+            (None, true, "nvidia-true-hdr=yes"),
+            (Some(150), false, "scale=1.50:scaling-mode=nvidia"),
+            (
+                Some(200),
+                true,
+                "scale=2.00:scaling-mode=nvidia:nvidia-true-hdr=yes",
+            ),
+        ] {
+            assert_eq!(
+                Filter { scale, hdr }.spec(),
+                Some(format!("{FILTER}:d3d11vpp={expected}"))
+            );
+        }
+    }
 
     #[test]
     fn rtx_requires_a_supported_renderer_adapter() {
