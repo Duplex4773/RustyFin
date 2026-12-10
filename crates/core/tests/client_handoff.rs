@@ -509,7 +509,7 @@ fn library_probe_distinguishes_a_closed_connection_from_http_and_decode_errors()
 #[test]
 fn lan_session_recovers_after_an_unreachable_remote_and_a_rejected_saved_login() -> Result<()> {
     use rustyfin_core::jellyfin::{
-        failure::{FailureKind, classify},
+        failure::LibraryProbe,
         federation::{HomeFeed, HomePayload},
     };
     let root = tempfile::tempdir()?;
@@ -519,11 +519,11 @@ fn lan_session_recovers_after_an_unreachable_remote_and_a_rejected_saved_login()
         .authenticate_by_name("west", "fixture-password")?;
     let remote_device = remote_login.device.clone();
     drop(remote);
-    let failed_remote = Server::restore(remote_login, config.clone())?
-        .libraries()
-        .err()
-        .unwrap();
-    assert_eq!(classify(&failed_remote), FailureKind::Connection);
+    let timeout = std::time::Duration::from_secs(4);
+    assert!(matches!(
+        Server::restore(remote_login, config.clone())?.probe_libraries(timeout),
+        LibraryProbe::Offline
+    ));
 
     let lan = Fixture::start()?;
     let address = lan.url("west");
@@ -531,11 +531,10 @@ fn lan_session_recovers_after_an_unreachable_remote_and_a_rejected_saved_login()
         "server": address, "device": "pre-upgrade-device", "user": "same-user", "token":"revoked",
     }))?)?;
     let profile = Server::restore(expired.clone(), config.clone())?.profile_path()?;
-    let rejected = Server::restore(expired, config.clone())?
-        .libraries()
-        .err()
-        .unwrap();
-    assert_eq!(classify(&rejected), FailureKind::Unauthorized);
+    assert!(matches!(
+        Server::restore(expired, config.clone())?.probe_libraries(timeout),
+        LibraryProbe::SignInRequired
+    ));
 
     let renewed = Server::new_for_sign_in(&address, config.clone())?
         .authenticate_by_name("west", "fixture-password")?;
@@ -547,7 +546,7 @@ fn lan_session_recovers_after_an_unreachable_remote_and_a_rejected_saved_login()
     assert_eq!(renewed.device, paired.device);
     let restored = Server::restore(renewed, config)?;
     assert_eq!(restored.profile_path()?, profile);
-    assert!(!restored.libraries()?.is_empty());
+    assert!(matches!(restored.probe_libraries(timeout), LibraryProbe::Online(libraries) if !libraries.is_empty()));
     let home = restored.home_items(
         HomeFeed::RecentTv,
         &Default::default(),

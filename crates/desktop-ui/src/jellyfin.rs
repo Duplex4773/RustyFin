@@ -258,14 +258,7 @@ impl PlayRequest {
     }
 
     pub fn transcode_reason_label(&self) -> Option<&'static str> {
-        Some(match self.transcode_reason? {
-            TranscodeReason::SelectedBitrate => "Selected bitrate limit",
-            TranscodeReason::RemoteBitrate => "Remote bitrate limit",
-            TranscodeReason::RemoteBuffering => "Buffering on the remote connection",
-            TranscodeReason::DisplayResolution => "Display resolution limit",
-            TranscodeReason::DirectPlayUnavailable => "Original unavailable for Direct Play",
-            TranscodeReason::DeviceCompatibility => "Device compatibility",
-        })
+        self.transcode_reason.map(TranscodeReason::label)
     }
 
     pub fn can_change_bitrate(&self) -> bool {

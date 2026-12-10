@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.132 - 2026-12-10
+
+- Share connection recovery, offline catalogs and saved-copy selection in rustyfin-core. Preserve existing desktop and Android cache reads.
+- Share remote quality decisions, playback format summaries, season progress and chapter preview fallback. Windows and Linux use them through the desktop UI. Android adoption is pending.
+
 ## 0.1.131 - 2026-12-10
 
 - When Jellyfin rejects a saved desktop session, Discover offers sign-in at the selected address and keeps downloaded items accessible. New LAN and remote sign-ins use separate device IDs.

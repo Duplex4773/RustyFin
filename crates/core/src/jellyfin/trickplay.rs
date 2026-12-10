@@ -102,6 +102,12 @@ impl Item {
         }
     }
 
+    /// Estimate a chapter still from the closest Trickplay tile for the selected edition.
+    pub fn chapter_tile(&self, index: usize, source: &str, target_width: u32) -> Option<Frame> {
+        let chapter = self.chapters.as_deref()?.get(index)?;
+        self.trickplay_frame(source, chapter.start_seconds(), target_width)
+    }
+
     pub fn trickplay_frame(&self, source: &str, seconds: f64, target_width: u32) -> Option<Frame> {
         let manifest = self.trickplay.as_ref()?;
         let versions = manifest
@@ -121,6 +127,30 @@ impl Item {
 }
 
 impl Server {
+    /// Retrieve a chapter image, falling back to a generated JPEG from Trickplay
+    /// when Jellyfin has no retrievable chapter still. Call only on an online worker.
+    pub fn chapter_preview_bytes(
+        &self,
+        item: &Item,
+        index: usize,
+        selected_source: Option<&str>,
+        target_width: u32,
+    ) -> Result<Option<Vec<u8>>> {
+        self.ensure_origin(item)?;
+        if let Some(art) = item.art(super::ArtKind::Chapter(index))
+            && let Ok(bytes) = self.artwork(&art)
+        {
+            return Ok(Some(bytes));
+        }
+        let Some(source) = item.detail_source(selected_source) else { return Ok(None) };
+        let Some(frame) = item.chapter_tile(index, &source.id, target_width) else { return Ok(None) };
+        let sheet = self.trickplay_sheet(&item.id, &source.id, frame.sheet)?;
+        let crop = frame.cropped(&sheet)?.to_image();
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85).encode_image(&crop)?;
+        Ok(Some(bytes))
+    }
+
     pub fn trickplay_sheet(&self, item: &str, source: &str, sheet: Sheet) -> Result<RgbImage> {
         let response = self
             .get(&[
@@ -151,7 +181,7 @@ impl Server {
 }
 
 impl Frame {
-    pub fn crop(&self, image: &RgbImage) -> Result<image::Frame> {
+    fn cropped<'a>(&self, image: &'a RgbImage) -> Result<image::SubImage<&'a RgbImage>> {
         ensure!(
             self.x
                 .checked_add(self.width)
@@ -164,7 +194,11 @@ impl Frame {
                     <= image.height(),
             "Missing cell in Trickplay sheet."
         );
-        let cropped = image::imageops::crop_imm(image, self.x, self.y, self.width, self.height);
+        Ok(image::imageops::crop_imm(image, self.x, self.y, self.width, self.height))
+    }
+
+    pub fn crop(&self, image: &RgbImage) -> Result<image::Frame> {
+        let cropped = self.cropped(image)?;
         let bgra = image::RgbaImage::from_fn(self.width, self.height, |x, y| {
             use image::GenericImageView;
             let [r, g, b] = cropped.get_pixel(x, y).0;

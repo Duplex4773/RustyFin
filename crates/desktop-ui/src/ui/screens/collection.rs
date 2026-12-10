@@ -132,10 +132,10 @@ impl Library {
                 let full = server.item(&item.id).unwrap_or(*item);
                 let page = server.collection_lineup(&full)?;
                 if let Ok(profile) = server.profile_path() {
-                    crate::ui::offline::remember_title(&profile, &full);
-                    crate::ui::offline::remember_page(
+                    rustyfin_core::jellyfin::catalog_cache::remember_title(&profile, &full);
+                    rustyfin_core::jellyfin::catalog_cache::remember_page(
                         &profile,
-                        &crate::ui::offline::children_key(&full.id, None),
+                        rustyfin_core::jellyfin::catalog_cache::View::Children { item: &full.id, season: None },
                         0,
                         &page,
                     );

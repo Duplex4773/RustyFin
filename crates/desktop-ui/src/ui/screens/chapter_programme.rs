@@ -1,5 +1,5 @@
 use super::*;
-use rustyfin_core::timeline::{chapter_at_ticks, seconds_from_ticks};
+use rustyfin_core::timeline::{chapter_at_ticks, chapter_progress, seconds_from_ticks};
 use std::ops::Range;
 
 fn visible_chapters(
@@ -14,10 +14,6 @@ fn visible_chapters(
     start..(start + count).min(len)
 }
 
-fn chapter_progress(position: u64, start: u64, end: Option<u64>) -> Option<f32> {
-    let duration = end?.checked_sub(start).filter(|n| *n > 0)?;
-    Some((position.saturating_sub(start).min(duration) as f64 / duration as f64) as f32)
-}
 
 impl Library {
     pub(in crate::ui) fn chapter_window(&self, item: &Item, w: &Window) -> Range<usize> {

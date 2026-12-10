@@ -88,6 +88,22 @@ Hosts can set `PlaybackLimits::detect_remote` to classify finite online video ev
 
 These APIs can be adopted one flow at a time. Each host owns scheduling, focus, rendering and permission prompts.
 
+
+### Connection recovery and offline catalog
+
+- Call `Server::probe_libraries` for the selected authenticated address. `LibraryProbe::Online` includes the libraries. `Offline` means the connection timed out, failed or returned a server error. Use `SignInRequired` to renew credentials at that address while keeping saved media accessible. `Failed` retains the error category, including permission errors. Only apply a result to the address that started the probe. The host schedules probes, saves successful sign-ins and activates accounts.
+- Use `jellyfin::catalog_cache` with the owning `Server::profile_path()` and `Server::identity().key()`. Cache library results with `remember_libraries`, prefill Browse with `cache_library` and record visited pages with `remember_page` and the appropriate `View`. Read using `cached_catalog` or `cached_page`. Results are bounded and restore the owning origin. For a paged phone UI, slice this local result and retain its total. The cache removes server media paths. It reads existing desktop and Android snapshots. Download address linking still comes from the authenticated server and user identity.
+- Use `Download::saved_copy` with `Download::list` and the requested title. `SavedEdition::Require` enforces an edition and `SavedEdition::Prefer` allows another local copy when needed. For a series or season, the shared order favours in-progress episodes, then unwatched episodes, then replays. `playable_on_disk` checks readiness and integrity for offline badges and playback.
+
+### Playback summaries and title progress
+
+- Feed `RemoteQuality::step_down` an eligible automatic-quality sample after the first decoded frame, plus the estimated source bitrate, active rendition cap and confirmed remote cap. It returns an optional lower preset from `BITRATE_LIMITS`. Prepare with `PlaybackPolicy::AdaptRemote`, `OriginalPlayback::media_choice` and the current `ResumeState`. Use `PlaybackPolicy::for_track_change` to retain negotiated quality during a track change. The host owns renderer replacement and ordered reports.
+- Use `playback_info::PlaybackSummary` with `Delivery`, the selected original `Source`, the renderer's `VideoFormat` and a host-confirmed `OutputColor`. Keep renderer dimensions and transfer separate from source metadata. Raw compositor output may be `Unreported`. The summary can describe the actual rendition and provide a `TranscodeReason` label. The UI provides the badge and menu.
+- Build season progress from `episodes::EpisodeProgress`. Use `spotlight_index` and `following_episodes` with the current episode page and an optional next page. Render at most three following episodes. The host controls focus, scroll jumps, spoiler previews and reduced motion.
+- `timeline::chapter_progress` expresses resume progress within a chapter. Use `Item::chapter_tile` with the selected edition when fetching or batching Trickplay sheets. For a synchronous image worker, `Server::chapter_preview_bytes` tries the Jellyfin still and then returns a JPEG from the matching Trickplay tile. Use cached artwork for offline requests.
+
+Windows and Linux consume these policies in the shared desktop code. The Android bridge can adopt them at its next shared pin update.
+
 ## GitHub Releases updater
 
 Use `updater::UpdateClient::check` on a worker with the installed application version and one explicit `UpdateTarget`. The client selects the highest matching stable public GitHub release above the installed version. It compares version components numerically, including the optional positive Android or Linux hotfix counter.

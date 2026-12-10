@@ -212,7 +212,7 @@ impl Library {
             let worker = cx.background_executor().spawn(async move {
                 let profile = server.profile_path().ok()?;
                 let owner = &server.identity()?.key;
-                super::offline::cached_catalog(&profile, &q, owner)
+                rustyfin_core::jellyfin::catalog_cache::cached_catalog(&profile, &q, owner)
             });
             wall.page_job = Some(cx.spawn_in(w, async move |view, cx| {
                 let page = worker.await;
@@ -262,9 +262,9 @@ impl Library {
                     source.catalog(&query, None, offset, LIBRARY_PAGE_SIZE)
                 }?;
                 if let Ok(profile) = source.profile_path() {
-                    super::offline::remember_page(
+                    rustyfin_core::jellyfin::catalog_cache::remember_page(
                         &profile,
-                        &super::offline::query_key(&query),
+                        rustyfin_core::jellyfin::catalog_cache::View::Catalog(&query),
                         offset,
                         &page,
                     );

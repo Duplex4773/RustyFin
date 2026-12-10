@@ -1,89 +1,11 @@
 use super::*;
-use crate::jellyfin::{Stream, formats::resolution_label};
-use rustyfin_mpv::{Transfer, VideoFormat};
+use rustyfin_core::playback_info::{Delivery, OutputColor, PlaybackSummary, VideoRange};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Delivery {
-    Direct,
-    Transcode,
-    Local,
-}
-
-impl Delivery {
-    fn for_session(server_transcode: bool, local: bool) -> Self {
-        if server_transcode {
-            Self::Transcode
-        } else if local {
-            Self::Local
-        } else {
-            Self::Direct
-        }
-    }
-
-    fn presentation(self) -> (&'static str, &'static str, u32) {
-        match self {
-            Self::Direct => ("Direct Play", "playback/direct", 0xccdfd8),
-            Self::Local => ("Local file", "playback/local", 0xd3d5dc),
-            Self::Transcode => ("Jellyfin transcode", "playback/transcode", 0xffce92),
-        }
-    }
-}
-
-fn resolution(video: VideoFormat, track: Option<&Stream>, delivery: Delivery) -> Option<String> {
-    // The negotiated HLS request retains the original edition's metadata and a maximum size.
-    // Neither describes the actual encoded dimensions of the rendition.
-    let track = track.filter(|_| delivery != Delivery::Transcode);
-    let interlaced = track.is_some_and(|t| t.is_interlaced == Some(true));
-    if video.width > 0 && video.height > 0 {
-        resolution_label(video.width, video.height, interlaced)
-    } else {
-        let track = track?;
-        resolution_label(
-            track.width.unwrap_or(0),
-            track.height.unwrap_or(0),
-            interlaced,
-        )
-    }
-}
-
-fn dynamic_range(
-    route: &Route,
-    video: VideoFormat,
-    track: Option<&Stream>,
-    compositor_managed: bool,
-) -> Option<&'static str> {
-    use Transfer::*;
-    if matches!(route, Route::Dolby(_) | Route::Mel81) {
-        return Some("DV");
-    }
-    if matches!(route, Route::ServerSdr) {
-        return Some("SDR");
-    }
-    if compositor_managed {
-        // Raw Wayland buffers have no RustyFin-controlled output transfer.
-        return None;
-    }
-    if matches!(route, Route::Sdr { .. }) || video.target == Some(Sdr) || video.input == Some(Sdr) {
-        return Some("SDR");
-    }
-    if video.target == Some(Hlg) {
-        return Some("HLG");
-    }
-    match route {
-        Route::DolbyHdr10Base | Route::FelHdr10 | Route::MelHdr10 => Some("HDR10"),
-        Route::MpvDolby | Route::MpvProfile7 { .. } => Some("HDR"),
-        Route::Mpv => {
-            let reported = track.and_then(Stream::range);
-            match (reported.as_deref(), video.target) {
-                (Some("SDR"), _) => Some("SDR"),
-                (Some("HDR10"), Some(Pq)) => Some("HDR10"),
-                // PQ alone cannot establish that HDR10+ dynamic metadata reached the display.
-                (_, Some(Pq)) => Some("HDR"),
-                // The source transfer alone cannot confirm an HDR output.
-                _ => None,
-            }
-        }
-        _ => None,
+fn delivery_presentation(delivery: Delivery) -> (&'static str, u32) {
+    match delivery {
+        Delivery::Direct => ("playback/direct", 0xccdfd8),
+        Delivery::Local => ("playback/local", 0xd3d5dc),
+        Delivery::Transcode => ("playback/transcode", 0xffce92),
     }
 }
 
@@ -97,81 +19,50 @@ fn badge(text: &str) -> Div {
         .border_color(rgba(0xffffff52))
 }
 
-struct Formats {
-    delivery: Delivery,
-    source_size: Option<String>,
-    source_range: Option<String>,
-    size: Option<String>,
-    range: Option<&'static str>,
-}
-
-fn formats(p: &Player) -> Formats {
+fn formats(p: &Player) -> PlaybackSummary {
     let request = &p.opening_request;
-    let delivery = Delivery::for_session(request.server_tone_mapped(), p.local_file);
-
-    let track = request
-        .source
-        .media_streams
-        .iter()
-        .flatten()
-        .find(|s| s.kind == "Video" && !s.is_attached_pic);
-    let video = p.status.video_format;
-    let size = resolution(video, track, delivery);
-    let range = if p.status.rtx_hdr_active {
-        Some("HDR")
+    let delivery = if request.server_tone_mapped() {
+        Delivery::Transcode
+    } else if p.local_file {
+        Delivery::Local
     } else {
-        dynamic_range(
-            &request.route,
-            video,
-            track,
-            p.compositor_manages_video_colour(),
-        )
+        Delivery::Direct
     };
-    Formats {
+    let color = match &request.route {
+        _ if p.status.rtx_hdr_active => OutputColor::Confirmed(VideoRange::Hdr),
+        Route::Dolby(_) | Route::Mel81 => OutputColor::Confirmed(VideoRange::DolbyVision),
+        _ if p.compositor_manages_video_colour() => OutputColor::Unreported,
+        Route::Sdr { .. } => OutputColor::Confirmed(VideoRange::Sdr),
+        Route::DolbyHdr10Base | Route::FelHdr10 | Route::MelHdr10 => {
+            OutputColor::RendererWithFallback(VideoRange::Hdr10)
+        }
+        Route::MpvDolby | Route::MpvProfile7 { .. } => {
+            OutputColor::RendererWithFallback(VideoRange::Hdr)
+        }
+        Route::Mpv => OutputColor::Renderer,
+        _ => OutputColor::Unreported,
+    };
+    PlaybackSummary::new(
+        &request.source,
+        p.status.video_format,
         delivery,
-        source_size: resolution(VideoFormat::default(), track, Delivery::Direct),
-        source_range: track.and_then(Stream::range),
-        size,
-        range,
-    }
-}
-
-fn format_label(size: Option<&str>, range: Option<&str>) -> String {
-    let range = range.map(|r| if r == "DV" { "Dolby Vision" } else { r });
-    let text = [size, range]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if text.is_empty() {
-        "Not reported".into()
-    } else {
-        text
-    }
+        color,
+        request.transcode_reason,
+    )
 }
 
 pub(in crate::ui::screens) fn detail_rows(p: &Player) -> Vec<(&'static str, String)> {
-    let f = formats(p);
-    let source = format_label(f.source_size.as_deref(), f.source_range.as_deref());
-    let actual = format_label(f.size.as_deref(), f.range);
+    let summary = formats(p);
     let mut rows = vec![
-        ("Source", source),
-        ("Playback", actual),
-        (
-            "Delivery",
-            match f.delivery {
-                Delivery::Direct => "Playing the original stream",
-                Delivery::Transcode => "Jellyfin is converting the stream",
-                Delivery::Local => "Playing the downloaded file",
-            }
-            .to_owned(),
-        ),
+        ("Source", summary.source.label()),
+        ("Playback", summary.playback.label()),
+        ("Delivery", summary.delivery.description().into()),
     ];
     if p.status.rtx_hdr_active {
         rows.push(("Enhancement", "NVIDIA RTX Video HDR".into()));
     }
-    if let Some(reason) = p.opening_request.transcode_reason_label() {
-        rows.push(("Reason", reason.to_owned()));
+    if let Some(reason) = summary.transcode_reason {
+        rows.push(("Reason", reason.label().into()));
     }
     rows
 }
@@ -183,23 +74,23 @@ pub(super) fn strip(
     cx: &mut Context<Library>,
 ) -> impl IntoElement {
     let request = &p.opening_request;
-    let Formats {
-        delivery,
-        size,
-        range,
-        source_range,
-        ..
-    } = formats(p);
-    let (method, glyph, tint) = delivery.presentation();
-    let mut details = vec![method.to_owned()];
-    details.extend(size.iter().cloned());
+    let summary = formats(p);
+    let delivery = summary.delivery;
+    let size = summary.playback.resolution.as_deref();
+    let range = summary.playback.range.as_deref();
+    let (glyph, tint) = delivery_presentation(delivery);
+    let mut details = vec![delivery.label().to_owned()];
+    details.extend(size.map(str::to_owned));
     if let Some(range) = range {
         details.push(if range == "DV" { "Dolby Vision" } else { range }.to_owned());
     }
-    if let Some(original) = source_range {
-        if range != Some(original.as_str()) {
-            details.push(format!("Source: {original}"));
-        }
+    if let Some(original) = summary
+        .source
+        .range
+        .as_deref()
+        .filter(|original| Some(*original) != range)
+    {
+        details.push(format!("Source: {original}"));
     }
     if request.route.hdr10_base_layer() {
         details.push("Compatible HDR10 base layer".into());
@@ -225,7 +116,7 @@ pub(super) fn strip(
         .when(size.is_some() || range.is_some(), |d| {
             d.child(div().flex_none().w(px(1.)).h(px(12.)).bg(rgba(0xffffff38)))
         })
-        .children(size.as_deref().map(badge))
+        .children(size.map(badge))
         .children(range.map(badge));
     let row = row
         .id("playback-badges")
@@ -245,105 +136,4 @@ pub(super) fn strip(
     )
     .on_click(cx.listener(|s, _, w, cx| s.toggle_player_menu(PlayerMenu::PlaybackDetails, w, cx)))
     .tooltip(move |w, cx| player_tooltip(Tooltip::new(description.clone())).build(w, cx))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Delivery, Route, Stream, Transfer, VideoFormat, dynamic_range, resolution};
-
-    #[test]
-    fn rendition_size_uses_the_playing_stream() {
-        let mut track = Stream::default();
-        track.width = Some(3840);
-        track.height = Some(1600);
-        let video = VideoFormat {
-            width: 1920,
-            height: 800,
-            ..Default::default()
-        };
-        assert_eq!(
-            resolution(video, Some(&track), Delivery::Transcode).as_deref(),
-            Some("1080p")
-        );
-        assert_eq!(
-            resolution(Default::default(), Some(&track), Delivery::Transcode),
-            None
-        );
-        assert_eq!(
-            resolution(Default::default(), Some(&track), Delivery::Direct).as_deref(),
-            Some("4K")
-        );
-        assert_eq!(
-            resolution(video, None, Delivery::Local).as_deref(),
-            Some("1080p")
-        );
-    }
-
-    #[test]
-    fn range_follows_the_presentation_path() {
-        let v = VideoFormat::default();
-        let sdr = VideoFormat {
-            target: Some(Transfer::Sdr),
-            ..v
-        };
-        let mut plus = Stream::default();
-        plus.video_range_type = Some("HDR10PLUS".into());
-        assert_eq!(
-            dynamic_range(&Route::Dolby("dvhe.08".into()), v, None, false),
-            Some("DV")
-        );
-        assert_eq!(
-            dynamic_range(&Route::MpvProfile7 { fel: true }, v, None, false),
-            Some("HDR")
-        );
-        assert_eq!(
-            dynamic_range(&Route::MelHdr10, v, None, false),
-            Some("HDR10")
-        );
-        assert_eq!(
-            dynamic_range(&Route::MelHdr10, sdr, None, false),
-            Some("SDR")
-        );
-        assert_eq!(
-            dynamic_range(&Route::ServerSdr, v, Some(&plus), false),
-            Some("SDR")
-        );
-        assert_eq!(
-            dynamic_range(
-                &Route::Mpv,
-                VideoFormat {
-                    target: Some(Transfer::Pq),
-                    ..v
-                },
-                Some(&plus),
-                false
-            ),
-            Some("HDR")
-        );
-        assert_eq!(
-            dynamic_range(
-                &Route::Mpv,
-                VideoFormat {
-                    target: Some(Transfer::Hlg),
-                    ..v
-                },
-                None,
-                false
-            ),
-            Some("HLG")
-        );
-        assert_eq!(dynamic_range(&Route::Mpv, v, None, false), None);
-        assert_eq!(
-            dynamic_range(
-                &Route::Sdr {
-                    source: crate::jellyfin::HdrSource::Hdr,
-                    hdr_available: false
-                },
-                v,
-                None,
-                true
-            ),
-            None
-        );
-    }
 }

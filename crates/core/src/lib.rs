@@ -3,6 +3,7 @@ pub mod artwork_cache;
 pub mod buffering;
 pub mod downloads;
 pub mod jellyfin;
+pub mod playback_info;
 pub mod preferences;
 pub mod services;
 pub mod session;

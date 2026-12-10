@@ -57,6 +57,11 @@ impl Chapter {
     }
 }
 
+pub fn chapter_progress(position: u64, start: u64, end: Option<u64>) -> Option<f32> {
+    let duration = end?.checked_sub(start).filter(|n| *n > 0)?;
+    Some((position.saturating_sub(start).min(duration) as f64 / duration as f64) as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -62,6 +62,8 @@ Choose **Use username and password** to sign in directly. For Quick Connect, cho
 
 On Windows, Linux and Android, enter the Jellyfin address reachable from your device. For internet access, use the server’s HTTPS address, including its base path if configured. For example, `https://media.example.com/jellyfin`. When adding a home and a remote address, use **Add connection** to save both. Jellyfin must permit remote access for the account. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
 
+Windows and Linux use the [shared Rust policies](crates/core/README.md#shared-policies) for connection recovery, offline browsing, verified downloads and playback details. The same APIs are available to the Android bridge.
+
 ## Playback
 
 On Windows and Linux, **Settings → Video playback → Streaming and buffer → Maximum remote bitrate** limits online video on connections Jellyfin identifies as remote. The default is **Unlimited**. A source over the limit uses a Jellyfin transcode at or below the selected rate. Local network playback keeps its existing quality settings. A reverse proxy should forward the client IP to Jellyfin so the server can classify the connection. [Jellyfin reverse proxy configuration](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/)

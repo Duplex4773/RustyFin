@@ -23,6 +23,8 @@ Main / Windows owns the playback rules and offline policy in `rustyfin-core`, th
 
 The [playback and downloads handoff](crates/mpv/README.md) includes the API contract, test commands and fixture accounts. Run the two-account credits regression on each adoption that affects playback. For a renderer change, also run the real libmpv smoke and exercise the native surface on the target.
 
+The [shared policy guide](crates/core/README.md#shared-policies) covers per-address recovery, the offline catalog snapshot, verified downloads, adaptive bitrate, playback summaries and title progress. Adopt the shared rule in the host adapter and check the affected UI with the loopback Jellyfin fixture. Use a separate test profile and synthetic account.
+
 ## Requesting a shared change
 
 Bring the request to the Main / Windows chat, or link it to an issue or proposed patch in this repository. Include the following.

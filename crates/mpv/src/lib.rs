@@ -39,7 +39,7 @@ mod video_format;
 use diagnostics::RenderPasses;
 pub use diagnostics::{ShaderPass, ShaderStatus};
 use hardware_startup::HardwareStartup;
-pub use video_format::{Transfer, VideoFormat};
+pub use rustyfin_core::playback_info::{Transfer, VideoFormat};
 pub mod render;
 pub use commands::NumericProperty;
 pub use metrics::Metric;
@@ -701,7 +701,7 @@ impl Mpv {
             }
             check(initialize(handle.as_ptr())).context("Starting mpv")?;
             if !request.audio_only {
-                VideoFormat::observe(handle.as_ptr(), &player.render_lease.library)?;
+                video_format::observe(handle.as_ptr(), &player.render_lease.library)?;
             }
             if embedded {
                 player.observed = Some(ObservedPlayback::register(
@@ -1145,7 +1145,7 @@ impl Mpv {
                         }
                     }
                     EVENT_PROPERTY_CHANGE => {
-                        self.video_format.update(e);
+                        video_format::update(&mut self.video_format, e);
                         if let Some(observed) = &mut self.observed {
                             observed.property_changed(e);
                         }

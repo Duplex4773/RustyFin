@@ -1,5 +1,8 @@
 //! Renderer-independent buffered positions and read-ahead sizing.
-use std::time::{Duration, Instant};
+use std::{
+    num::NonZeroU32,
+    time::{Duration, Instant},
+};
 
 pub type BufferedRange = (f64, f64);
 
@@ -29,6 +32,35 @@ pub fn ahead_of(position: f64, ranges: &[BufferedRange]) -> Option<f64> {
         .find_map(|&(start, end)| (start <= position && position <= end).then_some(end - position))
 }
 
+/// Shared total bitrate choices, in bits per second, from highest to lowest.
+pub const BITRATE_LIMITS: [u32; 8] = [
+    20_000_000, 12_000_000, 8_000_000, 5_000_000, 3_000_000, 2_000_000, 1_000_000, 500_000,
+];
+
+/// The next preset at least 25% below the effective current bitrate.
+pub fn remote_step_limit(baseline: u64, remote_cap: Option<NonZeroU32>) -> Option<NonZeroU32> {
+    let ceiling = baseline.saturating_mul(3) / 4;
+    BITRATE_LIMITS
+        .iter()
+        .copied()
+        .find(|&rate| u64::from(rate) <= ceiling && remote_cap.is_none_or(|cap| rate <= cap.get()))
+        .and_then(NonZeroU32::new)
+}
+
+/// A host reports timings from its active renderer. Set `eligible` only for
+/// automatic quality on a confirmed remote, seekable stream after the first frame.
+#[derive(Clone, Copy)]
+pub struct RemoteQualitySample {
+    pub now: Instant,
+    pub opened_at: Instant,
+    pub position: f64,
+    pub duration: f64,
+    pub eligible: bool,
+    pub paused: bool,
+    pub seeking: bool,
+    pub buffering: bool,
+}
+
 /// Evidence for a single bitrate reduction during a title. Feed only confirmed
 /// cache stalls after playback starts. Reset the sample window on user pauses
 /// and seeks so the deliberate interruption does not count as buffering.
@@ -51,6 +83,35 @@ impl RemoteQuality {
     pub fn after_seek(&mut self, now: Instant) {
         self.reset_samples();
         self.ignore_until = Some(now + Duration::from_secs(3));
+    }
+
+    /// Choose a single automatic bitrate reduction using confirmed playback stalls.
+    pub fn step_down(
+        &mut self,
+        sample: RemoteQualitySample,
+        source_bitrate: Option<u64>,
+        active_cap: Option<NonZeroU32>,
+        remote_cap: Option<NonZeroU32>,
+    ) -> Option<NonZeroU32> {
+        if sample.seeking {
+            self.after_seek(sample.now);
+        }
+        if !sample.eligible
+            || sample.paused
+            || sample.seeking
+            || sample.now.saturating_duration_since(sample.opened_at) < Duration::from_secs(4)
+            || (sample.duration > 0. && sample.duration - sample.position < 5.)
+        {
+            self.reset_samples();
+            return None;
+        }
+        let baseline = source_bitrate
+            .filter(|&rate| rate > 0)
+            .into_iter()
+            .chain(active_cap.map(|cap| u64::from(cap.get())))
+            .min()?;
+        let target = remote_step_limit(baseline, remote_cap)?;
+        self.observe(sample.now, sample.buffering).then_some(target)
     }
 
     /// Returns true once, after six seconds of stalls within a thirty-second window.
@@ -129,6 +190,56 @@ impl MpvBufferBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn step_down_observes_playback_and_the_active_rendition_limit() {
+        let opened_at = Instant::now();
+        let sample = RemoteQualitySample {
+            opened_at,
+            now: opened_at,
+            position: 10.,
+            duration: 120.,
+            eligible: true,
+            paused: false,
+            seeking: false,
+            buffering: true,
+        };
+        let mut state = RemoteQuality::default();
+        let active = NonZeroU32::new(8_000_000);
+        let remote = NonZeroU32::new(5_000_000);
+        let observe = |state: &mut RemoteQuality, seconds: u64, base: RemoteQualitySample| {
+            state
+                .step_down(
+                    RemoteQualitySample {
+                        now: opened_at + Duration::from_secs(seconds),
+                        ..base
+                    },
+                    Some(20_000_000),
+                    active,
+                    remote,
+                )
+                .map(NonZeroU32::get)
+        };
+        for seconds in 0..6 {
+            assert_eq!(observe(&mut state, seconds, sample), None);
+        }
+        assert_eq!(
+            observe(
+                &mut state,
+                6,
+                RemoteQualitySample {
+                    seeking: true,
+                    ..sample
+                }
+            ),
+            None
+        );
+        for seconds in 7..15 {
+            assert_eq!(observe(&mut state, seconds, sample), None);
+        }
+        assert_eq!(observe(&mut state, 15, sample), Some(5_000_000));
+        assert_eq!(observe(&mut state, 16, sample), None);
+    }
 
     #[test]
     fn remote_quality_counts_confirmed_stalls_once_and_ignores_seek_and_stale_samples() {

@@ -212,3 +212,145 @@ impl Server {
         Ok(SeriesResume { target, location })
     }
 }
+
+/// A season segment's state, independent of layout and interaction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EpisodeProgress {
+    Watched,
+    InProgress(f32),
+    Unwatched,
+}
+
+impl EpisodeProgress {
+    pub fn from_item(episode: &Item) -> Self {
+        let user = episode.user_data.as_ref();
+        season_episode_fill(
+            user.and_then(|data| data.played) == Some(true),
+            episode.position(),
+            episode.run_time_ticks,
+            user.and_then(|data| data.played_percentage),
+        )
+    }
+
+    pub fn fraction(self) -> f32 {
+        match self {
+            Self::Watched => 1.,
+            Self::InProgress(fraction) => fraction,
+            Self::Unwatched => 0.,
+        }
+    }
+}
+
+fn season_episode_fill(
+    watched: bool,
+    position: u64,
+    runtime: Option<u64>,
+    percent: Option<f64>,
+) -> EpisodeProgress {
+    if watched {
+        return EpisodeProgress::Watched;
+    }
+    let ratio = match (position, runtime) {
+        (p, Some(n)) if p > 0 && n > 0 => p as f64 / n as f64,
+        _ => percent.filter(|v| v.is_finite()).unwrap_or(0.) / 100.,
+    };
+    if ratio > 0. || position > 0 {
+        EpisodeProgress::InProgress((ratio as f32).clamp(0.04, 0.96))
+    } else {
+        EpisodeProgress::Unwatched
+    }
+}
+
+pub const UPCOMING_EPISODES: usize = 3;
+
+/// Prefer the resume target in the current page, then the first unwatched
+/// episode the host can play. The host decides availability of local files.
+pub fn spotlight_index(
+    episodes: &[Item],
+    target: Option<&Item>,
+    can_play: impl Fn(&Item) -> bool,
+) -> Option<usize> {
+    let eligible = |ep: &Item| {
+        ep.playable()
+            && can_play(ep)
+            && ep.user_data.as_ref().and_then(|data| data.played) != Some(true)
+    };
+    target
+        .filter(|ep| eligible(ep))
+        .and_then(|target| {
+            episodes
+                .iter()
+                .position(|ep| ep.id == target.id && ep.origin == target.origin)
+        })
+        .or_else(|| episodes.iter().position(eligible))
+}
+
+pub fn following_episodes<'a>(
+    episodes: &'a [Item],
+    spotlight: usize,
+    next_page: &'a [Item],
+) -> impl Iterator<Item = &'a Item> {
+    episodes
+        .get(spotlight..)
+        .into_iter()
+        .flat_map(move |current| current.iter().skip(1).chain(next_page))
+        .take(UPCOMING_EPISODES)
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn episode_fill_distinguishes_finished_partial_and_future() {
+        assert_eq!(
+            season_episode_fill(true, 0, None, None),
+            EpisodeProgress::Watched
+        );
+        assert_eq!(
+            season_episode_fill(false, 0, Some(40), None),
+            EpisodeProgress::Unwatched
+        );
+        assert_eq!(
+            season_episode_fill(false, 10, Some(40), None).fraction(),
+            0.25
+        );
+        assert_eq!(
+            season_episode_fill(false, 0, None, Some(50.)).fraction(),
+            0.5
+        );
+        assert!(season_episode_fill(false, 40, Some(40), None).fraction() < 1.);
+    }
+
+    #[test]
+    fn spotlight_continues_into_next_page_and_stays_in_its_owner() {
+        let episode = |id: &str, owner: &str, watched: bool| {
+            let mut item: Item = serde_json::from_value(serde_json::json!({
+                "Id":id, "Name":id, "Type":"Episode", "UserData":{"Played":watched},
+            }))
+            .unwrap();
+            item.origin = Some(owner.into());
+            item
+        };
+        let page = [
+            episode("1", "east", true),
+            episode("2", "east", false),
+            episode("3", "east", false),
+        ];
+        let next_page = [
+            episode("4", "east", false),
+            episode("5", "east", false),
+            episode("6", "east", false),
+        ];
+        let target = episode("3", "west", false);
+        assert_eq!(spotlight_index(&page, Some(&target), |_| true), Some(1));
+        assert_eq!(spotlight_index(&page, Some(&page[2]), |_| true), Some(2));
+        assert_eq!(
+            following_episodes(&page, 1, &next_page)
+                .map(|ep| ep.id.as_str())
+                .collect::<Vec<_>>(),
+            ["3", "4", "5"]
+        );
+        assert!(following_episodes(&page, 4, &next_page).next().is_none());
+    }
+}

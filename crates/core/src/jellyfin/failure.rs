@@ -37,6 +37,12 @@ pub enum FailureKind {
     Other,
 }
 
+impl FailureKind {
+    fn unreachable(self) -> bool {
+        matches!(self, Self::Connection | Self::Timeout | Self::Server)
+    }
+}
+
 pub fn classify(error: &anyhow::Error) -> FailureKind {
     if let Some(account) = error.downcast_ref::<AccountFailure>() {
         return FailureKind::Account(*account);
@@ -55,5 +61,32 @@ pub fn classify(error: &anyhow::Error) -> FailureKind {
         // The connection can close after the request starts, before any HTTP status arrives.
         None if http.is_request() => FailureKind::Connection,
         _ => FailureKind::Other,
+    }
+}
+
+/// A completed library probe for the authenticated address. A rejected login
+/// requires fresh credentials while an unreachable server can use cached data.
+pub enum LibraryProbe {
+    Online(Vec<super::Item>),
+    Offline,
+    SignInRequired,
+    Failed(FailureKind),
+}
+
+/// An outage that can be recovered by using account-scoped cached content.
+pub fn unreachable(error: &anyhow::Error) -> bool {
+    classify(error).unreachable()
+}
+
+impl super::Server {
+    pub fn probe_libraries(&self, timeout: std::time::Duration) -> LibraryProbe {
+        match self.libraries_with_timeout(timeout) {
+            Ok(libraries) => LibraryProbe::Online(libraries),
+            Err(error) => match classify(&error) {
+                FailureKind::Unauthorized => LibraryProbe::SignInRequired,
+                kind if kind.unreachable() => LibraryProbe::Offline,
+                kind => LibraryProbe::Failed(kind),
+            },
+        }
     }
 }

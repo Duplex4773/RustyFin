@@ -229,6 +229,63 @@ pub enum LocalIntegrity {
     SizeMismatch { bytes: u64, expected: Option<u64> },
 }
 
+/// How an existing download may satisfy a requested edition.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum SavedEdition<'a> {
+    #[default]
+    Any,
+    Prefer(&'a str),
+    Require(&'a str),
+}
+
+impl Download {
+    pub fn playable_on_disk(&self, profile: &Path) -> bool {
+        !self.removed(profile) && matches!(self.integrity(profile), Ok(LocalIntegrity::Ready { .. }))
+    }
+
+    /// Match a title or its downloaded descendants. An owner restored by
+    /// `Download::list` refers to the active verified account address.
+    pub fn belongs_to(&self, title: &Item) -> bool {
+        let item = &self.item;
+        title.origin.as_ref().is_none_or(|owner| item.origin.as_ref() == Some(owner))
+            && (item.id == title.id
+                || (title.kind == "Series" && item.series_id.as_ref() == Some(&title.id))
+                || (title.kind == "Season" && item.season_id.as_ref() == Some(&title.id))
+                || (title.kind == "MusicAlbum" && item.album_id.as_ref() == Some(&title.id)))
+    }
+
+    /// Pick a valid local copy. For a group, prefer resuming an in-progress
+    /// entry, then watching the next entry, then replaying completed media.
+    pub fn saved_copy<'a>(
+        records: &'a [Self],
+        profile: &Path,
+        item: &Item,
+        edition: SavedEdition<'_>,
+    ) -> Option<&'a Self> {
+        records.iter().filter(|record| {
+            record.belongs_to(item)
+                && !matches!(edition, SavedEdition::Require(id) if record.source.id != id)
+                && record.playable_on_disk(profile)
+        }).min_by_key(|record| {
+            let progress = (record.item.id != item.id).then(|| {
+                record.item_with_progress(profile).unwrap_or_else(|_| record.item.clone())
+            });
+            let priority = match progress.as_ref() {
+                Some(entry) if entry.user_data.as_ref().and_then(|data| data.played) == Some(true) => 2,
+                Some(entry) if entry.position() == 0 => 1,
+                _ => 0,
+            };
+            (
+                matches!(edition, SavedEdition::Prefer(id) if record.source.id != id),
+                priority,
+                record.item.parent_index_number,
+                record.item.index_number,
+                record.transcode_codec().is_some(),
+            )
+        })
+    }
+}
+
 fn expected_bytes(received: u64, response_total: Option<u64>, source_size: Option<u64>) -> bool {
     received > 0
         && response_total.is_none_or(|total| total == received)
@@ -1361,4 +1418,30 @@ mod download_tests {
         item.can_download = Some(false);
         assert!(downloadable_source(&item, &choice).is_err());
     }
+    #[test]
+    fn saved_copy_matches_account_edition_and_complete_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("east");
+        let mut saved: Download = serde_json::from_value(serde_json::json!({
+            "item": serde_json::json!({"Id":"same", "Name":"East title", "Type":"Movie"}),
+            "source": {"Id": "cut", "Size": 4},
+            "format": "MKV",
+            "queued": 0,
+        }))
+        .unwrap();
+        saved.restore_owner(&profile);
+        let mut title = saved.item.clone();
+        let dir = saved.dir(&profile);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("original"), [0; 3]).unwrap();
+        let records = [saved];
+        assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Any).is_none());
+        fs::write(dir.join("original"), [0; 4]).unwrap();
+        assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Require("cut")).is_some());
+        assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Require("other")).is_none());
+        assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Prefer("other")).is_some());
+        title.origin = Some("west".into());
+        assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Any).is_none());
+    }
+
 }

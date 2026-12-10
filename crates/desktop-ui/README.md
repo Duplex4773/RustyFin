@@ -32,6 +32,8 @@ In a RustyFin worktree, merge the handoff SHA and build from the workspace root.
 
 For a separate Linux launcher, use a Git dependency with the full handoff SHA. Copy the root manifest's GPUI and gpui-pre patches into the consuming workspace. For a Git-based gpui-pre patch, point at the RustyFin repository and the same revision as the desktop crate. Cargo applies patches from the workspace root. Keep one Sonora GPUI revision in the resolved tree and commit the consumer lockfile. Package the root `assets/shaders` directory beside the executable as `shaders`, including its licenses, as the reference launcher's build script does.
 
+The desktop uses the [shared recovery and offline catalog APIs](../core/README.md#connection-recovery-and-offline-catalog) for both Windows and Linux. With the fixture, browse a movie and a season, open the player details badges, then switch from an unavailable address to a reachable one. Verify cached titles retain the correct owner and only a verified local copy is offered for offline playback.
+
 ## Playback fallback
 
 For finite online video, RustyFin checks the selected edition’s codec, profile, chroma, bit depth and dimensions against the client’s hardware decoders. A definitive rejection requests one Jellyfin SDR stream before opening the original file. A supported or uncertain result tries hardware Direct Play. libmpv’s hardware decoder failure can still trigger the server fallback. HTTP errors follow normal playback recovery. Windows checks the D3D11 device’s decoder support before opening native Dolby Vision and can try mpv if Media Foundation cannot play that route. The UI reports playback once video is ready.

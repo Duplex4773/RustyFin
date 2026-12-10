@@ -9,6 +9,7 @@ use url::Url;
 pub mod account;
 pub mod carousel;
 mod catalog;
+pub mod catalog_cache;
 pub mod catalog_pages;
 pub mod detail;
 mod discover_shelves;

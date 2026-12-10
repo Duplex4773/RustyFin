@@ -34,6 +34,26 @@ impl PlaybackPolicy {
         }
     }
 
+    /// Preserve an explicit quality choice on track changes, and keep the
+    /// current reason for SDR when the user is staying in the same edition.
+    pub fn for_track_change(
+        same_edition: bool,
+        manual_limit: Option<NonZeroU32>,
+        active_reason: Option<TranscodeReason>,
+        active_cap: Option<NonZeroU32>,
+    ) -> Self {
+        if let Some(limit) = manual_limit {
+            return Self::RequireCappedServerSdr(limit);
+        }
+        match active_reason.filter(|_| same_edition) {
+            Some(TranscodeReason::RemoteBuffering) => {
+                active_cap.map_or(Self::PreferOriginal, Self::AdaptRemote)
+            }
+            Some(_) => Self::RequireServerSdr,
+            None => Self::PreferOriginal,
+        }
+    }
+
     pub(super) fn requires_transcode(self) -> bool {
         matches!(
             self,

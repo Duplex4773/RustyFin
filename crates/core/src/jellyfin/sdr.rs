@@ -38,6 +38,19 @@ pub enum TranscodeReason {
     DeviceCompatibility,
 }
 
+impl TranscodeReason {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SelectedBitrate => "Selected bitrate limit",
+            Self::RemoteBitrate => "Remote bitrate limit",
+            Self::RemoteBuffering => "Buffering on the remote connection",
+            Self::DisplayResolution => "Display resolution limit",
+            Self::DirectPlayUnavailable => "Original unavailable for Direct Play",
+            Self::DeviceCompatibility => "Device compatibility",
+        }
+    }
+}
+
 /// The server's SDR stream and reporting session for the same item and edition.
 /// Renderer URLs carry credentials and must stay out of logs and views.
 pub struct SdrPlayback {
@@ -94,6 +107,15 @@ impl SdrPlayback {
 }
 
 impl OriginalPlayback {
+    /// Keep the edition and Jellyfin source indices when preparing a replacement.
+    pub fn media_choice(&self) -> MediaChoice {
+        MediaChoice {
+            source: Some(self.source.id.clone()),
+            audio: self.audio_index,
+            subtitle: Some(self.subtitle_index.unwrap_or(-1)),
+        }
+    }
+
     /// Whether a new finite, online video rendition can be requested for this session.
     pub fn can_request_server_sdr(&self) -> bool {
         self.seekable

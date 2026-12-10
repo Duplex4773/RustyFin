@@ -1378,7 +1378,7 @@ impl Library {
                     move || {
                         let mut full = server.item(&item.id)?;
                         if let Ok(path) = server.profile_path() {
-                            offline::remember_title(&path, &full);
+                            rustyfin_core::jellyfin::catalog_cache::remember_title(&path, &full);
                         }
                         full.showcase_source = item.showcase_source;
                         let mut choice = preferences::load(&preferences::item_path(
@@ -1453,17 +1453,17 @@ impl Library {
                             target.as_ref().filter(|_| hydrate),
                         )?;
                         if let Ok(path) = server.profile_path() {
-                            offline::remember_title(&path, &item);
-                            offline::remember_page(
+                            rustyfin_core::jellyfin::catalog_cache::remember_title(&path, &item);
+                            rustyfin_core::jellyfin::catalog_cache::remember_page(
                                 &path,
-                                &offline::children_key(&item.id, season.as_deref()),
+                                rustyfin_core::jellyfin::catalog_cache::View::Children { item: &item.id, season: season.as_deref() },
                                 start,
                                 &page,
                             );
                             if !seasons.is_empty() {
-                                offline::remember_page(
+                                rustyfin_core::jellyfin::catalog_cache::remember_page(
                                     &path,
-                                    &offline::seasons_key(&item.id),
+                                    rustyfin_core::jellyfin::catalog_cache::View::Seasons(&item.id),
                                     0,
                                     &Page {
                                         items: seasons.clone(),

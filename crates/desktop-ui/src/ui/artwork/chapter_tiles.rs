@@ -50,7 +50,6 @@ impl Library {
         if self.offline.owner_offline(Some(account)) {
             return None;
         }
-        let chapters = item.chapters.as_ref()?;
         let mut frames = Vec::new();
         for i in self.chapter_window(item, w) {
             if let Some(key) = item.art(ArtKind::Chapter(i)) {
@@ -62,7 +61,7 @@ impl Library {
                     continue;
                 }
             }
-            if let Some(frame) = item.trickplay_frame(&source.id, chapters[i].start_seconds(), 320)
+            if let Some(frame) = item.chapter_tile(i, &source.id, 320)
             {
                 frames.push((i, frame));
             }

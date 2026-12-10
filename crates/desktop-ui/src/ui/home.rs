@@ -473,7 +473,7 @@ impl Library {
             if !cancelled.load(std::sync::atomic::Ordering::Relaxed)
                 && let crate::jellyfin::federation::HomePayload::Items(items) = &result
             {
-                super::offline::remember_home_feed(&server, feed, items);
+                rustyfin_core::jellyfin::catalog_cache::remember_home_feed(&server, feed, items);
             }
             Ok(result)
         });

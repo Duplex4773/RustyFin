@@ -1,4 +1,7 @@
 use super::*;
+use rustyfin_core::jellyfin::episodes::{
+    EpisodeProgress, UPCOMING_EPISODES, following_episodes, spotlight_index,
+};
 use crate::jellyfin::Stream;
 
 use std::sync::Arc;
@@ -355,25 +358,6 @@ fn technical_specs(episode: &Item, display_name: String) -> Option<Div> {
     )
 }
 
-fn season_episode_fill(
-    watched: bool,
-    position: u64,
-    runtime: Option<u64>,
-    percent: Option<f64>,
-) -> f32 {
-    if watched {
-        return 1.;
-    }
-    let ratio = match (position, runtime) {
-        (p, Some(n)) if p > 0 && n > 0 => p as f64 / n as f64,
-        _ => percent.filter(|v| v.is_finite()).unwrap_or(0.) / 100.,
-    };
-    if ratio > 0. || position > 0 {
-        (ratio as f32).clamp(0.04, 0.96)
-    } else {
-        0.
-    }
-}
 
 impl Library {
     fn mask_episode(&self, ep: &Item) -> bool {
@@ -442,19 +426,12 @@ impl Library {
                     .unwrap_or_else(|| (index + 1).to_string()),
                 self.episode_display_name(ep)
             );
-            let watched = ep.user_data.as_ref().and_then(|d| d.played) == Some(true);
-            let fraction = season_episode_fill(
-                watched,
-                ep.position(),
-                ep.run_time_ticks,
-                ep.user_data.as_ref().and_then(|d| d.played_percentage),
-            );
-            let state = if watched {
-                "Watched"
-            } else if fraction > 0. {
-                "In progress"
-            } else {
-                "Unwatched"
+            let progress = EpisodeProgress::from_item(ep);
+            let fraction = progress.fraction();
+            let state = match progress {
+                EpisodeProgress::Watched => "Watched",
+                EpisodeProgress::InProgress(_) => "In progress",
+                EpisodeProgress::Unwatched => "Unwatched",
             };
             let name = format!("{title} · {state}");
             let handle = &handles[i];
@@ -865,17 +842,7 @@ impl Library {
     }
     fn spotlight_index(&self) -> Option<usize> {
         let episodes = &self.state.page.as_ref()?.items;
-        let eligible = |ep: &Item| {
-            ep.playable()
-                && self.can_play_title(ep)
-                && ep.user_data.as_ref().and_then(|d| d.played) != Some(true)
-        };
-        self.state
-            .series_target
-            .as_ref()
-            .filter(|ep| eligible(ep))
-            .and_then(|target| episodes.iter().position(|e| e.id == target.id))
-            .or_else(|| episodes.iter().position(eligible))
+        spotlight_index(episodes, self.state.series_target.as_ref(), |ep| self.can_play_title(ep))
     }
 
     pub(in crate::ui) fn load_next_episode_page(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -890,7 +857,7 @@ impl Library {
         };
         let page = self.state.page.as_ref().unwrap();
         let next = self.state.offset + page.items.len();
-        if page.items.len() - i > 3 || next >= page.total_record_count {
+        if page.items.len() - i > UPCOMING_EPISODES || next >= page.total_record_count {
             return;
         }
         let last = page.items.last().unwrap().id.clone();
@@ -920,7 +887,7 @@ impl Library {
                 let same_season = matches!(&s.state.screen, Screen::Detail(current, selected)
                     if current.id == id && current.origin == origin && *selected == selected_season);
                 if same_season && let Some((key, items)) = &mut s.state.next_episode_page && *key == last {
-                    *items = page.items.into_iter().take(3).collect();
+                    *items = page.items.into_iter().take(UPCOMING_EPISODES).collect();
                     s.load_artwork(w, cx);
                     cx.notify();
                 }
@@ -1271,18 +1238,11 @@ impl Library {
             .chain(episodes)
             .find_map(|ep| technical_specs(ep, self.episode_display_name(ep)));
         let spotlight = self.spotlight_episode();
-        let following: Vec<_> = spotlight
-            .into_iter()
-            .flat_map(|(i, _)| {
-                episodes[i + 1..].iter().chain(
-                    self.state
-                        .next_episode_page
-                        .iter()
-                        .flat_map(|(_, items)| items),
-                )
-            })
-            .take(3)
-            .collect();
+        let next_page = self.state.next_episode_page.as_ref().map(|(_, items)| items.as_slice())
+            .unwrap_or_default();
+        let following: Vec<_> = spotlight.into_iter().flat_map(|(i, _)| {
+            following_episodes(episodes, i, next_page)
+        }).collect();
         let placeholder = self.busy && page.is_none();
         let split = width >= 1200. && !following.is_empty();
         let compact = width < 720.;
@@ -1297,7 +1257,7 @@ impl Library {
         } else {
             width
         };
-        let slots = if split { following.len() } else { 3 };
+        let slots = if split { following.len() } else { UPCOMING_EPISODES };
         let card_width = if compact {
             rail_width
         } else {
@@ -1419,18 +1379,5 @@ impl Library {
                 .child(content)
                 .children(self.similar_section(w, cx)),
         )
-    }
-}
-
-#[cfg(test)]
-mod progress_tests {
-    use super::season_episode_fill as fill;
-    #[test]
-    fn episode_fill_distinguishes_finished_partial_and_future() {
-        assert_eq!(fill(true, 0, None, None), 1.);
-        assert_eq!(fill(false, 0, Some(40), None), 0.);
-        assert_eq!(fill(false, 10, Some(40), None), 0.25);
-        assert_eq!(fill(false, 0, None, Some(50.)), 0.5);
-        assert!(fill(false, 40, Some(40), None) < 1.);
     }
 }
