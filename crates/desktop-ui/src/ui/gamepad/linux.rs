@@ -143,7 +143,7 @@ pub(super) fn activate(name: &'static str, w: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{DOWN, Family, LEFT, RIGHT, UP, family, stick_directions};
 
     #[test]
     fn recognizes_linux_controller_ids_and_normalized_directions() {

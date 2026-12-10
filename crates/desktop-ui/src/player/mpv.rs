@@ -602,8 +602,7 @@ fn dolby_rendering_for_streams(streams: &[crate::jellyfin::Stream]) -> video::Do
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_dolby_tests {
-    use super::*;
-    use video::DolbyRendering::*;
+    use super::{dolby_rendering_for_streams, video::DolbyRendering::*};
 
     #[test]
     fn keeps_hdr10_base_eligible_and_routes_profile_eight_hlg_for_reshaping() {
