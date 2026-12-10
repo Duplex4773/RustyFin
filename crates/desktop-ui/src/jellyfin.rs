@@ -103,17 +103,9 @@ impl Route {
             Self::Mel81 => Some(Self::MelHdr10),
             Self::MpvProfile7 { .. } => Some(Self::FelHdr10),
             Self::Dolby(_) | Self::MpvDolby => {
-                let video = streams
-                    .iter()
-                    .find(|s| s.kind == "Video" && s.is_dolby_vision())?;
-                let hdr10 = video.dv_profile == Some(8)
-                    && match video.dv_bl_signal_compatibility_id {
-                        Some(id) => id == 1,
-                        None => video.video_range_type.as_deref().is_some_and(|range| {
-                            range.eq_ignore_ascii_case("DOVIWithHDR10")
-                                || range.eq_ignore_ascii_case("DOVIWithHDR10Plus")
-                        }),
-                    };
+                let dolby = hdr::VideoFacts::from_streams(streams).dolby?;
+                let hdr10 = dolby.profile() == Some(8)
+                    && dolby.base_layer() == Some(hdr::DolbyBaseLayer::Hdr10);
                 if hdr10 {
                     Some(Self::DolbyHdr10Base)
                 } else if self.native_profile().is_some() {

@@ -8,7 +8,7 @@ use crate::{
     },
     preferences::{self, Shader},
 };
-use rustyfin_core::session::SessionRules;
+use rustyfin_core::session::{SessionRules, StreamReplacement};
 use std::{collections::VecDeque, num::NonZeroU32};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -186,7 +186,7 @@ pub(super) struct Controls {
     pub warning: String,
     pub profile_notice: Option<(&'static str, Instant)>,
     pub remote_quality: rustyfin_core::buffering::RemoteQuality,
-    pub retry_failed_adaptation: bool,
+    pub stream_replacement: Option<PendingStreamReplacement>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,6 +211,23 @@ pub(super) struct Prepared {
     lyrics: Vec<crate::jellyfin::Lyric>,
     warning: String,
     preference_warning: Option<crate::jellyfin::PlaybackWarning>,
+}
+
+#[derive(Clone, Copy)]
+struct PlaybackAdjustmentState {
+    panel_open: bool,
+    menu: PlayerMenu,
+    speed: f64,
+    zoom: f64,
+    delay: f64,
+    subtitle_delay: f64,
+    subtitle_style: SubtitleStyleAdjustment,
+}
+
+pub(super) struct PendingStreamReplacement {
+    pub previous: StreamReplacement<Prepared>,
+    adjustments: PlaybackAdjustmentState,
+    track_choice: Option<MediaChoice>,
 }
 
 const PLAYBACK_POLICY: PlaybackPolicy = PlaybackPolicy::PreferOriginal;
@@ -336,9 +353,6 @@ impl Controls {
     ) -> Option<NonZeroU32> {
         let request = &player.opening_request;
         let status = &player.status;
-        if status.ready {
-            self.retry_failed_adaptation = false;
-        }
         self.remote_quality.step_down(
             RemoteQualitySample {
                 now: Instant::now(),
@@ -769,7 +783,6 @@ impl Library {
         self.controls.next_lookup_finished = false;
         self.controls.session = SessionRules::default();
         self.controls.remote_quality = Default::default();
-        self.controls.retry_failed_adaptation = false;
         self.controls.profile_notice = None;
     }
 
@@ -1395,12 +1408,9 @@ impl Library {
         ) else {
             return;
         };
-        if !player.status.ready {
+        if !player.status.ready || self.controls.stream_replacement.is_some() {
             return;
         }
-        let destination = server.clone();
-        let id = item.id.clone();
-        let origin = item.origin.clone();
         let prefs = self.prefs.clone();
         let output = crate::player::playback_output(w);
         let display_limit = crate::player::playback_display_limit(&prefs, w, cx);
@@ -1436,11 +1446,10 @@ impl Library {
                 ))
             },
             move |s, prepared, w, cx| {
-                let Some(p) = &s.player else { return Ok(()) };
                 if s.generation != generation {
                     return Ok(());
                 }
-                let mut prepared = match prepared {
+                let prepared = match prepared {
                     Ok(prepared) => prepared,
                     Err(error) => {
                         s.controls.warning = match change {
@@ -1451,55 +1460,153 @@ impl Library {
                         return Ok(());
                     }
                 };
-                prepared.request.restore_position(p.resume_state());
-                prepared.request.resume_checkpoint = p.opening_request.resume_checkpoint;
-                let open = p.panel_open;
-                let menu = s.controls.menu;
-                let (speed, zoom, delay, subtitle_delay) = (
-                    s.controls.speed,
-                    s.controls.zoom,
-                    s.controls.delay,
-                    s.controls.subtitle_delay,
-                );
-                let subtitle_style = s.controls.subtitle_style;
-                s.release_player();
-                s.controls.retry_failed_adaptation = matches!(change, StreamChange::Adaptive(_));
-                s.play_prepared(prepared, w, cx)?;
-                if let Some(p) = s.player.as_mut() {
-                    p.panel_open = open;
-                    s.controls.menu = menu;
-                    s.menu_focus.entering.set(open);
-                    if p.subtitle_delay(subtitle_delay).is_ok() { s.controls.subtitle_delay = subtitle_delay; }
-                    if p.subtitle_style(subtitle_style.size, subtitle_style.opacity).is_ok() {
-                        s.controls.subtitle_style = subtitle_style;
-                    }
-                    if matches!(change, StreamChange::Quality(_) | StreamChange::Adaptive(_)) {
-                        if p.speed(speed).is_ok() {
-                            s.controls.speed = speed;
-                        }
-                        if p.zoom(zoom).is_ok() {
-                            s.controls.zoom = zoom;
-                        }
-                        if p.audio_delay(delay).is_ok() {
-                            s.controls.delay = delay;
-                        }
-                        s.update_caption_height();
-                        return Ok(());
-                    }
-                    s.update_caption_height();
-                    preferences::save(
-                        &preferences::item_path(&destination.profile_path()?, &id),
-                        &choice,
-                    )?;
-                    s.formats.clear();
-                    if matches!(&s.state.screen, Screen::Detail(i, _) if i.id == id && i.origin == origin) {
-                        s.state.choice = choice;
-                    }
-                }
-                Ok(())
+                let track_choice = matches!(change, StreamChange::Tracks).then_some(choice);
+                s.begin_stream_replacement(prepared, track_choice, w, cx)
             },
         )
     }
+
+    fn begin_stream_replacement(
+        &mut self,
+        mut prepared: Prepared,
+        track_choice: Option<MediaChoice>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let (Some(player), Some(item)) = (&mut self.player, self.playing.clone()) else {
+            return Ok(());
+        };
+        let resume = player.resume_state();
+        let checkpoint = player.opening_request.resume_checkpoint;
+        prepared.request.restore_position(resume);
+        prepared.request.resume_checkpoint = checkpoint;
+        let adjustments = PlaybackAdjustmentState {
+            panel_open: player.panel_open,
+            menu: self.controls.menu,
+            speed: self.controls.speed,
+            zoom: self.controls.zoom,
+            delay: self.controls.delay,
+            subtitle_delay: self.controls.subtitle_delay,
+            subtitle_style: self.controls.subtitle_style,
+        };
+        let mut request = player.opening_request.clone();
+        request.restore_position(resume);
+        let reports = player.take_reports();
+        self.sync_native_subtitle_request(&mut request);
+        let previous = Prepared {
+            item,
+            request,
+            choice: self.controls.choice.clone(),
+            segments: self.controls.segments.clone(),
+            lyrics: self.controls.lyrics.clone(),
+            warning: String::new(),
+            preference_warning: None,
+        };
+        self.release_player();
+        self.controls.stream_replacement = Some(PendingStreamReplacement {
+            previous: StreamReplacement::new(previous, reports, resume, checkpoint, Instant::now()),
+            adjustments,
+            track_choice,
+        });
+        match self.play_prepared(prepared, w, cx) {
+            Ok(()) => Ok(()),
+            Err(_) if self.restore_stream_replacement(w, cx) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn apply_pending_stream_adjustments(&mut self) {
+        if let Some(pending) = &self.controls.stream_replacement {
+            self.apply_stream_adjustments(pending.adjustments);
+        }
+    }
+
+    fn apply_stream_adjustments(&mut self, adjustments: PlaybackAdjustmentState) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        player.panel_open = adjustments.panel_open;
+        self.controls.menu = adjustments.menu;
+        self.menu_focus.entering.set(adjustments.panel_open);
+        if player.speed(adjustments.speed).is_ok() {
+            self.controls.speed = adjustments.speed;
+        }
+        if player.zoom(adjustments.zoom).is_ok() {
+            self.controls.zoom = adjustments.zoom;
+        }
+        if player.audio_delay(adjustments.delay).is_ok() {
+            self.controls.delay = adjustments.delay;
+        }
+        if player.subtitle_delay(adjustments.subtitle_delay).is_ok() {
+            self.controls.subtitle_delay = adjustments.subtitle_delay;
+        }
+        let style = adjustments.subtitle_style;
+        if player.subtitle_style(style.size, style.opacity).is_ok() {
+            self.controls.subtitle_style = style;
+        }
+        self.update_caption_height();
+    }
+
+    pub(super) fn confirm_stream_replacement(&mut self) {
+        let Some(pending) = self.controls.stream_replacement.take() else {
+            return;
+        };
+        if let Some(stop) = pending.previous.finish_previous() {
+            crate::player::submit_report(stop);
+        }
+        if let Some(player) = self.player.as_mut() {
+            player.report_status();
+        }
+        if let Some(choice) = pending.track_choice
+            && let Some(item) = self.playing.clone()
+            && let Some(server) = self.source_server(item.origin.as_deref())
+        {
+            self.save_track_choice(choice, &server, &item);
+        }
+    }
+
+    pub(super) fn restore_stream_replacement(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pending) = self.controls.stream_replacement.take() else {
+            return false;
+        };
+        drop(self.player.take());
+        self.release_player();
+        let (mut previous, mut reports) = pending.previous.rollback();
+        let session = previous.request.session.clone();
+        let paused = previous.request.start_paused;
+        let position = previous
+            .request
+            .resume_checkpoint
+            .position(previous.request.resume);
+        previous.warning = "Could not switch streams. Restored the previous selection.".into();
+        if let Err(error) = self.play_prepared(previous, w, cx) {
+            self.message = format!("Could not reopen the previous stream. {error:#}");
+        }
+        if let Some(player) = self.player.as_mut()
+            && player.opening_request.session == session
+        {
+            player.restore_reports(reports);
+            self.apply_stream_adjustments(pending.adjustments);
+        } else if let Some(stop) = reports.finish(position, paused) {
+            crate::player::submit_report(stop);
+        }
+        true
+    }
+
+    pub(super) fn discard_stream_replacement(&mut self) -> bool {
+        let Some(pending) = self.controls.stream_replacement.take() else {
+            return false;
+        };
+        if let Some(stop) = pending.previous.finish_previous() {
+            crate::player::submit_report(stop);
+        }
+        true
+    }
+
     pub(super) fn play_queue(
         &mut self,
         library: Option<CatalogQuery>,

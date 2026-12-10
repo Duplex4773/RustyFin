@@ -25,6 +25,8 @@ The [playback and downloads handoff](crates/mpv/README.md) includes the API cont
 
 The [shared policy guide](crates/core/README.md#shared-policies) covers per-address recovery, the offline catalog snapshot, verified downloads, adaptive bitrate, playback summaries and title progress. Adopt the shared rule in the host adapter and check the affected UI with the loopback Jellyfin fixture. Use a separate test profile and synthetic account.
 
+For a stream replacement change, exercise a request that negotiates successfully but fails before presenting. Check that play resumes on the previous request with the same reporting session. For a successful replacement, verify the stop and start ordering. [Playback fixture and ownership](crates/mpv/README.md#fixture-and-checks)
+
 ## Requesting a shared change
 
 Bring the request to the Main / Windows chat, or link it to an issue or proposed patch in this repository. Include the following.

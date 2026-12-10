@@ -1,12 +1,16 @@
 use super::*;
-use crate::jellyfin::offline::{Download, DownloadQuality, LocalIntegrity, Transfer};
+use crate::jellyfin::offline::{Download, DownloadQuality, Transfer};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
 };
 
-use rustyfin_core::downloads::{self, Coordinator, SeriesDownloadPlan, SyncRule};
+pub(super) use rustyfin_core::downloads::activity::FileStatus as DownloadFile;
+use rustyfin_core::downloads::{
+    self, Coordinator, SeriesDownloadPlan, SyncRule,
+    activity::{ActivityHistory, TransferRate},
+};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum DownloadCategory {
@@ -32,39 +36,11 @@ impl DownloadCategory {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DownloadFile {
-    Complete(u64),
-    Queued,
-    Paused,
-    FolderUnavailable,
-    Incomplete,
-}
-
 #[derive(Default, PartialEq)]
 struct DownloadScan {
     titles: HashMap<String, usize>,
     files: HashMap<String, DownloadFile>,
     posters: HashMap<String, PathBuf>,
-}
-
-#[derive(Default)]
-struct TransferRate {
-    last: Option<(Instant, u64)>,
-    bytes_per_second: f64,
-}
-
-impl TransferRate {
-    fn sample(&mut self, now: Instant, bytes: u64) {
-        if let Some((before, count)) = self.last {
-            let elapsed = now.saturating_duration_since(before).as_secs_f64();
-            if elapsed > 0. {
-                self.bytes_per_second = bytes.saturating_sub(count) as f64 / elapsed;
-            }
-        }
-        // The first count can include bytes already on disk from a resumed transfer.
-        self.last = (bytes > 0).then_some((now, bytes));
-    }
 }
 
 const ACTIVITY_FILE: &str = "download-activity-cleared.json";
@@ -88,7 +64,7 @@ pub(super) struct Downloads {
     availability_job: Option<Task<()>>,
     pub activity_open: bool,
     pub(super) cancel_confirmation: Option<(String, u64)>,
-    cleared: HashMap<String, u64>,
+    cleared: ActivityHistory,
     rate: TransferRate,
 }
 
@@ -109,27 +85,22 @@ impl Downloads {
     }
 
     pub fn activity_cleared(&self, key: &str, download: &Download) -> bool {
-        self.cleared.get(key) == Some(&download.queued)
+        self.cleared.is_cleared(key, download)
     }
 
     pub fn rate_mb(&self) -> f64 {
-        self.rate.bytes_per_second / 1_000_000.
+        self.rate.bytes_per_second() / 1_000_000.
     }
 
     fn clear_completed(&mut self) -> Result<()> {
         let Some(profile) = &self.profile else {
             return Ok(());
         };
-        let mut cleared = HashMap::new();
-        for download in &self.records {
-            let key = download.storage_key();
-            if self.activity_cleared(&key, download)
-                || (matches!(self.file(&key), Some(DownloadFile::Complete(_)))
-                    && self.active.as_ref().is_none_or(|(id, _)| id != &key))
-            {
-                cleared.insert(key, download.queued);
-            }
-        }
+        let cleared = self.cleared.with_completed_cleared(
+            &self.records,
+            self.active.as_ref().map(|(key, _)| key.as_str()),
+            |key, _| self.file(key),
+        );
         preferences::save(&profile.join(ACTIVITY_FILE), &cleared)?;
         self.cleared = cleared;
         Ok(())
@@ -752,18 +723,8 @@ fn scan_downloads(records: &[Download], profile: &Path) -> DownloadScan {
     let mut scan = DownloadScan::default();
     let mut seen = HashSet::new();
     for record in records {
-        if record.removed(profile) {
+        let Some(file) = record.file_status(profile) else {
             continue;
-        }
-        let file = if !record.destination_available(profile) {
-            DownloadFile::FolderUnavailable
-        } else {
-            match record.integrity(profile) {
-                Ok(LocalIntegrity::Ready { bytes }) => DownloadFile::Complete(bytes),
-                Ok(LocalIntegrity::Missing) if record.paused(profile) => DownloadFile::Paused,
-                Ok(LocalIntegrity::Missing) => DownloadFile::Queued,
-                _ => DownloadFile::Incomplete,
-            }
         };
         scan.files.insert(record.storage_key(), file);
         if !matches!(file, DownloadFile::Complete(_)) || !seen.insert(&record.item.id) {
@@ -928,10 +889,10 @@ mod tests {
         let mut rate = TransferRate::default();
         rate.sample(t, 0);
         rate.sample(t + Duration::from_secs(1), 50_000_000);
-        assert_eq!(rate.bytes_per_second, 0.);
+        assert_eq!(rate.bytes_per_second(), 0.);
         rate.sample(t + Duration::from_secs(3), 56_000_000);
-        assert_eq!(rate.bytes_per_second, 3_000_000.);
+        assert_eq!(rate.bytes_per_second(), 3_000_000.);
         rate.sample(t + Duration::from_secs(4), 56_000_000);
-        assert_eq!(rate.bytes_per_second, 0.);
+        assert_eq!(rate.bytes_per_second(), 0.);
     }
 }

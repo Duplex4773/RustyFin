@@ -13,7 +13,10 @@ impl<'a> VideoFacts<'a> {
             dolby: None,
             all_ranges_known: true,
         };
-        for stream in streams.iter().filter(|stream| stream.kind == "Video") {
+        for stream in streams
+            .iter()
+            .filter(|stream| stream.kind == "Video" && !stream.is_attached_pic)
+        {
             facts.track_count += 1;
             if facts.dolby.is_none() && stream.is_dolby_vision() {
                 facts.dolby = Some(DolbyFacts { stream });
@@ -21,12 +24,55 @@ impl<'a> VideoFacts<'a> {
             facts.all_ranges_known &=
                 stream.video_range_type.as_deref().is_some_and(|range| {
                     !range.is_empty() && !range.eq_ignore_ascii_case("Unknown")
-                }) || matches!(
-                    stream.codec.as_deref(),
-                    Some("mpeg2video" | "mpeg4" | "vp8" | "vp9" | "vc1")
-                );
+                }) || standard_hdr(stream).is_some()
+                    || matches!(
+                        stream.codec.as_deref(),
+                        Some("mpeg2video" | "mpeg4" | "vp8" | "vp9" | "vc1")
+                    );
         }
         facts
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DolbyBaseLayer {
+    Hdr10,
+    Hlg,
+    Sdr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandardHdr {
+    Hdr10,
+    Hdr10Plus,
+    Hlg,
+}
+
+/// HDR format of an ordinary video track. The host checks codec and display support.
+pub fn standard_hdr(stream: &Stream) -> Option<StandardHdr> {
+    use StandardHdr::*;
+    if stream.is_dolby_vision() || stream.is_attached_pic || stream.kind != "Video" {
+        return None;
+    }
+    let range = stream
+        .video_range_type
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    match range.as_str() {
+        "HDR10" => Some(Hdr10),
+        "HDR10PLUS" | "HDR10+" => Some(Hdr10Plus),
+        "HLG" => Some(Hlg),
+        "" | "UNKNOWN" | "HDR"
+            if stream
+                .color_transfer
+                .as_deref()
+                .is_some_and(|transfer| transfer.eq_ignore_ascii_case("arib-std-b67")) =>
+        {
+            Some(Hlg)
+        }
+        _ => None,
     }
 }
 
@@ -39,29 +85,35 @@ impl DolbyFacts<'_> {
         self.stream.dv_profile
     }
 
-    /// Profiles with a base layer that a conventional HDR/SDR renderer can display.
-    pub fn has_standard_base_layer(&self) -> bool {
-        match self.profile() {
-            Some(7) => true,
-            Some(8) | None => match self.stream.dv_bl_signal_compatibility_id {
-                Some(id) => matches!(id, 1 | 2 | 4),
-                None => self
+    /// Transfer of a compatible base layer. An explicit compatibility ID
+    /// takes precedence over a server's free-form range tag.
+    pub fn base_layer(&self) -> Option<DolbyBaseLayer> {
+        use DolbyBaseLayer::*;
+        match (self.profile(), self.stream.dv_bl_signal_compatibility_id) {
+            (Some(7), _) => Some(Hdr10),
+            (Some(8) | None, Some(1)) => Some(Hdr10),
+            (Some(8) | None, Some(2)) => Some(Sdr),
+            (Some(8) | None, Some(4)) => Some(Hlg),
+            (Some(8) | None, None) => {
+                match self
                     .stream
                     .video_range_type
-                    .as_deref()
-                    .is_some_and(|range| {
-                        [
-                            "DOVIWithHDR10",
-                            "DOVIWithHDR10Plus",
-                            "DOVIWithHLG",
-                            "DOVIWithSDR",
-                        ]
-                        .iter()
-                        .any(|standard| range.eq_ignore_ascii_case(standard))
-                    }),
-            },
-            _ => false,
+                    .as_deref()?
+                    .to_ascii_uppercase()
+                    .as_str()
+                {
+                    "DOVIWITHHDR10" | "DOVIWITHHDR10PLUS" => Some(Hdr10),
+                    "DOVIWITHHLG" => Some(Hlg),
+                    "DOVIWITHSDR" => Some(Sdr),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
+    }
+
+    pub fn has_standard_base_layer(&self) -> bool {
+        self.base_layer().is_some()
     }
 
     pub fn codec(&self) -> String {
@@ -124,16 +176,18 @@ mod tests {
 
     #[test]
     fn only_standard_dolby_base_layers_can_use_legacy_tone_mapping() {
+        use DolbyBaseLayer::*;
         for (profile, compatibility, range, expected) in [
-            (5, Some(0), "DOVI", false),
-            (5, None, "DOVIWithHDR10", false),
-            (7, Some(6), "DOVIWithELHDR10", true),
-            (8, Some(1), "DOVIWithHDR10", true),
-            (8, Some(2), "DOVIWithSDR", true),
-            (8, Some(4), "DOVIWithHLG", true),
-            (8, Some(0), "DOVIWithHDR10", false),
-            (8, None, "DOVIWithHDR10Plus", true),
-            (8, None, "DOVI", false),
+            (5, Some(0), "DOVI", None),
+            (5, None, "DOVIWithHDR10", None),
+            (7, Some(6), "DOVIWithELHDR10", Some(Hdr10)),
+            (8, Some(1), "DOVIWithHDR10", Some(Hdr10)),
+            (8, Some(2), "DOVIWithHDR10", Some(Sdr)),
+            (8, Some(4), "DOVIWithHLG", Some(Hlg)),
+            (8, Some(0), "DOVIWithHDR10", None),
+            (8, None, "DOVIWithHDR10Plus", Some(Hdr10)),
+            (8, None, "DOVIWithHLG", Some(Hlg)),
+            (8, None, "DOVI", None),
         ] {
             let stream = serde_json::from_value(json!({
                 "Type": "Video", "DvProfile": profile, "DvBlSignalCompatibilityId": compatibility,
@@ -143,10 +197,24 @@ mod tests {
             let streams = [stream];
             let dolby = VideoFacts::from_streams(&streams).dolby.unwrap();
             assert_eq!(
-                dolby.has_standard_base_layer(),
+                dolby.base_layer(),
                 expected,
                 "{profile} {compatibility:?} {range}"
             );
         }
+    }
+
+    #[test]
+    fn standard_hdr_uses_the_video_signal_and_excludes_dolby() {
+        let video = |range| {
+            serde_json::from_value(json!({
+                "Type":"Video", "VideoRangeType":range, "ColorTransfer":"arib-std-b67",
+            }))
+            .unwrap()
+        };
+        assert_eq!(standard_hdr(&video("Unknown")), Some(StandardHdr::Hlg));
+        assert_eq!(standard_hdr(&video("HDR10+")), Some(StandardHdr::Hdr10Plus));
+        assert_eq!(standard_hdr(&video("DOVIWithHDR10")), None);
+        assert_eq!(standard_hdr(&video("SDR")), None);
     }
 }

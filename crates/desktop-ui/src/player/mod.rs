@@ -4,6 +4,7 @@ use rustyfin_mpv::NumericProperty;
 #[path = "../platform/linux/platform.rs"]
 mod linux;
 pub(crate) mod reporting;
+pub(crate) use reporting::report as submit_report;
 pub(crate) mod software_video;
 
 /// Host integrations available to both the full Settings screen and the player menu.
@@ -655,7 +656,7 @@ impl Player {
         opacity
     }
 
-    pub fn poll(&mut self, window: &Window) -> Result<()> {
+    pub fn poll(&mut self, window: &Window, defer_reports: bool) -> Result<()> {
         #[cfg(target_os = "linux")]
         if let Some(error) = self.frame_error.take() {
             return Err(error);
@@ -753,6 +754,13 @@ impl Player {
                 .resume_checkpoint
                 .observe(self.status.position);
         }
+        if !defer_reports {
+            self.report_status();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn report_status(&mut self) {
         let position = self.checkpoint_position();
         if let Some(report) = self.reports.observe(
             self.status.ready,
@@ -762,11 +770,20 @@ impl Player {
         ) {
             self.send(report);
         }
-        Ok(())
     }
+
+    pub(crate) fn take_reports(&mut self) -> SessionReports {
+        std::mem::replace(&mut self.reports, SessionReports::new(None))
+    }
+
+    pub(crate) fn restore_reports(&mut self, reports: SessionReports) {
+        self.reports = reports;
+    }
+
     fn send(&self, report: PendingReport) {
-        reporting::report(report);
+        submit_report(report);
     }
+
     pub fn checkpoint_position(&self) -> f64 {
         self.opening_request
             .resume_checkpoint

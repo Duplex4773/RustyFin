@@ -34,6 +34,8 @@ For a separate Linux launcher, use a Git dependency with the full handoff SHA. C
 
 The desktop uses the [shared recovery and offline catalog APIs](../core/README.md#connection-recovery-and-offline-catalog) for both Windows and Linux. With the fixture, browse a movie and a season, open the player details badges, then switch from an unavailable address to a reachable one. Verify cached titles retain the correct owner and only a verified local copy is offered for offline playback.
 
+The [shared workflow APIs](../core/README.md#download-activity-settings-and-artwork) supply download status and activity, settings backup validation and the palette for artwork-accented surfaces. The desktop stores the activity file in the existing profile location.
+
 ## Playback fallback
 
 For finite online video, RustyFin checks the selected edition’s codec, profile, chroma, bit depth and dimensions against the client’s hardware decoders. A definitive rejection requests one Jellyfin SDR stream before opening the original file. A supported or uncertain result tries hardware Direct Play. libmpv’s hardware decoder failure can still trigger the server fallback. HTTP errors follow normal playback recovery. Windows checks the D3D11 device’s decoder support before opening native Dolby Vision and can try mpv if Media Foundation cannot play that route. The UI reports playback once video is ready.
@@ -47,6 +49,8 @@ For finite online video, RustyFin checks the selected edition’s codec, profile
 For online movies and episodes, **Player settings → Quality** offers bitrate limits from 0.5 to 20 Mbps below the source bitrate when known. A manual limit requests an SDR transcode using the configured codec and keeps the current edition, tracks and playhead. The limit stays with the current title through track or edition changes and retries. Select **Original** to clear the manual limit, or **Automatic** on a capped remote connection to let the remote setting decide. If Jellyfin declines the requested limit, the current stream keeps playing.
 
 The seekbar follows the renderer’s buffered ranges. mpv reserves a rewind allowance for seekable streams and uses temporary disk cache when the estimated forward and rewind data exceed the memory allowance. The native Windows media source retains roughly 45 seconds of recently queued packets and seeks to a cached keyframe when the requested position is covered. A seek outside the retained range fills from the new position.
+
+When switching a track or quality requires a new stream, the desktop prepares it while the current stream plays. If the replacement fails before it presents, the desktop reopens the previous request and restores the playhead, pause state and playback adjustments. A successful switch stops the previous Jellyfin reporting session before starting the replacement's session.
 
 ## Hardware codec support
 

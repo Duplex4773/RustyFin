@@ -79,7 +79,7 @@ The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` fo
 
 In the standard app, open **Settings → App updates → Check for updates**. The [shared updater API](../crates/core/README.md#github-releases-updater) selects the newest stable `android-v<version>` release with a matching APK, including Android hotfix releases. Select **Download and install** to download and verify the package in private storage. If Android asks for permission to install apps from RustyFin, use the system settings link, then return to the update. **Open Android installer** shows the system confirmation. An in-place update requires the same application ID and signing certificate as the installed copy and a higher version code. Android preserves the app's files and account data during the upgrade.
 
-The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `de09ba99ed6c8d40d7f79a19937b22556d76a181`. Android uses the shared playback limits and keeps control of its decoder and video output. [Published 0.1.92 baseline](https://github.com/Duplex4773/RustyFin/commit/de09ba99ed6c8d40d7f79a19937b22556d76a181) · [Cross-platform workflow](../CONTRIBUTING.md)
+The bridge pins `rustyfin-core` and `rustyfin-mpv` to the same published GitHub commit, `5ac260b46eca346ca41fcf2cd5e457cf9d7ab97d` (0.1.132). The lockfile resolves `rustyfin-recommendations` to that revision as well. Android uses the shared playback limits and owns its decoder and video output. [Published 0.1.132 baseline](https://github.com/Duplex4773/RustyFin/commit/5ac260b46eca346ca41fcf2cd5e457cf9d7ab97d) · [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 
@@ -109,6 +109,8 @@ python -B android/verification/shared_media.py --serial emulator-5554 --output a
 ### Shared policy adoption
 
 Android uses the [shared core policies](../crates/core/README.md#shared-policies) for library recovery, offline Browse and Details, saved-copy selection, automatic remote quality, and track renegotiation. The shared catalog reads existing Android snapshots during an offline upgrade. When Jellyfin rejects an expired sign-in, the cached library stays accessible and **Sign in again** renews the selected address and user. Compose also uses shared delivery and video summaries, episode progress, chapter images and Trickplay tiles. Android owns the Surface, audio focus, secure credentials, foreground services and permissions.
+
+For download-activity state, portable backup bytes, HDR classification, artwork colour and renderer replacement, use the [shared workflow contracts](../crates/core/README.md#download-activity-settings-and-artwork) when adopting the newer shared revision. Keep the Android activity history path and expose the core decisions through the bridge.
 
 ## Exercise shared playback and downloads
 
