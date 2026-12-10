@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.129 - 2026-12-10
+
+- Smooth out desktop mouse-wheel scrolling by carrying position and velocity across successive notches.
+
 ## 0.1.128 - 2026-12-10
 
 - On Windows HDR10 displays, play compatible Dolby Vision titles using their HDR10 base layer and render other Dolby Vision titles with mpv.
