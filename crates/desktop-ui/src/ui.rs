@@ -1962,11 +1962,7 @@ impl Library {
                     {
                         playback_display = current_display;
                         let mut next = request.clone();
-                        if let Some(output) = crate::player::sdr_output(window) {
-                            next.tone_map_to_sdr(output.hdr_available);
-                        } else if let Some(route) = next.hdr_route.take() {
-                            next.route = route;
-                        }
+                        crate::player::playback_output(window).apply(&mut next);
                         if next.route != request.route {
                             next.resume = player.status.position;
                             next.resume_checkpoint = player.opening_request.resume_checkpoint;
@@ -2215,17 +2211,20 @@ impl Library {
         cx: &mut Context<Self>,
     ) {
         #[cfg(windows)]
-        if error.is::<crate::player::NativeDolbyUnavailable>()
+        if (error.is::<crate::player::NativeDolbyUnavailable>()
+            || error.is::<crate::player::Hdr10Output>())
             && request.route.native_profile().is_some()
         {
             let mut retry = request.clone();
-            retry.route = if retry.route == crate::jellyfin::Route::Mel81 {
-                crate::jellyfin::Route::MpvProfile7 { fel: false }
+            if error.is::<crate::player::Hdr10Output>() {
+                crate::player::PlaybackOutput::Hdr10.apply(&mut retry);
             } else {
-                crate::jellyfin::Route::MpvDolby
-            };
-            if let Some(output) = crate::player::sdr_output(window) {
-                retry.tone_map_to_sdr(output.hdr_available);
+                retry.route = if retry.route == crate::jellyfin::Route::Mel81 {
+                    crate::jellyfin::Route::MpvProfile7 { fel: false }
+                } else {
+                    crate::jellyfin::Route::MpvDolby
+                };
+                crate::player::playback_output(window).apply(&mut retry);
             }
             self.controls.captions = Default::default();
             self.controls.native_subtitle_index = None;

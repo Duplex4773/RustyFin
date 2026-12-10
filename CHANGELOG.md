@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.128 - 2026-12-10
+
+- On Windows HDR10 displays, play compatible Dolby Vision titles using their HDR10 base layer and render other Dolby Vision titles with mpv.
+
 ## 0.1.127 - 2026-12-10
 
 - Scroll lists, Settings and player menus on Windows with the right analog stick. Both controller guides show the new binding.

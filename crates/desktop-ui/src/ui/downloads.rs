@@ -664,7 +664,7 @@ impl Library {
             {
                 prefs.video.windows_dolby = false;
             }
-            crate::player::prepare_route(&mut request, crate::player::sdr_output(w), &prefs);
+            crate::player::prepare_route(&mut request, crate::player::playback_output(w), &prefs);
             self.stop();
             self.controls = Default::default();
             self.controls.choice = crate::jellyfin::MediaChoice {

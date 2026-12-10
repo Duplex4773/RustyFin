@@ -54,7 +54,7 @@ mod display;
 #[path = "../platform/windows/endpoints.rs"]
 mod endpoints;
 #[cfg(target_os = "windows")]
-pub use display::{HdrSettings, SdrOutput};
+pub use display::{Hdr10Output, HdrSettings, SdrOutput};
 #[cfg(target_os = "windows")]
 pub use endpoints::devices as audio_devices;
 #[cfg(target_os = "windows")]
@@ -205,15 +205,59 @@ pub fn display_label(id: gpui::DisplayId) -> Option<String> {
     Some(format!("Display {number}"))
 }
 
-#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+pub enum PlaybackOutput {
+    Default,
+    #[cfg(windows)]
+    Hdr10,
+    #[cfg(windows)]
+    Sdr(SdrOutput),
+}
+
+impl PlaybackOutput {
+    pub fn apply(self, request: &mut PlayRequest) {
+        if let Some(preferred) = request.hdr_route.take() {
+            request.route = preferred;
+        }
+        match self {
+            Self::Default => {}
+            #[cfg(windows)]
+            Self::Sdr(output) => request.tone_map_to_sdr(output.hdr_available),
+            #[cfg(windows)]
+            Self::Hdr10 => {
+                if let Some(route) = request
+                    .route
+                    .for_hdr10_display(request.source.media_streams.as_deref().unwrap_or_default())
+                {
+                    request.hdr_route = Some(std::mem::replace(&mut request.route, route));
+                }
+            }
+        }
+    }
+}
+
+pub fn playback_output(window: &gpui::Window) -> PlaybackOutput {
+    #[cfg(windows)]
+    if let Some(output) = parent(window).ok().and_then(display::playback_output) {
+        return output;
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+    PlaybackOutput::Default
+}
+
+#[cfg(windows)]
 pub fn sdr_output(window: &Window) -> Option<SdrOutput> {
-    display::sdr_output(parent(window).ok()?)
+    match playback_output(window) {
+        PlaybackOutput::Sdr(output) => Some(output),
+        _ => None,
+    }
 }
 
 #[cfg(target_os = "windows")]
 pub fn prepare_route(
     request: &mut PlayRequest,
-    sdr: Option<SdrOutput>,
+    output: PlaybackOutput,
     prefs: &crate::preferences::DesktopSettings,
 ) {
     match request.route {
@@ -222,7 +266,7 @@ pub fn prepare_route(
             request.route = match profile7_playback(
                 local::profile7_is_fel(request.url.as_str()).ok(),
                 !prefs.video.mel_to_81,
-                prefs.video.windows_dolby && sdr.is_none(),
+                prefs.video.windows_dolby && !matches!(output, PlaybackOutput::Sdr(_)),
             ) {
                 Profile7Playback::ReconstructFel => Route::MpvProfile7 { fel: true },
                 Profile7Playback::Hdr10Base => Route::MelHdr10,
@@ -233,9 +277,7 @@ pub fn prepare_route(
         Route::Dolby(_) if !prefs.video.windows_dolby => request.route = Route::MpvDolby,
         _ => {}
     }
-    if let Some(output) = sdr {
-        request.tone_map_to_sdr(output.hdr_available);
-    }
+    output.apply(request);
 }
 
 pub use rustyfin_mpv::Status;
@@ -371,6 +413,7 @@ impl Player {
             Route::Mpv
             | Route::MpvDolby
             | Route::MpvProfile7 { .. }
+            | Route::DolbyHdr10Base
             | Route::FelHdr10
             | Route::MelHdr10
             | Route::ServerSdr

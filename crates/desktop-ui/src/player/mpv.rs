@@ -619,7 +619,7 @@ fn windows_options(
         set("hdr-compute-peak", "auto");
         if base {
             set("vf", "format=dolbyvision=no:enhancement-layer=no");
-            if request.route != Route::MelHdr10 {
+            if !matches!(request.route, Route::MelHdr10 | Route::DolbyHdr10Base) {
                 set("lavfi-complex", "[vid1]null[vo]");
             }
         }
@@ -639,3 +639,7 @@ fn windows_options(
 #[cfg(all(windows, test))]
 #[path = "../platform/windows/rtx_playback_test.rs"]
 mod rtx_playback_test;
+
+#[cfg(all(windows, test))]
+#[path = "../platform/windows/dolby_display_test.rs"]
+mod dolby_display_test;

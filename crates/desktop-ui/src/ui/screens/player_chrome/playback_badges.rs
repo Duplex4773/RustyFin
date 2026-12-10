@@ -70,7 +70,7 @@ fn dynamic_range(
         return Some("HLG");
     }
     match route {
-        Route::FelHdr10 | Route::MelHdr10 => Some("HDR10"),
+        Route::DolbyHdr10Base | Route::FelHdr10 | Route::MelHdr10 => Some("HDR10"),
         Route::MpvDolby | Route::MpvProfile7 { .. } => Some("HDR"),
         Route::Mpv => {
             let reported = track.and_then(Stream::range);
@@ -201,7 +201,7 @@ pub(super) fn strip(
             details.push(format!("Source: {original}"));
         }
     }
-    if matches!(request.route, Route::MelHdr10 | Route::FelHdr10) {
+    if request.route.hdr10_base_layer() {
         details.push("Compatible HDR10 base layer".into());
     }
     if matches!(request.route, Route::Sdr { .. }) {

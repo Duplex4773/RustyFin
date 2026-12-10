@@ -12,6 +12,7 @@ pub enum Route {
     #[serde(alias = "DolbyMel81")]
     Profile7,
     Mel81,
+    DolbyHdr10Base,
     FelHdr10,
     MelHdr10,
     Sdr {
@@ -33,6 +34,7 @@ impl Route {
     pub fn startup_notice(&self) -> Option<&'static str> {
         match self {
             Self::Mel81 => Some("Dolby Vision · Profile 7 MEL → 8.1"),
+            Self::DolbyHdr10Base => Some("Dolby Vision · Playing HDR10 base layer"),
             Self::MelHdr10 => Some("Profile 7 MEL · Playing HDR10"),
             Self::MpvProfile7 { fel: true } => Some("Dolby Vision Profile 7 · FEL reconstruction"),
             Self::FelHdr10 => Some("Profile 7 · HDR10 base layer fallback"),
@@ -85,13 +87,43 @@ impl Route {
     pub fn hdr10_base_layer(&self) -> bool {
         matches!(
             self,
-            Self::FelHdr10
+            Self::DolbyHdr10Base
+                | Self::FelHdr10
                 | Self::MelHdr10
                 | Self::Sdr {
                     source: HdrSource::Profile7Base,
                     ..
                 }
         )
+    }
+
+    #[cfg(windows)]
+    pub fn for_hdr10_display(&self, streams: &[Stream]) -> Option<Self> {
+        match self {
+            Self::Mel81 => Some(Self::MelHdr10),
+            Self::MpvProfile7 { .. } => Some(Self::FelHdr10),
+            Self::Dolby(_) | Self::MpvDolby => {
+                let video = streams
+                    .iter()
+                    .find(|s| s.kind == "Video" && s.is_dolby_vision())?;
+                let hdr10 = video.dv_profile == Some(8)
+                    && match video.dv_bl_signal_compatibility_id {
+                        Some(id) => id == 1,
+                        None => video.video_range_type.as_deref().is_some_and(|range| {
+                            range.eq_ignore_ascii_case("DOVIWithHDR10")
+                                || range.eq_ignore_ascii_case("DOVIWithHDR10Plus")
+                        }),
+                    };
+                if hdr10 {
+                    Some(Self::DolbyHdr10Base)
+                } else if self.native_profile().is_some() {
+                    Some(Self::MpvDolby)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 
     pub fn profile7_fallback(&self) -> Option<Self> {
@@ -302,7 +334,7 @@ pub fn native_dolby(source: &Source) -> bool {
 impl PlayRequest {
     pub fn tone_map_to_sdr(&mut self, hdr_available: bool) {
         let source = match self.route {
-            Route::Dolby(_) | Route::MpvDolby => HdrSource::DolbyVision,
+            Route::Dolby(_) | Route::MpvDolby | Route::DolbyHdr10Base => HdrSource::DolbyVision,
             Route::MpvProfile7 { fel } => HdrSource::Profile7 { fel },
             Route::Profile7 | Route::Mel81 => HdrSource::Profile7 { fel: false },
             Route::FelHdr10 | Route::MelHdr10 => HdrSource::Profile7Base,
@@ -322,6 +354,33 @@ impl PlayRequest {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[cfg(windows)]
+    #[test]
+    fn hdr10_display_requires_a_compatible_dolby_base() {
+        for (profile, id, range, expected) in [
+            (8, Some(1), "DOVI", Route::DolbyHdr10Base),
+            (8, None, "DOVIWithHDR10Plus", Route::DolbyHdr10Base),
+            (8, Some(4), "DOVIWithHDR10", Route::MpvDolby),
+            (8, Some(2), "DOVIWithSDR", Route::MpvDolby),
+            (8, None, "DOVI", Route::MpvDolby),
+            (5, Some(0), "DOVI", Route::MpvDolby),
+        ] {
+            let tracks: Vec<Stream> = serde_json::from_value(json!([{"Type":"Video",
+                "Codec":"hevc", "VideoRangeType":range, "DvProfile":profile,
+                "DvBlSignalCompatibilityId":id}]))
+            .unwrap();
+            let route = windows_video_route(&tracks).unwrap();
+            assert_eq!(route.for_hdr10_display(&tracks), Some(expected.clone()));
+            assert_eq!(expected.for_hdr10_display(&tracks), None);
+        }
+        assert_eq!(Route::Mel81.for_hdr10_display(&[]), Some(Route::MelHdr10));
+        assert_eq!(
+            Route::MpvProfile7 { fel: true }.for_hdr10_display(&[]),
+            Some(Route::FelHdr10)
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn mpv_accepts_missing_metadata_and_multitrack_dolby_sources() {

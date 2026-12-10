@@ -187,6 +187,29 @@ fn display_path(hwnd: HWND) -> Result<windows::Devices::Display::Core::DisplayPa
     anyhow::bail!("Windows could not match the playback window to an active display path.")
 }
 
+#[derive(Debug)]
+pub struct Hdr10Output;
+
+impl std::fmt::Display for Hdr10Output {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The playback display is using HDR10 without native Dolby Vision.")
+    }
+}
+impl std::error::Error for Hdr10Output {}
+
+fn hdr10_only(
+    wire: Option<(DisplayWireFormatHdrMetadata, DisplayWireFormatEotf)>,
+    dolby_in_hdr: Option<bool>,
+) -> bool {
+    matches!(
+        wire,
+        Some((
+            DisplayWireFormatHdrMetadata::Hdr10 | DisplayWireFormatHdrMetadata::Hdr10Plus,
+            DisplayWireFormatEotf::HdrSmpte2084
+        ))
+    ) && dolby_in_hdr == Some(false)
+}
+
 pub fn check(hwnd: HWND) -> Result<&'static str> {
     let path = display_path(hwnd)?;
     let target = path.Target()?;
@@ -196,13 +219,17 @@ pub fn check(hwnd: HWND) -> Result<&'static str> {
     // Some monitors explicitly designate active PQ HDR as a special
     // Dolby Vision mode. Windows exposes this for the Dolby decoder.
     let eotf = wire.Eotf()?;
-    let special = monitor.IsDolbyVisionSupportedInHdrMode().unwrap_or(false);
+    let support = monitor.IsDolbyVisionSupportedInHdrMode().ok();
+    let special = support.unwrap_or(false);
     if let Some(label) = output_mode(mode, eotf, special) {
         return Ok(label);
     }
     let color = advanced_color(&target).ok();
     if let Some(output) = sdr_mode(Some((mode, eotf)), color.as_ref(), special) {
         return Err(output.into());
+    }
+    if hdr10_only(Some((mode, eotf)), support) {
+        return Err(Hdr10Output.into());
     }
     let transfer = match eotf {
         DisplayWireFormatEotf::Sdr => "SDR".to_owned(),
@@ -248,7 +275,7 @@ fn sdr_mode(
     })
 }
 
-pub(super) fn sdr_output(hwnd: HWND) -> Option<SdrOutput> {
+pub(super) fn playback_output(hwnd: HWND) -> Option<super::PlaybackOutput> {
     let path = display_path(hwnd).ok()?;
     let target = path.Target().ok()?;
     let wire = path
@@ -259,8 +286,13 @@ pub(super) fn sdr_output(hwnd: HWND) -> Option<SdrOutput> {
     let dolby_in_hdr = target
         .TryGetMonitor()
         .and_then(|m| m.IsDolbyVisionSupportedInHdrMode())
-        .unwrap_or(false);
-    sdr_mode(wire, color.as_ref(), dolby_in_hdr)
+        .ok();
+    if hdr10_only(wire, dolby_in_hdr) {
+        Some(super::PlaybackOutput::Hdr10)
+    } else {
+        sdr_mode(wire, color.as_ref(), dolby_in_hdr.unwrap_or(false))
+            .map(super::PlaybackOutput::Sdr)
+    }
 }
 
 impl AdvancedColorInfo {
@@ -328,6 +360,18 @@ mod tests {
     };
     #[test]
     fn distinguishes_dolby_in_hdr_from_ordinary_hdr10() {
+        let hdr10 = Some((Meta::Hdr10, Eotf::HdrSmpte2084));
+        assert!(super::hdr10_only(hdr10, Some(false)));
+        assert!(!super::hdr10_only(hdr10, None));
+        assert!(!super::hdr10_only(hdr10, Some(true)));
+        assert!(!super::hdr10_only(
+            Some((Meta::Hdr10, Eotf::Sdr)),
+            Some(false)
+        ));
+        assert!(!super::hdr10_only(
+            Some((Meta::DolbyVisionLowLatency, Eotf::HdrSmpte2084)),
+            Some(false)
+        ));
         assert!(output_mode(Meta::Hdr10, Eotf::HdrSmpte2084, true).is_some());
         assert!(output_mode(Meta::Hdr10, Eotf::HdrSmpte2084, false).is_none());
         assert!(output_mode(Meta::None, Eotf::Sdr, true).is_none());

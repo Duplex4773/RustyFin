@@ -72,7 +72,7 @@ pub fn sdr_output(_: &Window) -> Option<SdrOutput> {
     None
 }
 
-pub fn prepare_route(request: &mut PlayRequest, _: Option<SdrOutput>, _: &DesktopSettings) {
+pub fn prepare_route(request: &mut PlayRequest, _: super::PlaybackOutput, _: &DesktopSettings) {
     // The embedded video surface outputs SDR. The host handles display policy.
     request.tone_map_to_sdr(false);
     if matches!(
