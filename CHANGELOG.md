@@ -8,7 +8,7 @@ Entries are grouped by development build, newest first. Builds tested locally an
 - Show the episode title, resume time and remaining time together. Keep the next three episodes beside the list on wide screens and above it on smaller screens.
 - Centre the desktop player controls on wide screens and keep playback menus clear of the seek bar and clocks.
 - Preview OLED Black, Artwork Halo and Artwork Wash with the same image in Appearance.
-- Offer Continue offline for playable, unfinished downloads. Show the formats of saved copies, separate transfers from ready titles and hide transfer rates while offline.
+- Use **Continue offline** to resume partially watched movies and episodes from completed downloads. Show the formats of saved copies, separate transfers from ready titles and hide transfer rates while offline.
 
 ## 0.1.134 - 2026-12-10
 
