@@ -18,6 +18,7 @@ struct NavStyle {
     size: NavSize,
     accent: Rgba,
     glass_tint: Option<Rgba>,
+    travelling: bool,
 }
 
 impl NavStyle {
@@ -135,24 +136,30 @@ fn nav_button(id: ElementId, width: f32, active: bool, style: NavStyle) -> State
                             ..style.accent
                         })
                     })
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(size.scale(2.)))
-                            .left(edge)
-                            .right(edge)
-                            .h(px(size.scale(2.)))
-                            .rounded_full()
-                            .bg(Rgba {
-                                a: t,
-                                ..style.accent
-                            }),
-                    )
+                    .when(!style.travelling, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(size.scale(2.)))
+                                .left(edge)
+                                .right(edge)
+                                .h(px(size.scale(2.)))
+                                .rounded_full()
+                                .bg(Rgba {
+                                    a: t,
+                                    ..style.accent
+                                }),
+                        )
+                    })
                 })
             }),
         }))
         .hover(|d| d.bg(rgba(HOVER_FILL)).text_color(rgb(TEXT)))
-        .focus_visible(|d| d.border_1().border_color(rgb(FOCUS)))
+        .focus_visible(|d| {
+            d.border_1()
+                .border_color(rgb(FOCUS))
+                .shadow(vec![illumination(rgb(FOCUS), 1.)])
+        })
 }
 
 impl Link {
@@ -258,6 +265,7 @@ impl Library {
             } else {
                 rgb(COPPER)
             },
+            travelling: false,
             glass_tint: glass.then(|| palette.unwrap_or_else(|| rgb(COPPER))),
         };
         let brand_width = nav_size.scale(BRAND_WIDTH);
@@ -338,7 +346,12 @@ impl Library {
         };
         // Explicit spacers give Windows caption hitboxes between the clickable controls.
         let space = |width| titlebar::drag_area(w).flex_none().w(px(width)).h_full();
-        let mut tab_group = style.group();
+        let tab_style = NavStyle {
+            travelling: true,
+            ..style
+        };
+        let mut marker = None;
+        let mut tab_group = style.group().relative();
         let mut overflow = Vec::new();
         // Fit the same tabs while scrolling between the floating and docked positions.
         let budget = space_for(inset + margin).tab_budget();
@@ -360,11 +373,17 @@ impl Library {
                 button_height
             };
             if tabs_width + tab_width + tab_gap <= budget {
+                if link.active {
+                    marker = Some((
+                        tabs_width - more_width - nav_size.scale(GROUP_INSET),
+                        tab_width,
+                    ));
+                }
                 tab_group = tab_group.child(link.button(
                     ("nav-tab", i).into(),
                     tab_width,
                     show_name,
-                    style,
+                    tab_style,
                     cx,
                 ));
                 tabs_width += tab_width + tab_gap;
@@ -423,7 +442,13 @@ impl Library {
         let active = downloaded || overflow.iter().chain(&destinations).any(|link| link.active);
         let more = ElementId::from("more-navigation");
         let open = self.popup_menu.as_ref().is_some_and(|(id, _)| *id == more);
-        let more_button = nav_button(more.clone(), more_width, active, style)
+        if active {
+            marker = Some((
+                tabs_width - more_width - nav_size.scale(GROUP_INSET),
+                more_width,
+            ));
+        }
+        let more_button = nav_button(more.clone(), more_width, active, tab_style)
             .when(open, |d| d.bg(rgb(SELECTED)))
             .text_size(px(nav_size.scale(14.)))
             .child("More")
@@ -578,6 +603,31 @@ impl Library {
             );
         }
         // Programmatic keyboard/Back scrolls can settle in prepaint, after render read the handle.
+        if let Some((left, width)) = marker {
+            let length = width * if glass { 0.30 } else { 0.74 };
+            let target = (px(left + (width - length) / 2.), px(length));
+            let animate = scrolling::animations_enabled(cx);
+            tab_group = tab_group.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, _| {
+                        let (x, width) =
+                            face_motion::underline(w, "main-tab-underline", target, animate);
+                        let track = Bounds::new(
+                            point(
+                                bounds.left() + x,
+                                bounds.bottom() - px(nav_size.scale(GROUP_INSET + 5.)),
+                            ),
+                            size(width, px(nav_size.scale(2.))),
+                        );
+                        w.paint_quad(fill(track, style.accent).corner_radii(px(2.)));
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            );
+        }
         let (before, after) = space_for(gutter).gaps(tabs_width);
         let bar = div()
             .track_focus(&self.navigation_focus)

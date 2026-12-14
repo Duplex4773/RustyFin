@@ -1,5 +1,4 @@
 use super::*;
-use crate::jellyfin::formats::Formats;
 
 pub(super) fn image_height(item: &Item, width: f32) -> Pixels {
     let square = matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio");
@@ -7,7 +6,7 @@ pub(super) fn image_height(item: &Item, width: f32) -> Pixels {
 }
 
 // The catalogue has fixed card dimensions. Paint static artwork and text in
-// one element so scrolling doesn't lay out every glyph label and separator.
+// one element. Interactive format strips stay separate from this paint pass.
 fn line(
     text: &str,
     size: f32,
@@ -45,7 +44,6 @@ fn line(
 struct PosterTextKey {
     title: String,
     subtitle: String,
-    formats: Option<Formats>,
     watched: bool,
     ratings: PosterRatings,
     width: Pixels,
@@ -57,7 +55,6 @@ struct PosterText {
     key: PosterTextKey,
     title: ShapedLine,
     subtitle: ShapedLine,
-    labels: Vec<ShapedLine>,
     scores: [Option<ShapedLine>; 2],
 }
 
@@ -73,28 +70,6 @@ impl PosterText {
             w,
             cx,
         );
-        let compact = key.width < px(155.);
-        let labels = key
-            .formats
-            .iter()
-            .flat_map(Formats::labels)
-            .enumerate()
-            .map(|(i, value)| {
-                line(
-                    value,
-                    if compact { 10. } else { 11. },
-                    if i == 0 {
-                        FontWeight::BOLD
-                    } else {
-                        FontWeight::SEMIBOLD
-                    },
-                    0xf6f7f6,
-                    None,
-                    w,
-                    cx,
-                )
-            })
-            .collect();
         let scores = [
             key.ratings.community.map(|v| {
                 line(
@@ -141,7 +116,6 @@ impl PosterText {
             key,
             title,
             subtitle,
-            labels,
         }
     }
 
@@ -177,12 +151,7 @@ impl PosterText {
         }
     }
 
-    fn paint(&self, picture: Bounds<Pixels>, slot: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
-        if !self.labels.is_empty() && picture.intersects(&w.content_mask().bounds) {
-            w.with_content_mask(Some(ContentMask { bounds: picture }), |w| {
-                paint_format_strip(&self.labels, picture, w, cx);
-            });
-        }
+    fn paint(&self, slot: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
         let caption = Bounds::new(
             point(slot.left(), slot.bottom() + px(CARD_CAPTION_GAP)),
             size(slot.size.width, px(CARD_TITLE_LINE + CARD_META_LINE)),
@@ -210,45 +179,7 @@ impl PosterText {
     }
 }
 
-fn paint_format_strip(
-    labels: &[ShapedLine],
-    picture: Bounds<Pixels>,
-    w: &mut Window,
-    cx: &mut App,
-) {
-    let compact = picture.size.width < px(155.);
-    let inset = px(CARD_INSET);
-    let pad = px(if compact { 3. } else { 4. });
-    let origin = picture.origin + point(inset, inset);
-    let width = labels
-        .iter()
-        .fold(px(4.), |sum, l| sum + l.width + pad * 2.)
-        + px(labels.len().saturating_sub(1) as f32);
-    w.paint_quad(
-        fill(Bounds::new(origin, size(width, px(19.))), rgba(0x0b0e10e8)).corner_radii(px(4.)),
-    );
-    let mut x = origin.x + px(2.);
-    for (i, label) in labels.iter().enumerate() {
-        if i != 0 {
-            w.paint_quad(fill(
-                Bounds::new(point(x, origin.y + px(5.)), size(px(1.), px(9.))),
-                rgba(0xffffff47),
-            ));
-            x += px(1.);
-        }
-        let _ = label.paint(
-            point(x + pad, origin.y + px(3.)),
-            px(13.),
-            TextAlign::Left,
-            None,
-            w,
-            cx,
-        );
-        x += label.width + pad * 2.;
-    }
-}
-
-fn paint_progress(picture: Bounds<Pixels>, progress: f32, accent: Rgba, w: &mut Window) {
+pub(super) fn paint_progress(picture: Bounds<Pixels>, progress: f32, accent: Rgba, w: &mut Window) {
     let height = px(CARD_PROGRESS_HEIGHT);
     let track = Bounds::new(
         point(
@@ -257,16 +188,24 @@ fn paint_progress(picture: Bounds<Pixels>, progress: f32, accent: Rgba, w: &mut 
         ),
         size(picture.size.width - px(2. * CARD_INSET), height),
     );
-    w.paint_quad(fill(track, rgba(0x000000aa)).corner_radii(px(1.5)));
+    let round = height * 0.5;
+    w.paint_quad(fill(track, rgba(0x000000aa)).corner_radii(round));
+    let length = track.size.width * progress.clamp(0., 1.);
+    if length <= px(0.) {
+        return;
+    }
+    let light = accent.blend(rgba(0xffffffaa));
+    let edge = (1. - 12. / f32::from(length)).max(0.);
     w.paint_quad(
         fill(
-            Bounds::new(
-                track.origin,
-                size(track.size.width * progress, track.size.height),
+            Bounds::new(track.origin, size(length, height)),
+            linear_gradient(
+                90.,
+                linear_color_stop(accent, edge),
+                linear_color_stop(light, 1.),
             ),
-            accent,
         )
-        .corner_radii(px(1.5)),
+        .corner_radii(round.min(length * 0.5)),
     );
 }
 
@@ -281,7 +220,11 @@ impl Library {
     ) -> Div {
         let height = image_height(item, width);
         let accent = self.cinema_accent();
-        let art = self.artwork.get(item.art(poster));
+        let key = item.art(poster);
+        let preview = self.artwork.preview(key.as_ref());
+        let highlight = preview.map_or(accent, |p| p.tint);
+        let art = self.artwork.get(key);
+        let ready = art.is_some();
         let saved_art = (art.is_none() && self.owns_download_scope(item))
             .then(|| self.downloads.cover(item).map(std::path::Path::to_path_buf))
             .flatten();
@@ -301,7 +244,6 @@ impl Library {
                 .map(|y| y.to_string())
                 .unwrap_or_default()
         };
-        let formats = self.card_formats(item).filter(|f| !f.mixed());
         let watched = item.user_data.as_ref().and_then(|u| u.played) == Some(true);
         let progress = item
             .run_time_ticks
@@ -325,7 +267,7 @@ impl Library {
         let playable = item.playable() && available;
         let resume = item.position() > 0;
         let mut overlay = div().absolute().top_0().left_0();
-        if missing {
+        if missing && preview.is_none() {
             overlay = overlay
                 .flex()
                 .items_center()
@@ -354,19 +296,13 @@ impl Library {
         }
         let badge = self.card_availability_badge(item);
         let has_availability = badge.is_some();
-        let breakdown_open = self
-            .formats
-            .expanded
-            .as_ref()
-            .is_some_and(|(_, id)| id == &item.id);
         overlay = overlay.children(badge.map(|badge| {
             let badge = badge
                 .absolute()
                 .right(px(CARD_INSET))
                 .max_w(px(width - 2. * CARD_INSET));
             if available {
-                // Clear the title and all three detail rows of the expanded format strip.
-                badge.top(px(CARD_INSET + if breakdown_open { 80. } else { 25. }))
+                badge.top(px(CARD_INSET + 25.))
             } else {
                 badge.bottom(px(score_bottom))
             }
@@ -404,8 +340,14 @@ impl Library {
                             if picture.intersects(&w.content_mask().bounds) {
                                 w.with_content_mask(Some(ContentMask { bounds: picture }), |w| {
                                     if let Some(image) = art {
-                                        let fit =
-                                            ObjectFit::Cover.get_bounds(picture, image.size(0));
+                                        let fit = ObjectFit::Cover.get_bounds(
+                                            if animate {
+                                                picture.dilate(px(1.5 * t))
+                                            } else {
+                                                picture
+                                            },
+                                            image.size(0),
+                                        );
                                         let _ = w.paint_image(
                                             picture,
                                             fit,
@@ -419,6 +361,9 @@ impl Library {
                                             fill(picture, rgb(SURFACE)).corner_radii(px(8.)),
                                         );
                                     }
+                                    if let Some(preview) = preview.filter(|_| !has_saved_art) {
+                                        preview.paint(picture, ready, w, cx);
+                                    }
                                     w.paint_quad(
                                         fill(picture, poster_scrim()).corner_radii(px(8.)),
                                     );
@@ -430,7 +375,6 @@ impl Library {
                             let key = PosterTextKey {
                                 title: name,
                                 subtitle,
-                                formats,
                                 watched,
                                 ratings,
                                 width: slot.size.width,
@@ -449,7 +393,7 @@ impl Library {
                                         } else {
                                             Rgba {
                                                 a: 0.10 + 0.58 * t,
-                                                ..rgb(0xffffff)
+                                                ..highlight
                                             }
                                         };
                                         w.paint_quad(quad(
@@ -464,7 +408,7 @@ impl Library {
                                     if t == 0. && bounds.intersects(&w.content_mask().bounds) {
                                         text.paint_scores(picture, w, cx);
                                     }
-                                    text.paint(picture, slot, w, cx);
+                                    text.paint(slot, w, cx);
                                     ((), text)
                                 })
                             });
@@ -490,6 +434,14 @@ impl Library {
                             )
                         })
                         .child(paint)
+                        .when(t > 0., |d| {
+                            d.child(face_motion::rim(t, selected, highlight).h(height).shadow(
+                                vec![illumination(
+                                    if selected { rgb(FOCUS) } else { highlight },
+                                    t,
+                                )],
+                            ))
+                        })
                         .when(missing || watched || has_availability || t > 0., |d| {
                             d.child(overlay.w_full().h(height))
                         })

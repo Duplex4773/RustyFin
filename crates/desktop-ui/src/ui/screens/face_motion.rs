@@ -69,6 +69,53 @@ impl Spring {
     }
 }
 
+struct Underline {
+    from: (Pixels, Pixels),
+    to: (Pixels, Pixels),
+    start: Instant,
+}
+
+pub(super) fn underline(
+    w: &mut Window,
+    id: &'static str,
+    target: (Pixels, Pixels),
+    animate: bool,
+) -> (Pixels, Pixels) {
+    w.with_global_id(id.into(), |id, w| {
+        w.with_element_state(id, |previous: Option<Underline>, w| {
+            let now = Instant::now();
+            let mut marker = previous.unwrap_or(Underline {
+                from: target,
+                to: target,
+                start: now,
+            });
+            let progress = (now.duration_since(marker.start).as_secs_f32() / 0.18).min(1.);
+            let t = 1. - (1. - progress).powi(3);
+            let (x, width) = if animate {
+                (
+                    marker.from.0 + (marker.to.0 - marker.from.0) * t,
+                    marker.from.1 + (marker.to.1 - marker.from.1) * t,
+                )
+            } else {
+                target
+            };
+            if marker.to != target {
+                marker = Underline {
+                    from: (x, width),
+                    to: target,
+                    start: now,
+                };
+                if animate {
+                    w.request_animation_frame();
+                }
+            } else if animate && progress < 1. && marker.from != marker.to {
+                w.request_animation_frame();
+            }
+            ((x, width), marker)
+        })
+    })
+}
+
 struct Travel {
     inside: Rc<Cell<bool>>,
     spring: Spring,
@@ -124,7 +171,31 @@ pub(super) fn art_actions(
     selected: bool,
     action: Option<AnyElement>,
 ) -> Div {
-    art_card(art, width, height, selected, action, None)
+    if action.is_none() {
+        // Circular portraits and episode stills already have their own focus edges.
+        return div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .child(art.size_full());
+    }
+    art_card(art, width, height, selected, action, None, rgb(FOCUS))
+}
+
+pub(super) fn rim(t: f32, selected: bool, tint: Rgba) -> Div {
+    let tint = if selected { rgb(FOCUS) } else { tint };
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(Rgba {
+            a: t * if selected { 1. } else { 0.68 },
+            ..tint
+        })
 }
 
 pub(super) fn art_card(
@@ -134,54 +205,66 @@ pub(super) fn art_card(
     selected: bool,
     action: Option<AnyElement>,
     progress: Option<(f32, Rgba)>,
+    tint: Rgba,
 ) -> Div {
-    let face = art
-        .relative()
-        .size_full()
-        .when_some(progress, |d, (progress, accent)| {
-            d.child(
-                div()
-                    .absolute()
-                    .left(px(CARD_INSET))
-                    .right(px(CARD_INSET))
-                    .bottom(px(CARD_PROGRESS_BOTTOM))
-                    .h(px(CARD_PROGRESS_HEIGHT))
-                    .overflow_hidden()
-                    .rounded_full()
-                    .bg(rgba(0x000000aa))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(progress))
-                            .rounded_full()
-                            .bg(accent),
-                    ),
+    let face = art.relative().when_some(progress, |d, (progress, accent)| {
+        d.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, w, _| {
+                    catalog_poster::paint_progress(bounds, progress, accent, w);
+                },
             )
-        });
+            .absolute()
+            .inset_0(),
+        )
+    });
     let frame = div().relative().flex_none().w(px(width)).h(px(height));
-    let Some(action) = action else {
-        return frame.child(face);
-    };
     frame.child(MotionFace {
         active: selected,
         pointer: true,
         focus: None,
         duration: (0.16, 0.12),
         draw: Box::new(move |t, animate| {
-            face.when(t > 0., |d| {
-                let d = d.when(animate, |d| d.layer_translate(point(px(0.), px(-2. * t))));
-                d.child(
-                    action_reveal(t)
-                        .absolute()
-                        .bottom(px(if progress.is_some() {
-                            CARD_PROGRESS_BOTTOM + CARD_PROGRESS_HEIGHT + CARD_INSET
-                        } else {
-                            CARD_INSET
-                        }))
-                        .left(px(CARD_INSET))
-                        .child(action),
+            let grow = if animate {
+                (width * 0.007).min(2.) * t
+            } else {
+                0.
+            };
+            let face = face
+                .flex_none()
+                .w(px(width + 2. * grow))
+                .h(px(height + 2. * grow))
+                .left(px(-grow))
+                .top(px(-2. * grow));
+            div()
+                .relative()
+                .size_full()
+                .when(t > 0., |d| {
+                    d.shadow(vec![illumination(
+                        if selected { rgb(FOCUS) } else { tint },
+                        t,
+                    )])
+                })
+                .child(
+                    face.when(t > 0., |d| {
+                        let Some(action) = action else {
+                            return d;
+                        };
+                        d.child(
+                            action_reveal(t)
+                                .absolute()
+                                .bottom(px(if progress.is_some() {
+                                    CARD_PROGRESS_BOTTOM + CARD_PROGRESS_HEIGHT + CARD_INSET
+                                } else {
+                                    CARD_INSET
+                                }))
+                                .left(px(CARD_INSET))
+                                .child(action),
+                        )
+                    })
+                    .when(t > 0., |d| d.child(rim(t, selected, tint).h_full())),
                 )
-            })
         }),
     })
 }

@@ -100,13 +100,12 @@ impl RenderOnce for SpotlightBackdrop {
     }
 }
 
-struct SeasonUnderline {
-    from: (Pixels, Pixels),
-    to: (Pixels, Pixels),
-    start: Instant,
-}
-
-fn season_marker(handle: ScrollHandle, selected: usize, animate: bool) -> impl IntoElement {
+fn season_marker(
+    handle: ScrollHandle,
+    selected: usize,
+    animate: bool,
+    accent: Rgba,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, _, w, _| {
@@ -114,49 +113,82 @@ fn season_marker(handle: ScrollHandle, selected: usize, animate: bool) -> impl I
                 return;
             };
             let target = (bounds.left(), bounds.size.width);
-            w.with_global_id("selected-season-underline".into(), |id, w| {
-                w.with_element_state(id, |previous: Option<SeasonUnderline>, w| {
-                    let now = Instant::now();
-                    let mut marker = previous.unwrap_or(SeasonUnderline {
-                        from: target,
-                        to: target,
-                        start: now,
-                    });
-                    let progress = (now.duration_since(marker.start).as_secs_f32() / 0.18).min(1.);
-                    let t = 1. - (1. - progress).powi(3);
-                    let (x, width) = if animate {
-                        (
-                            marker.from.0 + (marker.to.0 - marker.from.0) * t,
-                            marker.from.1 + (marker.to.1 - marker.from.1) * t,
-                        )
-                    } else {
-                        target
-                    };
-                    if marker.to != target {
-                        marker = SeasonUnderline {
-                            from: (x, width),
-                            to: target,
-                            start: now,
-                        };
-                        if animate {
-                            w.request_animation_frame();
-                        }
-                    } else if animate && progress < 1. && marker.from != marker.to {
-                        w.request_animation_frame();
-                    }
-                    let track = Bounds::new(
-                        point(x + handle.offset().x + px(9.), bounds.bottom() + px(2.)),
-                        size((width - px(18.)).max(px(1.)), px(2.)),
-                    );
-                    w.paint_quad(fill(track, rgb(0xb4deff)).corner_radii(px(1.)));
-                    ((), marker)
-                });
-            });
+            let (x, width) =
+                face_motion::underline(w, "selected-season-underline", target, animate);
+            let track = Bounds::new(
+                point(x + handle.offset().x + px(9.), bounds.bottom() + px(2.)),
+                size((width - px(18.)).max(px(1.)), px(2.)),
+            );
+            w.paint_quad(fill(track, accent).corner_radii(px(1.)));
         },
     )
     .absolute()
     .inset_0()
     .size_full()
+}
+
+// Keep the series hero and the resume target fixed as seasons change.
+// Only the panel below the banner takes on the selected poster's palette.
+fn season_light(accent: Option<Rgba>, animate: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            w.with_global_id("season-light".into(), |id, w| {
+                w.with_element_state(id, |prev: Option<(Rgba, Rgba, Instant)>, w| {
+                    let now = Instant::now();
+                    let target = accent.map_or(transparent_black().into(), |c| {
+                        let h: Hsla = c.into();
+                        Rgba::from(hsla(h.h, h.s.min(0.66), 0.42, 0.24))
+                    });
+                    let (from, to, start) = prev.unwrap_or((target, target, now));
+                    let t = if animate {
+                        gpui::ease_in_out((now.duration_since(start).as_secs_f32() / 0.32).min(1.))
+                    } else {
+                        1.
+                    };
+                    let mix = |a: f32, b: f32| a + (b - a) * t;
+                    let colour = if !animate || (t == 1. && target == to) {
+                        target
+                    } else {
+                        Rgba {
+                            r: mix(from.r, to.r),
+                            g: mix(from.g, to.g),
+                            b: mix(from.b, to.b),
+                            a: mix(from.a, to.a),
+                        }
+                    };
+                    if colour.a > 0. {
+                        w.paint_quad(fill(
+                            bounds,
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(colour, 0.),
+                                linear_color_stop(Rgba { a: 0., ..colour }, 1.),
+                            ),
+                        ));
+                    }
+                    if animate && (to != target || (t < 1. && from != to)) {
+                        w.request_animation_frame();
+                    }
+                    (
+                        (),
+                        if !animate {
+                            (target, target, now)
+                        } else if to != target {
+                            (colour, target, now)
+                        } else {
+                            (from, to, start)
+                        },
+                    )
+                })
+            })
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .w_full()
+    .h(px(410.))
 }
 
 pub(super) fn content_width(w: &Window) -> f32 {
@@ -384,6 +416,18 @@ impl Library {
         }
     }
 
+    pub(super) fn season_colour(&self) -> Option<Rgba> {
+        let Screen::Detail(item, Some(selected)) = &self.state.screen else {
+            return None;
+        };
+        if item.kind != "Series" {
+            return None;
+        }
+        let part = self.state.seasons.iter().find(|s| s.id == *selected)?;
+        let image = self.artwork.get(part.art(ArtKind::Poster))?;
+        self.artwork.season_accent(&image)
+    }
+
     fn season_progress(
         &self,
         episodes: &[Item],
@@ -452,33 +496,30 @@ impl Library {
             if handle.is_focused(w) {
                 caption = name.clone();
             }
-            let segment = div()
-                .id(("season-progress", i))
-                .w(px(cell))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .rounded(px(3.))
-                .hover(|d| d.bg(rgba(0xffffff20)))
-                .focus_visible(|d| d.bg(rgba(0xffffff44)))
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(8.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(rgba(0xffffff70))
-                        .when(fraction > 0., |d| {
-                            d.child(
-                                div()
-                                    .h_full()
-                                    .w(relative(fraction))
-                                    .rounded(px(2.))
-                                    .bg(self.cinema_accent()),
-                            )
-                        }),
-                );
+            let segment =
+                div()
+                    .id(("season-progress", i))
+                    .w(px(cell))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .rounded(px(3.))
+                    .hover(|d| d.bg(rgba(0xffffff20)))
+                    .focus_visible(|d| d.bg(rgba(0xffffff44)))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(8.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(rgba(0xffffff70))
+                            .when(fraction > 0., |d| {
+                                d.child(div().h_full().w(relative(fraction)).rounded(px(2.)).bg(
+                                    self.season_colour().unwrap_or_else(|| self.cinema_accent()),
+                                ))
+                            }),
+                    );
             rail = rail.child(
                 accessibility::focus(
                     accessibility::button(segment, name.clone(), Some(handle.clone()), false),
@@ -717,6 +758,7 @@ impl Library {
                             self.state.season_scroll.clone(),
                             selected,
                             scrolling::animations_enabled(cx),
+                            self.season_colour().unwrap_or_else(|| rgb(0xb4deff)),
                         ))
                     },
                 );
@@ -804,7 +846,9 @@ impl Library {
                             self.episode_display_name(episode),
                             if width < 480. { 24. } else { 30. },
                         )
-                        .line_clamp(2),
+                        .max_w_full()
+                        .line_clamp(2)
+                        .text_ellipsis(),
                     )
                     .when(!metadata.is_empty(), |d| {
                         d.child(metadata_label(metadata, 13., BODY))
@@ -1221,7 +1265,7 @@ impl Library {
                     .as_ref()
                     .is_some_and(|target| target.id == episode.id),
                 |row| {
-                    let accent = self.cinema_accent();
+                    let accent = self.season_colour().unwrap_or_else(|| self.cinema_accent());
                     row.bg(Rgba { a: 0.09, ..accent })
                         .border_color(Rgba { a: 0.46, ..accent })
                 },
@@ -1277,6 +1321,25 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Div {
         let width = content_width(w);
+        let colour = self.season_colour();
+        let rule = |text| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(section_heading(text, 20.))
+                .child(div().flex_1().h(px(1.)).bg(linear_gradient(
+                    90.,
+                    linear_color_stop(
+                        Rgba {
+                            a: 0.37,
+                            ..colour.unwrap_or(rgb(BODY))
+                        },
+                        0.,
+                    ),
+                    linear_color_stop(transparent_black(), 1.),
+                )))
+        };
         let page = self.state.page.as_ref();
         let episodes = page.map(|p| p.items.as_slice()).unwrap_or_default();
         let cast = self.cast_cards(item, w, cx).map(|cast| panel().child(cast));
@@ -1332,7 +1395,7 @@ impl Library {
             .flex()
             .flex_col()
             .gap_2()
-            .child(ruled_heading("All episodes", 20.));
+            .child(rule("All episodes"));
         for (i, ep) in episodes.iter().enumerate() {
             rows = rows.child(self.series_episode_row(ep, i, list_width, w, cx));
         }
@@ -1349,7 +1412,7 @@ impl Library {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(ruled_heading("Up next", 20.))
+                    .child(rule("Up next"))
                     .child(
                         div()
                             .flex()
@@ -1403,6 +1466,8 @@ impl Library {
             None
         };
         let content = div()
+            .relative()
+            .child(season_light(colour, scrolling::animations_enabled(cx)))
             .when_some(pending, |d, id| {
                 let view = cx.weak_entity();
                 d.on_children_prepainted(move |_, w, _| {

@@ -231,6 +231,21 @@ impl DesktopSettings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn artwork_effects_are_independent_and_old_profiles_stay_static() {
+        use crate::preferences::ArtworkEffect;
+        let mut profile: super::DesktopSettings =
+            serde_json::from_str(r#"{"appearance":{"reduce_motion":true}}"#).unwrap();
+        assert_eq!(profile.appearance.adaptive_light, ArtworkEffect::Off);
+        assert_eq!(profile.appearance.live_backdrops, ArtworkEffect::Off);
+        profile.appearance.adaptive_light = ArtworkEffect::Subtle;
+        profile.appearance.live_backdrops = ArtworkEffect::Bold;
+        let json = serde_json::to_string(&profile).unwrap();
+        let loaded: super::DesktopSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(profile.appearance, loaded.appearance);
+        assert!(loaded.appearance.reduce_motion);
+    }
+
     use super::*;
     use crate::preferences::{self, ArtworkColourIntensity, FeaturedBackground};
 
@@ -335,6 +350,8 @@ mod tests {
         assert!(!legacy.artwork_glass_navigation);
         let mut settings = DesktopSettings::default();
         settings.appearance = AppearancePreferences {
+            adaptive_light: preferences::ArtworkEffect::Vivid,
+            live_backdrops: preferences::ArtworkEffect::Subtle,
             oled_surfaces: true,
             show_technical_badges: false,
             show_rating_badges: false,

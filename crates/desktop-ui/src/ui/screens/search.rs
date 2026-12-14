@@ -731,11 +731,7 @@ impl Library {
                 })
         } else {
             let face = self.catalog_face(item, width, layout.poster, selected, play);
-            if self.formats.for_item(item).is_some_and(|f| f.mixed()) {
-                face.children(self.card_format_strip(item, &id, width, cx))
-            } else {
-                face
-            }
+            face.children(self.card_format_strip(item, &id, width, cx))
         };
         let item = item.clone();
         accessibility::title_button(
@@ -813,8 +809,10 @@ impl Library {
                     chips = chips.child(
                         pill(("recent-search", i), term.clone(), Some(SEARCH), false).on_click(
                             cx.listener(move |s, _, w, cx| {
-                                s.search
-                                    .update(cx, |input, cx| input.set_value(term.clone(), w, cx));
+                                s.search.update(cx, |input, cx| {
+                                    input.set_value(term.clone(), w, cx);
+                                    cx.emit(gpui_component::input::InputEvent::Change);
+                                });
                                 s.search.read(cx).focus_handle(cx).focus(w, cx);
                             }),
                         ),
@@ -837,7 +835,21 @@ impl Library {
                         .children(accessibility::status(status)),
                 );
             } else if state.groups.is_empty() && state.progress.failures().is_empty() {
-                body = body.child(self.empty("No matching titles or people."));
+                body = body.child(empty_scene(
+                    "No matching titles or people",
+                    "Try a shorter title, another spelling or an actor’s name.",
+                    div().child(
+                        pill("clear-no-results", "Clear search", Some(SEARCH), true).on_click(
+                            cx.listener(|s, _, w, cx| {
+                                s.search.update(cx, |input, cx| {
+                                    input.set_value("", w, cx);
+                                    cx.emit(gpui_component::input::InputEvent::Change);
+                                });
+                                s.search.read(cx).focus_handle(cx).focus(w, cx);
+                            }),
+                        ),
+                    ),
+                ));
             }
             if !state.progress.failures().is_empty() {
                 let message = state

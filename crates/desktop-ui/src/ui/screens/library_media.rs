@@ -351,12 +351,31 @@ impl Library {
                 },
             )
             .child(if self.state.wall.pages.total == Some(0) {
-                let message = match self.state.download_category {
-                    DownloadCategory::All => "Download a title to watch it here.",
-                    DownloadCategory::Movies => "No downloaded movies yet.",
-                    DownloadCategory::Series => "No downloaded shows yet.",
+                let (heading,kind) = match self.state.download_category {
+                    DownloadCategory::All => ("Ready for offline viewing",None),
+                    DownloadCategory::Movies => ("No downloaded movies yet",Some("Movie")),
+                    DownloadCategory::Series => ("No downloaded shows yet",Some("Series")),
                 };
-                div().px(px(CONTENT_GUTTER)).child(self.empty(message))
+                let mut actions = div();
+                let mut found = false;
+                if !self.is_offline(None) {
+                    for (format,caption) in [("Movie","Browse movies"),("Series","Browse shows")] {
+                        if kind.is_some_and(|k| k != format) {continue;}
+                        if let Some(lib) = self.libraries.iter().find(|lib|lib.catalog_kind()==Some(format)) {
+                            let query=CatalogQuery { kind:format, library:Some(lib.id.clone()),..Default::default() };
+                            actions = actions.child(pill(caption,caption,None,!found)
+                                .on_click(cx.listener(move |s,_,w,cx|s.navigate(Screen::Library(Tab::Browse,query.clone()),w,cx))));
+                            found=true;
+                        }
+                    }
+                }
+                if !found {actions=actions.child(discover_action(cx));}
+                let message = if self.is_offline(None) {
+                    "Reconnect to Jellyfin to download titles for your next trip."
+                } else {
+                    "Choose Download on a movie or episode. Finished downloads appear here, even when you’re offline."
+                };
+                div().px(px(CONTENT_GUTTER)).child(empty_scene(heading,message,actions))
             } else {
                 self.catalog_wall(&CatalogQuery::default(), w, cx)
             })

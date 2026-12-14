@@ -10,11 +10,16 @@ const CONTROL: u32 = 0x202635;
 const CONNECTION_TEXT: u32 = 0xbec7d3;
 
 pub(super) fn backdrop(motion: bool) -> Div {
+    tide(motion, 0.)
+}
+
+pub(super) fn tide(motion: bool, radius: f32) -> Div {
     static TIDE: OnceLock<gpui::Shader> = OnceLock::new();
     div()
         .absolute()
         .inset_0()
         .overflow_hidden()
+        .rounded(px(radius))
         .bg(rgb(0x000000))
         .child(
             canvas(
@@ -39,7 +44,7 @@ pub(super) fn backdrop(motion: bool) -> Div {
                     let time = if motion { (seconds % 468.) as f32 } else { 0. };
                     w.paint_shader(
                         bounds,
-                        Default::default(),
+                        px(radius).into(),
                         shader,
                         gpui::ShaderInstance::at(time),
                     );

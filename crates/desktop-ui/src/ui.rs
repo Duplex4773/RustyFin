@@ -1109,6 +1109,7 @@ impl Library {
     }
 
     fn leave_view(&mut self, window: &mut Window, cx: &mut App) {
+        self.formats.expanded = None;
         self.stop_theme_media(window, cx);
         if self.series_target_job.take().is_some() {
             self.state.reload_series_target = true;
@@ -1183,6 +1184,10 @@ impl Library {
         }
         if self.search_keyboard.take().is_some() {
             self.search.read(cx).focus_handle(cx).focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.formats.expanded.take().is_some() {
             cx.notify();
             return;
         }
@@ -1468,7 +1473,10 @@ impl Library {
                             rustyfin_core::jellyfin::catalog_cache::remember_title(&path, &item);
                             rustyfin_core::jellyfin::catalog_cache::remember_page(
                                 &path,
-                                rustyfin_core::jellyfin::catalog_cache::View::Children { item: &item.id, season: season.as_deref() },
+                                rustyfin_core::jellyfin::catalog_cache::View::Children {
+                                    item: &item.id,
+                                    season: season.as_deref(),
+                                },
                                 start,
                                 &page,
                             );

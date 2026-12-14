@@ -16,10 +16,98 @@ pub(super) struct Artwork {
     pub(super) trickplay: super::trickplay::Trickplay,
     pub(super) glass: super::glass::ArtworkGlass,
     marquee: MarqueeArtwork,
+    previews: std::collections::HashMap<Art, CardPreview>,
     cache: DecodedArtwork<Arc<RenderImage>>,
     season_accent: Cell<Option<(ImageId, Option<Rgba>)>>,
     episode_accent: Cell<Option<(ImageId, Option<Rgba>)>>,
     requests: ArtworkRequests,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CardPreview {
+    corners: [Hsla; 4],
+    pub tint: Rgba,
+    loaded: Instant,
+}
+
+fn preview_shader() -> &'static Shader {
+    static SHADER: std::sync::OnceLock<Shader> = std::sync::OnceLock::new();
+    SHADER.get_or_init(|| {
+        Shader::new(ShaderSource::new(
+            "Artwork preview",
+            r#"
+        fn shade(input: ShaderInput) -> vec4<f32> {
+            let uv = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), input.uv);
+            let top = mix(input.colors[0],input.colors[1],uv.x);
+            let bottom = mix(input.colors[2],input.colors[3],uv.x);
+            return mix(top,bottom,uv.y);
+        }
+    "#,
+        ))
+        .expect("valid artwork preview shader")
+    })
+}
+
+impl CardPreview {
+    fn sample(image: &RenderImage) -> Option<Self> {
+        let pixels = image.as_bytes(0)?;
+        let width = image.size(0).width.0 as usize;
+        let height = image.size(0).height.0 as usize;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        // Four low-pass samples give us a blurred preview without retaining the
+        // full image, allocating another texture or fetching a separate thumbnail.
+        let mut corners = [Hsla::default(); 4];
+        for (index, corner) in corners.iter_mut().enumerate() {
+            let mut sums = [0u32; 3];
+            for y in 0..4 {
+                for x in 0..4 {
+                    let row = (2 * (y + (index / 2) * 4) + 1) * height / 16;
+                    let col = (2 * (x + (index % 2) * 4) + 1) * width / 16;
+                    let i = (row * width + col) * 4;
+                    for c in 0..3 {
+                        sums[c] += u32::from(*pixels.get(i + c)?);
+                    }
+                }
+            }
+            let [b, g, r] = sums.map(|v| v as f32 / (16. * 255.));
+            *corner = Rgba { r, g, b, a: 1. }.into();
+        }
+        let tone = corners.iter().max_by(|a, b| a.s.total_cmp(&b.s))?;
+        let tint = hsla(tone.h, tone.s.min(0.68), 0.73, 1.).into();
+        Some(Self {
+            corners,
+            tint,
+            loaded: Instant::now(),
+        })
+    }
+
+    pub fn paint(self, bounds: Bounds<Pixels>, ready: bool, w: &mut Window, cx: &App) {
+        let a = if ready {
+            if !super::scrolling::animations_enabled(cx) {
+                return;
+            }
+            (1. - self.loaded.elapsed().as_secs_f32() / 0.22).max(0.)
+        } else {
+            1.
+        };
+        if a <= 0. || !bounds.intersects(&w.content_mask().bounds) {
+            return;
+        }
+        if ready {
+            w.request_animation_frame();
+        }
+        w.paint_shader(
+            bounds,
+            px(8.).into(),
+            preview_shader(),
+            ShaderInstance {
+                colors: self.corners.map(|c| Hsla { a, ..c }),
+                ..Default::default()
+            },
+        );
+    }
 }
 
 #[derive(Default)]
@@ -51,6 +139,29 @@ impl Artwork {
     pub fn detail_has_backdrop(&self, item: &Item, w: &Window) -> bool {
         item.art(ArtKind::Backdrop).is_some()
             && super::screens::marquee_art(item, w).is_some_and(|art| !self.cache.failed(&art))
+    }
+
+    pub fn preview(&self, key: Option<&Art>) -> Option<CardPreview> {
+        let key = key?;
+        if self.cache.failed(key) {
+            return None;
+        }
+        self.previews.get(key).copied()
+    }
+
+    fn remember(&mut self, key: &Art, image: &RenderImage) {
+        if matches!(key.kind, ArtKind::Logo | ArtKind::Chapter(_)) {
+            return;
+        }
+        if let Some(preview) = CardPreview::sample(image) {
+            // Keep small colour samples when the full-size texture leaves the LRU.
+            if self.previews.len() >= 512
+                && let Some(oldest) = self.previews.values().map(|p| p.loaded).min()
+            {
+                self.previews.retain(|_, p| p.loaded > oldest);
+            }
+            self.previews.insert(key.clone(), preview);
+        }
     }
 
     pub fn get(&self, key: Option<Art>) -> Option<Arc<RenderImage>> {
@@ -175,6 +286,7 @@ impl Artwork {
         for image in self.cache.clear() {
             cx.drop_image(image, Some(w));
         }
+        self.previews.clear();
         self.chapter_tiles.clear(w, cx);
         self.trickplay.clear(w, cx);
         self.glass.clear(w, cx);
@@ -445,6 +557,7 @@ impl Library {
                 let _ = view.update(cx, |s, cx| {
                     if let Some(key) = s.artwork.requests.complete(request) {
                         let entry = image.map(|image| {
+                            s.artwork.remember(&key, &image);
                             let bytes = (0..image.frame_count())
                                 .filter_map(|i| image.as_bytes(i))
                                 .map(<[u8]>::len)
@@ -459,5 +572,29 @@ impl Library {
             })
             .detach();
         }
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::{CardPreview, RenderImage, Rgba, preview_shader};
+    #[test]
+    fn preview_preserves_quadrants_and_bgra_order() {
+        let _ = preview_shader();
+        let pixels = image::RgbaImage::from_fn(2, 2, |x, y| {
+            image::Rgba([255 * y as u8, 0, 255 * x as u8, 255])
+        });
+        let preview =
+            CardPreview::sample(&RenderImage::new(vec![image::Frame::new(pixels)])).unwrap();
+        let [black, red, blue, magenta] = preview.corners.map(Rgba::from);
+        assert!(
+            black.r == 0.
+                && red.r > 0.95
+                && red.b < 0.05
+                && blue.b > 0.95
+                && blue.r < 0.05
+                && magenta.b > 0.95
+                && magenta.r > 0.95
+        );
     }
 }

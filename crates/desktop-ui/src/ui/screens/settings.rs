@@ -1,6 +1,6 @@
 use super::*;
 use crate::preferences::{
-    AppearancePreferences, ArtworkColourIntensity, FeaturedBackground, GalleryMode,
+    AppearancePreferences, ArtworkColourIntensity, ArtworkEffect, FeaturedBackground, GalleryMode,
 };
 use gpui_component::{
     FocusTrapElement as _,
@@ -221,8 +221,18 @@ impl Library {
             .justify_between()
             .hover(|d| d.bg(rgba(HOVER_FILL)))
             .active(|d| d.bg(rgba(PRESS_FILL)))
-            .focus(|d| d.bg(rgba(MICRO_FILL)).border_color(rgb(FOCUS)))
-            .child(section_heading(name, 18.).font_weight(FontWeight::BOLD))
+            .focus(|d| {
+                d.bg(rgba(MICRO_FILL))
+                    .border_color(rgb(FOCUS))
+                    .shadow(vec![illumination(rgb(FOCUS), 1.)])
+            })
+            .child(
+                section_heading(name, 18.)
+                    .font_weight(FontWeight::BOLD)
+                    .when_some(self.settings_artwork_accent(), |d, accent| {
+                        d.text_color(rgb(TEXT).blend(Rgba { a: 0.38, ..accent }))
+                    }),
+            )
             .child(icon(if open { "\u{e70e}" } else { "\u{e70d}" }, 11.).text_color(rgb(META)))
             .aria_expanded(open);
         let header = accessibility::button(
@@ -268,7 +278,8 @@ impl From<Div> for SettingAdornment {
 impl Library {
     pub(super) fn settings_artwork_accent(&self) -> Option<Rgba> {
         self.settings_overlay.as_ref()?;
-        Some(self.artwork.glass.surface_colours()?.accent)
+        self.season_colour()
+            .or_else(|| self.artwork.glass.surface_colours().map(|c| c.accent))
     }
 
     pub(super) fn settings_row(
@@ -311,7 +322,11 @@ impl Library {
             .cursor_pointer()
             .hover(|d| d.bg(rgba(HOVER_FILL)).border_color(rgba(REST_EDGE)))
             .active(|d| d.bg(rgba(PRESS_FILL)))
-            .focus(|d| d.bg(rgba(MICRO_FILL)).border_color(rgb(FOCUS)))
+            .focus(|d| {
+                d.bg(rgba(MICRO_FILL))
+                    .border_color(rgb(FOCUS))
+                    .shadow(vec![illumination(rgb(FOCUS), 1.)])
+            })
             .when(state.is_none(), |d| {
                 d.child(
                     div()
@@ -885,12 +900,74 @@ impl Library {
                 |p| &mut p.blur_player_dock,
             ),
         ]);
+        let effects = group().child(
+            div().p_3().flex().flex_col().gap_3()
+                .child(self.effect_choice(
+                    "adaptive-light", "Adaptive light",
+                    "Carry colours from the edges of the artwork into the banner and shelf below.",
+                    |a| &mut a.adaptive_light, cx))
+                .child(self.effect_choice(
+                    "live-backdrops", "Live backdrops",
+                    if appearance.reduce_motion {
+                        "Paused by Reduce motion. Your strength is saved."
+                    } else {
+                        "Slowly shift light over artwork. Pauses while scrolling, playing video or using another window."
+                    },
+                    |a| &mut a.live_backdrops, cx))
+        );
         section_stack()
             .child(background)
+            .child(effects)
             .child(self.gallery_settings(cx))
             .child(self.settings_section("Artwork and surfaces", artwork, cx))
             .child(self.settings_section("Motion and player", motion, cx))
             .child(self.settings_section("Details theme media", self.detail_theme_settings(cx), cx))
+    }
+
+    fn effect_choice(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        description: &'static str,
+        field: fn(&mut AppearancePreferences) -> &mut ArtworkEffect,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut appearance = self.prefs.appearance;
+        let current = *field(&mut appearance);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_heading(title, 16.))
+            .child(label(description, 14., BODY))
+            .child(
+                div().flex().flex_wrap().gap_2().mt_1().children(
+                    [
+                        (ArtworkEffect::Off, "Off"),
+                        (ArtworkEffect::Subtle, "Subtle"),
+                        (ArtworkEffect::Vivid, "Vivid"),
+                        (ArtworkEffect::Bold, "Bold"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (level, name))| {
+                        self.named_settings_choice(
+                            cx,
+                            (id, i),
+                            name,
+                            format!("{title}, {name}"),
+                            current == level,
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if current != level {
+                                s.update_settings(cx, |prefs| {
+                                    *field(&mut prefs.appearance) = level
+                                });
+                            }
+                        }))
+                    }),
+                ),
+            )
     }
 
     fn gallery_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -1208,7 +1285,10 @@ impl Library {
             .bg(fill)
             .hover(move |d| d.bg(hover))
             .active(|d| d.bg(rgba(GLASS_FILL)))
-            .focus_visible(|d| d.border_color(rgb(FOCUS)))
+            .focus_visible(|d| {
+                d.border_color(rgb(FOCUS))
+                    .shadow(vec![illumination(rgb(FOCUS), 1.)])
+            })
             .when(selected && glyph.is_none(), |d| {
                 d.child(
                     div()
@@ -1287,6 +1367,7 @@ impl Library {
                 )
             },
         );
+        let accent = self.season_colour().unwrap_or(accent);
         let side = if viewport.width >= px(720.) {
             (viewport.width * 0.075).min(px(80.))
         } else {

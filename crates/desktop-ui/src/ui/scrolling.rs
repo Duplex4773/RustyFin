@@ -361,6 +361,8 @@ impl Library {
                             })
                         {
                             let _ = view.update(cx, |s, cx| {
+                                s.formats.expanded = None;
+                                s.artwork.glass.lighting.scrolling();
                                 s.state.wheel_input(
                                     *surface,
                                     handle,

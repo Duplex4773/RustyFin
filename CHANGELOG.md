@@ -2,6 +2,13 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.136 - 2026-12-14
+
+- Choose **Adaptive light** and **Live backdrops** independently in Appearance. Both start off and offer Subtle, Vivid and Bold strengths. Reduce motion keeps backdrops still.
+- Select a technical badge to see the reported format. Add colour to video range labels and carry season poster colours into the episode list.
+- Refine artwork loading, card highlights, progress bars, shelf edges, Settings accents, focus indicators and navigation transitions.
+- Offer next steps when a library, download list or search is empty, or when Discover cannot reach Jellyfin.
+
 ## 0.1.135 - 2026-12-14
 
 - Give Discover a full-width backdrop and clearer shelf headings. Movies and Shows keep technical badges on the artwork and show ratings beside the year.

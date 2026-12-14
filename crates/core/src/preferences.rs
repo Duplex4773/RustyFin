@@ -198,9 +198,21 @@ pub enum GalleryMode {
     ArtworkThenBlack,
 }
 
+/// Independent desktop effects. Existing profiles keep their static artwork.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArtworkEffect {
+    #[default]
+    Off,
+    Subtle,
+    Vivid,
+    Bold,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearancePreferences {
+    pub adaptive_light: ArtworkEffect,
+    pub live_backdrops: ArtworkEffect,
     pub oled_surfaces: bool,
     pub show_technical_badges: bool,
     pub show_rating_badges: bool,
@@ -217,6 +229,8 @@ pub struct AppearancePreferences {
 impl Default for AppearancePreferences {
     fn default() -> Self {
         Self {
+            adaptive_light: ArtworkEffect::Off,
+            live_backdrops: ArtworkEffect::Off,
             oled_surfaces: false,
             show_technical_badges: true,
             show_rating_badges: true,

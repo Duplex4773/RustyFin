@@ -211,6 +211,20 @@ pub(super) fn primary_action(button: Stateful<Div>) -> Stateful<Div> {
         })
 }
 
+pub(super) fn illumination(tint: Rgba, strength: f32) -> BoxShadow {
+    BoxShadow {
+        inset: false,
+        color: Rgba {
+            a: 0.24 * strength,
+            ..tint
+        }
+        .into(),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(9.),
+        spread_radius: px(0.),
+    }
+}
+
 pub(super) fn panel_shadow() -> BoxShadow {
     BoxShadow {
         inset: false,

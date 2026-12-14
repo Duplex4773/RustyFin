@@ -79,6 +79,25 @@ impl Library {
         let wall = &self.state.wall;
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         if let Some(error) = wall.page_error.as_ref().or(wall.index_error.as_ref()) {
+            let retry = pill("retry-catalog", "Retry", Some(REFRESH), false).on_click(cx.listener(
+                |s, _, w, cx| {
+                    if s.is_offline(None) {
+                        s.state.wall.invalidate();
+                        s.retry_offline_connection(w, cx);
+                    } else {
+                        s.state.wall.page_error = None;
+                        s.state.wall.index_error = None;
+                    }
+                    cx.notify();
+                },
+            ));
+            if wall.pages.total.unwrap_or(0) == 0 {
+                return body.child(div().px(px(CONTENT_GUTTER)).child(empty_scene(
+                    "This library is unavailable",
+                    error.clone(),
+                    div().child(retry).child(discover_action(cx)),
+                )));
+            }
             body = body.child(
                 div()
                     .px(px(CONTENT_GUTTER))
@@ -86,32 +105,19 @@ impl Library {
                     .items_center()
                     .gap_2()
                     .child(label(error.clone(), 13., MUTED))
-                    .child(
-                        pill("retry-catalog", "Retry", Some(REFRESH), false).on_click(cx.listener(
-                            |s, _, w, cx| {
-                                if s.is_offline(None) {
-                                    s.state.wall.invalidate();
-                                    s.retry_offline_connection(w, cx);
-                                } else {
-                                    s.state.wall.page_error = None;
-                                    s.state.wall.index_error = None;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                    .child(retry),
             );
         }
         let total = wall.pages.total.unwrap_or(0);
         if total == 0 {
-            let message = if wall.pages.total.is_some() {
-                "No titles match this view."
-            } else {
-                "Loading…"
-            };
-            return body.when(wall.page_error.is_none(), |d| {
-                d.child(label(message, 15., MUTED).px(px(CONTENT_GUTTER)).py_5())
-            });
+            if wall.pages.total.is_none() {
+                return body.child(label("Loading…", 15., MUTED).px(px(CONTENT_GUTTER)).py_5());
+            }
+            return body.child(div().px(px(CONTENT_GUTTER)).child(empty_scene(
+                "No titles match this view",
+                "Try a different filter or explore another part of your library.",
+                div().child(discover_action(cx)),
+            )));
         }
         let square = matches!(q.kind, "MusicArtist" | "MusicAlbum" | "Audio");
         let square = square
@@ -231,9 +237,7 @@ impl Library {
                         }
                     }),
                 );
-                if self.card_formats(item).is_some_and(|f| f.mixed()) {
-                    face = face.children(self.card_format_strip(item, &id, layout.card_width, cx));
-                }
+                face = face.children(self.card_format_strip(item, &id, layout.card_width, cx));
                 let origin = CoverOrigin::Browse(i);
                 let card = card_frame(face, layout.card_width, id).when(
                     animate && (preview || matches!(item.kind.as_str(), "Movie" | "Series")),
@@ -253,8 +257,9 @@ impl Library {
                         || self.card_formats(item),
                     )
                     .when(
-                        item.name.chars().count() as f32 * CARD_TITLE_SIZE * 0.55
-                            > layout.card_width,
+                        self.formats.expanded.is_none()
+                            && item.name.chars().count() as f32 * CARD_TITLE_SIZE * 0.55
+                                > layout.card_width,
                         |card| {
                             let name = item.name.clone();
                             card.tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))

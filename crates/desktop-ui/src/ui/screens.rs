@@ -192,6 +192,67 @@ fn metadata_label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
 fn title(text: impl Into<SharedString>, size: f32) -> Div {
     label(text, size, TEXT).font_weight(FontWeight::BOLD)
 }
+fn empty_scene(heading: &'static str, message: impl Into<SharedString>, actions: Div) -> Div {
+    let message = message.into();
+    div()
+        .relative()
+        .w_full()
+        .max_w(px(930.))
+        .mx_auto()
+        .my_3()
+        .rounded(px(16.))
+        .child(connection::tide(false, 16.))
+        .child(coat(90., 0x080d14f2, 0x080d1438, 0.09, 0.95).rounded(px(16.)))
+        .child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_2()
+                .p_6()
+                .child(crate::navigation_icons::waterline(112., 28.))
+                .child(accessibility::heading(
+                    title(heading, 23.),
+                    heading.into(),
+                    2,
+                ))
+                .child(label(message.clone(), 14., BODY).max_w(px(510.)))
+                .children(accessibility::status(&message))
+                .child(actions.mt_2().flex().flex_wrap().items_center().gap_2()),
+        )
+}
+
+fn discover_action(cx: &Context<Library>) -> impl IntoElement {
+    pill("empty-discover", "Explore Discover", None, true)
+        .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Discover, w, cx)))
+}
+
+fn notice_mark(id: &'static str, glyph: &'static str, tint: Rgba, cx: &App) -> AnyElement {
+    let mark = div()
+        .flex_none()
+        .size(px(27.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(Rgba { a: 0.14, ..tint })
+        .text_color(tint)
+        .child(icon(glyph, 14.));
+    if !scrolling::animations_enabled(cx) {
+        return mark.into_any_element();
+    }
+    mark.with_animation(
+        id,
+        Animation::new(Duration::from_millis(210)).with_easing(ease_out_quint()),
+        |mark, t| {
+            mark.opacity(t)
+                .layer_translate(point(px(0.), px(4. * (1. - t))))
+        },
+    )
+    .into_any_element()
+}
+
 fn page_heading(text: impl Into<SharedString>, size: f32) -> Div {
     let text = text.into();
     accessibility::heading(title(text.clone(), size), text, 1)
@@ -370,7 +431,11 @@ fn pill_with_icon(
         .id(id)
         .focusable()
         .tab_stop(true)
-        .focus(|d| d.border_2().border_color(rgb(FOCUS)))
+        .focus_visible(|d| {
+            d.border_2()
+                .border_color(rgb(FOCUS))
+                .shadow(vec![illumination(rgb(FOCUS), 1.)])
+        })
         .flex_none()
         .flex()
         .items_center()
@@ -731,10 +796,15 @@ impl Library {
                 )
             },
         );
-        let card = card.when_some(item.recommendation_reason.as_ref(), |card, reason| {
-            let caption = reason.caption();
-            card.tooltip(move |w, cx| Tooltip::new(caption.clone()).build(w, cx))
-        });
+        let card = card.when_some(
+            item.recommendation_reason
+                .as_ref()
+                .filter(|_| self.formats.expanded.is_none()),
+            |card, reason| {
+                let caption = reason.caption();
+                card.tooltip(move |w, cx| Tooltip::new(caption.clone()).build(w, cx))
+            },
+        );
         card.on_click(cx.listener(move |s, _, w, cx| {
             if let Some(CoverOrigin::Discover(row, index)) = origin {
                 s.state.shelf = Some(row);
@@ -809,7 +879,10 @@ impl Library {
             .overflow_hidden()
             .rounded(px(8.))
             .bg(rgb(SURFACE));
-        if let Some(art) = self.artwork.get(key) {
+        let preview = self.artwork.preview(key.as_ref());
+        let art = self.artwork.get(key);
+        let ready = art.is_some();
+        if let Some(art) = art {
             picture = picture.child(
                 img(art)
                     .rounded(px(8.))
@@ -818,8 +891,18 @@ impl Library {
                     .size_full()
                     .object_fit(ObjectFit::Cover),
             );
-        } else {
+        } else if preview.is_none() {
             picture = picture.child(icon(VIDEO, 23.).text_color(rgb(MUTED)));
+        }
+        if let Some(preview) = preview {
+            picture = picture.child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, cx| preview.paint(bounds, ready, w, cx),
+                )
+                .absolute()
+                .inset_0(),
+            );
         }
         let progress = item
             .run_time_ticks
@@ -951,6 +1034,7 @@ impl Library {
                 selected,
                 quick,
                 progress.map(|value| (value, self.cinema_accent())),
+                preview.map_or_else(|| self.cinema_accent(), |p| p.tint),
             ))
             .child(
                 name.line_height(px(CARD_TITLE_LINE))
@@ -1664,15 +1748,19 @@ impl Library {
             .as_ref()
             .filter(|action| action.applies_to(&self.message));
         Some(
-            div()
+            glass_panel(div())
                 .relative()
-                .bg(rgb(0x30292c))
+                .mx_auto()
+                .my_2()
+                .max_w(px(900.))
+                .bg(rgba(0x211e23f2))
+                .child(notice_mark("action-status", "\u{e946}", rgb(0xffc9b0), cx))
                 .px_4()
                 .py_2()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(label(self.message.clone(), 14., 0xffdfdb).flex_1())
+                .child(label(self.message.clone(), 14., TEXT).flex_1().min_w_0())
                 .children(accessibility::status(&self.message))
                 .when(
                     crate::player::PLAYBACK_CAPS.display_controls
@@ -2023,6 +2111,7 @@ impl Render for Library {
         self.artwork
             .glass
             .sample(artwork.as_deref(), surface, motion, transition_start, w, cx);
+        self.update_lighting(artwork.as_deref(), w, cx);
         let connecting = self.server.is_none() || self.adding_connection.is_some();
         self.state.cover_anchors.clear();
         self.load_next_episode_page(w, cx);

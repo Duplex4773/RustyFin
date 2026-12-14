@@ -792,47 +792,59 @@ impl Library {
             } else {
                 "Couldn't refresh Home. Showing previously loaded titles."
             };
-            header = header.child(
+            let actions = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .when(!self.home.loading(), |d| {
+                    d.child(
+                        pill(
+                            "retry-home",
+                            if self.offline.sign_in_required {
+                                "Sign in again"
+                            } else {
+                                "Retry"
+                            },
+                            Some(REFRESH),
+                            false,
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if offline {
+                                s.retry_offline_connection(w, cx);
+                            } else {
+                                s.refresh(w, cx);
+                            }
+                        })),
+                    )
+                })
+                .when(self.home.loading(), |d| {
+                    d.child(label("Retrying…", 14., MUTED))
+                })
+                .child(
+                    pill("home-downloads", "Open Downloads", None, false)
+                        .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx))),
+                );
+            let notice = if self.shelves.is_empty() && self.featured.is_empty() {
+                let heading = if self.offline.sign_in_required {
+                    "Sign in to reconnect"
+                } else if offline {
+                    "You’re offline"
+                } else {
+                    "Discover is unavailable"
+                };
+                empty_scene(heading, message, actions)
+            } else {
                 div()
-                    .px(px(CONTENT_GUTTER))
                     .py_3()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(label(message, 15., TEXT))
-                    .when(!self.home.loading(), |d| {
-                        d.child(
-                            pill(
-                                "retry-home",
-                                if self.offline.sign_in_required {
-                                    "Sign in again"
-                                } else {
-                                    "Retry"
-                                },
-                                Some(REFRESH),
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |s, _, w, cx| {
-                                    if offline {
-                                        s.retry_offline_connection(w, cx);
-                                    } else {
-                                        s.refresh(w, cx);
-                                    }
-                                },
-                            )),
-                        )
-                    })
-                    .when(self.home.loading(), |d| {
-                        d.child(label("Retrying…", 14., MUTED))
-                    })
-                    .child(
-                        pill("home-downloads", "Open Downloads", None, false).on_click(
-                            cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)),
-                        ),
-                    ),
-            );
+                    .child(actions)
+            };
+            header = header.child(div().px(px(CONTENT_GUTTER)).child(notice));
         } else {
             for (origin, host, failures) in self.home.failures() {
                 let mut notice = div()
@@ -923,6 +935,8 @@ impl Library {
                 // Preserve vertical page scrolling even with the pointer over a poster.
                 .overflow_hidden()
                 .on_scroll(cx.listener(move |s, event: &ScrollEvent, _, cx| {
+                    s.formats.expanded = None;
+                    s.artwork.glass.lighting.scrolling();
                     let mut delta = event.delta.pixel_delta(px(32.));
                     if event.delta.precise() && !event.modifiers.shift {
                         s.state
@@ -1100,6 +1114,9 @@ impl Library {
                     section = section.child(coat(180., 0, 0x000000ff, 0.76, 1.));
                 }
             }
+            if row == 0 && !self.featured.is_empty() {
+                section = section.children(self.artwork.glass.edge_light(true));
+            }
             if shelf.items.len() > columns as usize {
                 let mut arrows = div().flex().gap_2();
                 for (i, (name, code, dir)) in
@@ -1124,7 +1141,50 @@ impl Library {
                 }
                 heading = heading.child(arrows);
             }
-            scroll = scroll.child(section.child(heading).child(strip));
+            let edge_scroll = handle.clone();
+            let row_content =
+                div()
+                    .relative()
+                    .child(strip)
+                    .when(shelf.items.len() > columns as usize, |d| {
+                        d.child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, w, _| {
+                                    let offset = -edge_scroll.offset().x;
+                                    let limit = edge_scroll.max_offset().x;
+                                    for (right, visible) in
+                                        [(false, offset > px(1.)), (true, limit - offset > px(1.))]
+                                    {
+                                        if !visible {
+                                            continue;
+                                        }
+                                        let edge = px(12.);
+                                        let origin = if right {
+                                            bounds.right() - edge
+                                        } else {
+                                            bounds.left()
+                                        };
+                                        let rect = Bounds::new(
+                                            point(origin, bounds.top()),
+                                            size(edge, bounds.size.height),
+                                        );
+                                        w.paint_quad(fill(
+                                            rect,
+                                            linear_gradient(
+                                                if right { 270. } else { 90. },
+                                                linear_color_stop(rgba(0x07090d92), 0.),
+                                                linear_color_stop(rgba(0x07090d00), 1.),
+                                            ),
+                                        ));
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    });
+            scroll = scroll.child(section.child(heading).child(row_content));
         }
         self.state.discover_layout_size = Some(w.viewport_size());
         let mut body = div().relative().flex_1().min_w_0().min_h_0().child(scroll);
@@ -1138,6 +1198,12 @@ impl Library {
                 .py(px(10.))
                 .pl(px(16.))
                 .pr(px(8.))
+                .child(notice_mark(
+                    "undo-status",
+                    "\u{e73e}",
+                    self.cinema_accent(),
+                    cx,
+                ))
                 .child(
                     div()
                         .flex_1()

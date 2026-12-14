@@ -10,6 +10,8 @@ use std::{
     time::Instant,
 };
 
+mod lighting;
+
 const NEUTRAL: u32 = SURFACE;
 const WASH_WIDTH: u32 = 144;
 const WASH_HEIGHT: u32 = 96;
@@ -290,6 +292,7 @@ pub(super) struct ArtworkColours {
 }
 
 struct ArtworkLayers {
+    edge: Option<lighting::EdgeLight>,
     colours: Option<ArtworkColours>,
     ambient: Arc<RenderImage>,
     glow: Arc<RenderImage>,
@@ -300,6 +303,9 @@ struct ArtworkLayers {
 
 impl ArtworkLayers {
     fn release(self, w: &mut Window, cx: &mut App) {
+        if let Some(edge) = self.edge {
+            edge.release(w, cx);
+        }
         cx.drop_image(self.ambient, Some(w));
         cx.drop_image(self.glow, Some(w));
         cx.drop_image(self.diffuse, Some(w));
@@ -344,6 +350,7 @@ pub(super) enum ArtworkSurface {
 }
 
 pub(super) struct ArtworkGlass {
+    pub(super) lighting: lighting::Lighting,
     source: (Option<ImageId>, ArtworkSurface),
     featured_accent: Option<(ImageId, Option<Rgba>)>,
     accent_from: Option<Rgba>,
@@ -357,6 +364,7 @@ pub(super) struct ArtworkGlass {
 impl Default for ArtworkGlass {
     fn default() -> Self {
         Self {
+            lighting: Default::default(),
             source: (None, ArtworkSurface::Ambient),
             featured_accent: None,
             accent_from: None,
@@ -461,6 +469,7 @@ impl ArtworkGlass {
                     accent,
                 });
                 self.layers = Some(ArtworkLayers {
+                    edge: None,
                     colours,
                     ambient: texture(ambient_frame(Some(&palette))),
                     glow: texture(hero_glow_frame(&palette)),
@@ -552,7 +561,7 @@ impl ArtworkGlass {
     }
 
     pub fn hero_finish(&self, mode: FeaturedBackground) -> Div {
-        let scrim = artwork_hero_scrim();
+        let scrim = artwork_hero_scrim().children(self.edge_light(false));
         if mode == FeaturedBackground::OledBlack {
             return scrim;
         }

@@ -293,10 +293,22 @@ impl Library {
         active: bool,
     ) -> Stateful<Div> {
         let text = text.into();
+        self.named_settings_choice(cx, id, text.clone(), text, active)
+    }
+
+    pub(super) fn named_settings_choice(
+        &self,
+        cx: &App,
+        id: impl Into<ElementId>,
+        text: impl Into<SharedString>,
+        name: impl Into<SharedString>,
+        active: bool,
+    ) -> Stateful<Div> {
+        let name = name.into();
         let name: SharedString = if active {
-            format!("{text}, selected").into()
+            format!("{name}, selected").into()
         } else {
-            text.clone()
+            name
         };
         let style = if active {
             self.settings_artwork_accent()
