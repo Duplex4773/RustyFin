@@ -624,7 +624,16 @@ impl Library {
             BG
         };
         let bar_bottom = nav_size.height() + nav_size.top_inset() * floating;
-        let opacity = if glass { 70. + 155. * docked } else { 255. };
+        let cinema = self.state.organizer.is_none()
+            && (screen.cinematic_detail()
+                || (matches!(screen, Screen::Discover) && self.featured.get(self.hero).is_some()));
+        let opacity = if glass {
+            70. + 155. * docked
+        } else if cinema {
+            150. + 105. * docked
+        } else {
+            255.
+        };
         div()
             .absolute()
             .top_0()
@@ -647,7 +656,9 @@ impl Library {
                         .right_0()
                         .top(px(bar_bottom - 1.))
                         .h(px(1.))
-                        .bg(rgba(0xffffff18)),
+                        .bg(rgba(
+                            0xffffff00 | if cinema { (24. * docked) as u32 } else { 24 },
+                        )),
                 )
             })
             .child(

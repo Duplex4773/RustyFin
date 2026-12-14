@@ -2,6 +2,14 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.135 - 2026-12-14
+
+- Give Discover a full-width backdrop and clearer shelf headings. Movies and Shows keep technical badges on the artwork and show ratings beside the year.
+- Show the episode title, resume time and remaining time together. Keep the next three episodes beside the list on wide screens and above it on smaller screens.
+- Centre the desktop player controls on wide screens and keep playback menus clear of the seek bar and clocks.
+- Preview OLED Black, Artwork Halo and Artwork Wash with the same image in Appearance.
+- Offer Continue offline for playable, unfinished downloads. Show the formats of saved copies, separate transfers from ready titles and hide transfer rates while offline.
+
 ## 0.1.134 - 2026-12-10
 
 - Share download retry decisions and account-scoped grouping for the Downloaded Library. Temporary network and file-lock failures keep unfinished copies queued.

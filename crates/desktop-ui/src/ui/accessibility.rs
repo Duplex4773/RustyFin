@@ -543,13 +543,13 @@ pub(super) fn poster_button(
     item: &crate::jellyfin::Item,
     poster: Poster,
     selected: bool,
-    formats: Option<&super::formats::CardFormats>,
+    formats: impl FnOnce() -> Option<crate::jellyfin::formats::Formats>,
 ) -> Stateful<Div> {
     if !active() {
         return control;
     }
     let mut name = title_name(item);
-    if let Some(formats) = formats.and_then(|formats| formats.for_item(item)) {
+    if let Some(formats) = formats() {
         let labels = if formats.mixed() {
             "Mixed formats".to_owned()
         } else {

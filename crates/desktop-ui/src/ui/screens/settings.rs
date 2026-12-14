@@ -586,6 +586,137 @@ impl Library {
         ])
     }
 
+    fn background_choice(
+        &self,
+        index: usize,
+        mode: FeaturedBackground,
+        name: &'static str,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let active = self.prefs.home.featured.background == mode;
+        let accent = self.cinema_accent();
+        let frame = self
+            .artwork
+            .marquee_layers()
+            .last()
+            .map(|(image, _)| image)
+            .or_else(|| match &self.state.screen {
+                Screen::Detail(item, _) => self.artwork.get(crate::ui::artwork::background(item)),
+                _ => None,
+            });
+        let (dominant, secondary) = self
+            .artwork
+            .glass
+            .surface_colours()
+            .map(|colours| (colours.dominant, colours.secondary))
+            .unwrap_or((rgb(0x345c79), rgb(0xd78050)));
+        let strength = match self.prefs.home.featured.colour_intensity {
+            ArtworkColourIntensity::Subtle => 0.42,
+            ArtworkColourIntensity::Vivid => 0.68,
+            ArtworkColourIntensity::Bold => 0.92,
+        };
+        let ink = |tint| {
+            rgb(0).blend(Rgba {
+                a: strength,
+                ..tint
+            })
+        };
+        let (edge, centre) = match mode {
+            FeaturedBackground::OledBlack => (rgb(0), rgba(0)),
+            FeaturedBackground::ArtworkHalo => (
+                rgb(0),
+                Rgba {
+                    a: 0.48,
+                    ..ink(dominant)
+                },
+            ),
+            FeaturedBackground::ArtworkWash => (
+                ink(dominant),
+                Rgba {
+                    a: 0.45,
+                    ..ink(secondary)
+                },
+            ),
+        };
+        let radius = px(8.);
+        let layer = |angle, left, right| {
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_t(radius)
+                .bg(linear_gradient(
+                    angle,
+                    linear_color_stop(left, 0.),
+                    linear_color_stop(right, 1.),
+                ))
+        };
+        let preview = div()
+            .relative()
+            .w_full()
+            .h(px(84.))
+            .rounded_t(radius)
+            .bg(linear_gradient(
+                125.,
+                linear_color_stop(dominant, 0.),
+                linear_color_stop(secondary, 1.),
+            ))
+            .children(frame.map(|image| {
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .rounded_t(radius)
+            }))
+            .child(layer(90., edge, centre))
+            .when(mode != FeaturedBackground::ArtworkWash, |d| {
+                d.child(layer(
+                    180.,
+                    rgba(0),
+                    rgba(if mode == FeaturedBackground::OledBlack {
+                        0x000000ff
+                    } else {
+                        0x000000a0
+                    }),
+                ))
+            })
+            .child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .left_2()
+                    .child(crate::navigation_icons::waterline(87., 22.)),
+            );
+        let button = div()
+            .id(("featured-background", index))
+            .flex_1()
+            .min_w(px(154.))
+            .rounded(px(10.))
+            .border_2()
+            .border_color(if active { accent } else { rgba(REST_EDGE) })
+            .bg(if active {
+                Rgba { a: 0.14, ..accent }
+            } else {
+                rgba(0x080a1066)
+            })
+            .cursor_pointer()
+            .hover(|d| d.bg(rgb(ACTIVE)))
+            .child(preview)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_2()
+                    .child(label(name, 13., TEXT).font_weight(FontWeight::SEMIBOLD))
+                    .when(active, |d| {
+                        d.child(icon("\u{e73e}", 13.).text_color(accent))
+                    }),
+            );
+        self.settings_button(accessibility::button(button, name, None, active), cx)
+    }
+
     fn appearance_settings(&self, cx: &mut Context<Self>) -> Div {
         let current = self.prefs.home.featured.background;
         let choices = [
@@ -627,21 +758,14 @@ impl Library {
                         .gap_2()
                         .children(choices.into_iter().enumerate().map(
                             |(index, (mode, name, _))| {
-                                self.settings_choice(
-                                    cx,
-                                    ("featured-background", index),
-                                    name,
-                                    current == mode,
-                                )
-                                .on_click(cx.listener(
-                                    move |s, _, _, cx| {
+                                self.background_choice(index, mode, name, cx)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
                                         if s.prefs.home.featured.background != mode {
                                             s.update_settings(cx, |settings| {
                                                 settings.home.featured.background = mode
                                             });
                                         }
-                                    },
-                                ))
+                                    }))
                             },
                         )),
                 )

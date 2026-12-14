@@ -386,11 +386,14 @@ impl Library {
         if let Some(ep) = target.filter(|_| is_series) {
             let (time, progress) = episode_timing(ep);
             let episode_title = self.episode_display_name(ep);
-            let caption = match time {
-                Some(time) => format!("{episode_title} · {time}"),
-                None => episode_title,
+            let caption = episode_heading(ep, episode_title);
+            let play_label = if ep.position() > 0 {
+                resume_at(ep)
+            } else if ep.index_number.is_some() && ep.parent_index_number.is_some() {
+                episode_play_label(ep)
+            } else {
+                "Play episode".into()
             };
-            let play_label = episode_play_label(ep);
             let button = named_pill(
                 "resume-series",
                 play_label.clone(),
@@ -402,25 +405,45 @@ impl Library {
                 div()
                     .max_w_full()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .when_some(progress, |row, fraction| {
-                        row.child(
-                            div()
-                                .w(px(56.))
-                                .h(px(4.))
-                                .flex_none()
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(rgba(0xffffff55))
-                                .child(div().h_full().w(relative(fraction)).bg(rgb(TEXT))),
-                        )
-                    })
-                    .child(metadata_label(caption, 14., BODY).min_w_0().truncate())
-                    .children(
-                        self.formats
-                            .for_item(ep)
-                            .and_then(|formats| format_strip::strip(&formats, false)),
+                    .flex_col()
+                    .gap_1()
+                    .child(self.eyebrow(if ep.position() > 0 {
+                        "CONTINUE WATCHING"
+                    } else {
+                        "NEXT EPISODE"
+                    }))
+                    .child(
+                        title(caption, if compact { 18. } else { 22. })
+                            .line_clamp(2)
+                            .text_ellipsis(),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(progress, |row, fraction| {
+                                row.child(
+                                    div()
+                                        .w(px((width * 0.15).clamp(80., 200.)))
+                                        .h(px(4.))
+                                        .rounded_full()
+                                        .bg(rgba(0xffffff55))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(relative(fraction))
+                                                .rounded_full()
+                                                .bg(self.cinema_accent()),
+                                        ),
+                                )
+                            })
+                            .children(time.map(|time| metadata_label(time, 13., BODY)))
+                            .children(
+                                self.formats
+                                    .for_item(ep)
+                                    .and_then(|formats| format_strip::strip(&formats, false)),
+                            ),
                     ),
             );
             let ep = ep.clone();
@@ -523,8 +546,8 @@ impl Library {
             .children(metadata)
             .children(self.downloaded_badge(item))
             .children(synopsis.map(|synopsis| self.detail_synopsis(synopsis, w, cx)))
-            .child(self.detail_actions_row(item, primary, actions, cx))
-            .children(episode_context);
+            .children(episode_context)
+            .child(self.detail_actions_row(item, primary, actions, cx));
         let copy = self.settle_cover_copy(copy, w);
         let back = glyph_button("Back", BACK)
             .size(px(36.))

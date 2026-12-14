@@ -122,13 +122,13 @@ pub(super) const SERIES_SPLIT_MIN: f32 = 920.;
 pub(super) const SIDEBAR_FRACTION: f32 = 0.32;
 pub(super) const CARD_TITLE_SIZE: f32 = 14.;
 pub(super) const CARD_META_SIZE: f32 = 12.;
-pub(super) const CARD_CAPTION_GAP: f32 = 5.;
-pub(super) const CARD_TITLE_LINE: f32 = 18.;
-pub(super) const CARD_META_LINE: f32 = 15.;
+pub(super) const CARD_CAPTION_GAP: f32 = 8.;
+pub(super) const CARD_TITLE_LINE: f32 = 20.;
+pub(super) const CARD_META_LINE: f32 = 20.;
 pub(super) const CARD_CAPTION_HEIGHT: f32 = CARD_CAPTION_GAP + CARD_TITLE_LINE + CARD_META_LINE;
 pub(super) const CARD_INSET: f32 = 6.;
-pub(super) const CARD_PROGRESS_HEIGHT: f32 = 3.;
-pub(super) const CARD_PROGRESS_BOTTOM: f32 = 4.;
+pub(super) const CARD_PROGRESS_HEIGHT: f32 = 4.;
+pub(super) const CARD_PROGRESS_BOTTOM: f32 = 7.;
 pub(super) const EPISODE_TITLE_SIZE: f32 = 15.;
 
 pub(super) fn artwork_hero_scrim() -> Div {

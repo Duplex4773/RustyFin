@@ -31,6 +31,16 @@ pub(super) fn strip(formats: &Formats, compact: bool) -> Option<Div> {
 }
 
 impl Library {
+    pub(super) fn card_formats(&self, item: &Item) -> Option<Formats> {
+        if !self.prefs.appearance.show_technical_badges {
+            return None;
+        }
+        if matches!(self.state.screen, Screen::Downloads) {
+            return self.downloads.saved_formats(item);
+        }
+        self.formats.for_item(item)
+    }
+
     pub(super) fn card_format_strip(
         &self,
         item: &Item,
@@ -38,10 +48,7 @@ impl Library {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.prefs.appearance.show_technical_badges {
-            return None;
-        }
-        let formats = self.formats.for_item(item)?;
+        let formats = self.card_formats(item)?;
         let compact = width < 155.;
         let inset = px(CARD_INSET);
         if !formats.mixed() {
@@ -80,17 +87,28 @@ impl Library {
                     .child(icon(if open { "\u{e70e}" } else { "\u{e70d}" }, 9.)),
             );
         if open {
-            let mut rows = div().overflow_hidden();
+            let mut rows = div().overflow_hidden().flex().flex_col();
             let mut height = px(0.);
             for (name, values) in formats.details() {
-                height += px(13.);
+                let line = if compact { 13. } else { 16. };
+                height += px(line);
                 rows = rows.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(5.))
-                        .child(label(name, 10., MUTED).line_height(px(13.)))
-                        .child(label(values, 10., TEXT).line_height(px(13.)).truncate()),
+                        .child(
+                            label(name, 10., BODY)
+                                .flex_none()
+                                .w(px(53.))
+                                .line_height(px(line)),
+                        )
+                        .child(
+                            label(values, 10., TEXT)
+                                .min_w_0()
+                                .line_height(px(line))
+                                .truncate(),
+                        ),
                 );
             }
             panel = panel

@@ -196,6 +196,14 @@ fn page_heading(text: impl Into<SharedString>, size: f32) -> Div {
     let text = text.into();
     accessibility::heading(title(text.clone(), size), text, 1)
 }
+fn ruled_heading(text: &'static str, size: f32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(section_heading(text, size))
+        .child(div().flex_1().h(px(1.)).bg(rgba(0xffffff27)))
+}
 fn section_heading(text: impl Into<SharedString>, size: f32) -> Div {
     let text = text.into();
     accessibility::heading(title(text.clone(), size), text, 2)
@@ -431,6 +439,18 @@ fn pill_with_icon(
     };
     accessibility::button(control, accessible_name, None, false)
 }
+fn resume_at(item: &Item) -> String {
+    format!("Resume at {}", clock(item.position() as f64 / 10_000_000.))
+}
+
+fn episode_heading(item: &Item, name: String) -> String {
+    match (item.parent_index_number, item.index_number) {
+        (Some(s), Some(e)) => format!("S{s} E{e} · {name}"),
+        (_, Some(e)) => format!("Episode {e} · {name}"),
+        _ => name,
+    }
+}
+
 fn episode_play_label(item: &Item) -> String {
     let action = if item.position() > 0 {
         "Resume"
@@ -472,7 +492,7 @@ fn coat(angle: f32, from: u32, to: u32, start: f32, end: f32) -> Div {
         linear_color_stop(rgba(to), end),
     ))
 }
-const CATALOG_GAP: f32 = 6.;
+const CATALOG_GAP: f32 = 13.;
 
 #[derive(Clone, Copy)]
 pub(super) struct CatalogGrid {
@@ -569,19 +589,18 @@ fn score_badges(ratings: PosterRatings, imdb: Option<f64>) -> impl Iterator<Item
     [critic, audience].into_iter().flatten()
 }
 
-fn poster_scores(ratings: PosterRatings, bottom: f32) -> Option<Div> {
+fn poster_scores(ratings: PosterRatings, height: Pixels) -> Option<Div> {
     let mut badges = score_badges(ratings, None).peekable();
     badges.peek()?;
     Some(
         div()
             .absolute()
-            .bottom(px(bottom))
-            .right(px(CARD_INSET))
+            .top(height + px(CARD_TITLE_LINE + CARD_CAPTION_GAP))
+            .right_0()
             .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(2.))
-            .children(badges),
+            .items_center()
+            .gap(px(6.))
+            .children(badges.map(|badge| badge.px_0().bg(rgba(0)))),
     )
 }
 
@@ -728,6 +747,34 @@ impl Library {
         }))
     }
 
+    fn cinema_accent(&self) -> Rgba {
+        if self.prefs.appearance.artwork_accent_colours {
+            self.artwork
+                .glass
+                .featured_accent()
+                .or_else(|| self.artwork.glass.surface_colours().map(|p| p.accent))
+                .unwrap_or_else(|| rgb(0xffac74))
+        } else {
+            rgb(0xffac74)
+        }
+    }
+
+    fn eyebrow(&self, text: impl Into<SharedString>) -> Div {
+        let accent = self.cinema_accent();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().w(px(29.)).h(px(2.)).bg(accent))
+            .child(
+                label(text, 12., TEXT)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(accent)
+                    .font_weight(FontWeight::BOLD),
+            )
+    }
+
     fn shelf_face(
         &self,
         item: &Item,
@@ -826,14 +873,14 @@ impl Library {
         let secondary = if continued {
             let mut parts = Vec::new();
             if let (Some(season), Some(episode)) = (item.parent_index_number, item.index_number) {
-                parts.push(format!("S{season} • E{episode}"));
+                parts.push(format!("S{season} E{episode}"));
             } else if let Some(year) = item.production_year {
                 parts.push(year.to_string());
             }
             if item.position() > 0 {
                 if let Some(total) = item.run_time_ticks.filter(|t| *t > item.position()) {
                     parts.push(format!(
-                        "{}m left",
+                        "{} min left",
                         (total - item.position()).div_ceil(600_000_000)
                     ));
                 } else {
@@ -898,7 +945,12 @@ impl Library {
             .relative()
             .when(!self.can_play_title(item), |card| card.opacity(0.55))
             .child(face_motion::art_card(
-                picture, width, height, selected, quick, progress,
+                picture,
+                width,
+                height,
+                selected,
+                quick,
+                progress.map(|value| (value, self.cinema_accent())),
             ))
             .child(
                 name.line_height(px(CARD_TITLE_LINE))
@@ -969,7 +1021,7 @@ impl Library {
         let text = if self.busy {
             "Opening…".into()
         } else if item.position() > 0 {
-            format!("Resume  ·  {}", clock(item.position() as f64 / 10_000_000.))
+            resume_at(item)
         } else {
             "Play".into()
         };
@@ -1066,8 +1118,9 @@ impl Library {
             .gap_3()
             .child(self.wordmark(item, 360., 94.));
         if item.series_name.is_some() {
-            details = details
-                .child(title(format!("{}  ·  {}", item.caption(), item.name), 18.).line_clamp(2));
+            details = details.child(
+                title(episode_heading(item, self.episode_display_name(item)), 18.).line_clamp(2),
+            );
         }
         let mut tags = div().flex().flex_wrap().items_center().gap_2();
         for value in [

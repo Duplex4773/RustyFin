@@ -12,6 +12,9 @@ pub(super) struct CatalogWall {
     last_scroll_y: Pixels,
     pub columns: usize,
     pub card_width: f32,
+    pub ready_files: usize,
+    pub offline_resume: Option<crate::jellyfin::offline::Download>,
+    resume_job: Option<Task<()>>,
     page_job: Option<Task<()>>,
     index_job: Option<Task<()>>,
     pub page_error: Option<String>,
@@ -32,6 +35,9 @@ impl Default for CatalogWall {
             last_scroll_y: px(0.),
             columns: 1,
             card_width: 0.,
+            ready_files: 0,
+            offline_resume: None,
+            resume_job: None,
             page_job: None,
             index_job: None,
             page_error: None,
@@ -53,12 +59,18 @@ impl CatalogWall {
             .scroll_to_item(if descending { 26 - index } else { index });
     }
 
+    pub fn refresh_resume(&mut self) {
+        self.resume_job = None;
+        self.offline_resume = None;
+    }
+
     pub fn suspend(&mut self) {
         self.needs_prefetch = true;
         if self.page_job.is_some() {
             self.cached = false;
         }
         self.page_job = None;
+        self.refresh_resume();
         self.index_job = None;
         self.rail_focus = None;
         self.picks.hovered = false;
@@ -161,8 +173,32 @@ impl Screen {
 impl Library {
     pub(super) fn load_wall(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.state.screen, Screen::Downloads) {
+            if self.state.wall.resume_job.is_none()
+                && let Some(profile) = self.downloads.profile.clone()
+            {
+                let records = self.downloads.records.clone();
+                let category = self.state.download_category;
+                let source = profile.clone();
+                let task = cx.background_executor().spawn(async move {
+                    super::downloads::continue_offline(records, category, &source)
+                });
+                self.state.wall.resume_job = Some(cx.spawn_in(w, async move |view, cx| {
+                    let pick = task.await;
+                    let _ = view.update(cx, |s, cx| {
+                        if matches!(s.state.screen, Screen::Downloads)
+                            && s.downloads.profile.as_ref() == Some(&profile)
+                            && s.state.download_category == category
+                        {
+                            s.state.wall.offline_resume = pick;
+                            s.state.wall.needs_prefetch = true;
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
             if self.state.wall.pages.total.is_none() {
-                let items = self.download_gallery();
+                let (items, files) = self.download_gallery();
+                self.state.wall.ready_files = files;
                 let total = items.len();
                 let wall = &mut self.state.wall;
                 wall.pages.whole_result = true;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::jellyfin::formats::Formats;
 use crate::jellyfin::offline::{Download, DownloadQuality, Transfer};
 use std::{
     collections::{HashMap, HashSet},
@@ -28,13 +29,13 @@ impl DownloadCategory {
         (Self::Movies, "Movies"),
         (Self::Series, "Shows"),
     ];
-
 }
 
 #[derive(Default, PartialEq)]
 struct DownloadScan {
     titles: HashMap<String, usize>,
     files: HashMap<String, DownloadFile>,
+    formats: HashMap<String, Formats>,
     posters: HashMap<String, PathBuf>,
 }
 
@@ -73,6 +74,10 @@ impl Downloads {
 
     pub fn file(&self, key: &str) -> Option<DownloadFile> {
         self.scan.files.get(key).copied()
+    }
+
+    pub fn saved_formats(&self, item: &Item) -> Option<Formats> {
+        self.scan.formats.get(&item.id).cloned()
     }
 
     pub fn cover(&self, item: &Item) -> Option<&Path> {
@@ -128,7 +133,7 @@ impl Library {
         !self.is_offline(Some(item)) || self.downloads_for(item) > 0
     }
 
-    pub(super) fn download_gallery(&self) -> Vec<Item> {
+    pub(super) fn download_gallery(&self) -> (Vec<Item>, usize) {
         gallery_items(
             &self.downloads.records,
             &self.downloads.scan,
@@ -728,6 +733,64 @@ impl Library {
         {
             self.downloads.notice = format!("Could not save offline progress. {e}");
         }
+        if force
+            && self.downloads.playing.is_some()
+            && matches!(self.state.screen, Screen::Downloads)
+        {
+            self.state.wall.refresh_resume();
+        }
+    }
+}
+
+// Called once per gallery load on the background executor. Read the same
+// rendition-independent journal as playback, including unsynchronised seeks.
+pub(super) fn continue_offline(
+    records: Vec<Download>,
+    category: DownloadCategory,
+    profile: &Path,
+) -> Option<Download> {
+    records
+        .into_iter()
+        .filter(|d| match category {
+            DownloadCategory::Movies => d.item.kind == "Movie",
+            DownloadCategory::Series => d.item.kind == "Episode",
+            DownloadCategory::All => matches!(d.item.kind.as_str(), "Movie" | "Episode"),
+        })
+        .filter_map(|mut d| {
+            if !d.playable_on_disk(profile) {
+                return None;
+            }
+            d.item = d.item_with_progress(profile).ok()?;
+            let position = d.item.position();
+            if position == 0
+                || d.item
+                    .run_time_ticks
+                    .is_some_and(|n| n > 0 && position >= n)
+                || d.item.user_data.as_ref().and_then(|data| data.played) == Some(true)
+            {
+                return None;
+            }
+            let date = d
+                .item
+                .user_data
+                .as_ref()
+                .and_then(|data| data.last_played_date.clone());
+            Some(((d.has_pending_progress(profile), date, d.queued), d))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, download)| download)
+}
+
+pub(super) fn copy_formats(record: &Download) -> Formats {
+    // A transcoded file cannot inherit the original's technical badges.
+    if record.quality != DownloadQuality::Original {
+        return Formats::from_streams(&[], false);
+    }
+    match record.source.media_streams.as_deref() {
+        Some(streams) if !streams.is_empty() => {
+            Formats::from_streams(streams, record.item.kind == "Audio")
+        }
+        _ => record.item.file_formats(Some(&record.source.id)),
     }
 }
 
@@ -739,7 +802,16 @@ fn scan_downloads(records: &[Download], profile: &Path) -> DownloadScan {
             continue;
         };
         scan.files.insert(record.storage_key(), file);
-        if !matches!(file, DownloadFile::Complete(_)) || !seen.insert(&record.item.id) {
+        if !matches!(file, DownloadFile::Complete(_)) {
+            continue;
+        }
+        // Each saved rendition contributes to the group, but count a title only once.
+        let group = record.item.series_id.as_ref().unwrap_or(&record.item.id);
+        scan.formats
+            .entry(group.clone())
+            .or_default()
+            .merge(copy_formats(record));
+        if !seen.insert(&record.item.id) {
             continue;
         }
         let title = &record.item;
@@ -769,22 +841,27 @@ fn gallery_items(
     records: &[Download],
     scan: &DownloadScan,
     category: DownloadCategory,
-) -> Vec<Item> {
+) -> (Vec<Item>, usize) {
     let complete = records.iter().filter(|download| {
         matches!(
             scan.files.get(&download.storage_key()),
             Some(DownloadFile::Complete(_))
         )
     });
-    group_ready_downloads(complete)
+    let mut files = 0;
+    let titles = group_ready_downloads(complete)
         .into_iter()
         .filter(|group| match category {
             DownloadCategory::All => true,
             DownloadCategory::Movies => group.is_movie(),
             DownloadCategory::Series => group.is_show(),
         })
-        .map(|group| group.title)
-        .collect()
+        .map(|group| {
+            files += group.copies.len();
+            group.title
+        })
+        .collect();
+    (titles, files)
 }
 
 #[cfg(test)]
@@ -813,6 +890,60 @@ mod tests {
     }
 
     #[test]
+    fn offline_spotlight_requires_a_ready_unfinished_copy_in_the_chosen_category() {
+        use super::continue_offline;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let movie = record("film", "Movie", None);
+        let episode = record("episode", "Episode", Some("series"));
+        let picks =
+            |category| continue_offline(vec![movie.clone(), episode.clone()], category, profile);
+        movie.progress(profile, 80_000_000, false).unwrap();
+        assert!(picks(DownloadCategory::All).is_none());
+        fs::write(movie.dir(profile).join("original"), [0; 4]).unwrap();
+        assert_eq!(
+            picks(DownloadCategory::Movies).unwrap().item.position(),
+            80_000_000
+        );
+        assert!(picks(DownloadCategory::Series).is_none());
+        episode.progress(profile, 0, false).unwrap();
+        fs::write(episode.dir(profile).join("original"), [0; 4]).unwrap();
+        assert!(picks(DownloadCategory::Series).is_none());
+        episode.progress(profile, 20_000_000, false).unwrap();
+        assert_eq!(picks(DownloadCategory::Series).unwrap().item.id, "episode");
+        movie.progress(profile, 0, true).unwrap();
+        fs::write(episode.dir(profile).join("original"), [0; 3]).unwrap();
+        assert!(picks(DownloadCategory::All).is_none());
+    }
+
+    #[test]
+    fn saved_series_badges_only_describe_complete_local_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let mut records = [
+            record("one", "Episode", Some("series")),
+            record("two", "Episode", Some("series")),
+        ];
+        for (download, height) in records.iter_mut().zip([2160, 1080]) {
+            download.source.media_streams = Some(
+                serde_json::from_value(serde_json::json!([{
+                    "Type":"Video", "Codec":"hevc", "Height":height, "VideoRange":"HDR10"
+                }]))
+                .unwrap(),
+            );
+            fs::create_dir_all(download.dir(profile)).unwrap();
+        }
+        fs::write(records[0].dir(profile).join("original"), [0; 4]).unwrap();
+        let scan = scan_downloads(&records, profile);
+        assert_eq!(
+            scan.formats["series"].labels().collect::<Vec<_>>(),
+            ["4K", "HDR10", "HEVC"]
+        );
+        fs::write(records[1].dir(profile).join("original"), [0; 4]).unwrap();
+        assert!(scan_downloads(&records, profile).formats["series"].mixed());
+    }
+
+    #[test]
     fn gallery_groups_playable_episodes_and_keeps_queued_titles_out() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path();
@@ -832,7 +963,8 @@ mod tests {
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("original"), [0; 3]).unwrap();
         let scan = scan_downloads(&records, profile);
-        let titles = gallery_items(&records, &scan, DownloadCategory::All);
+        let (titles, files) = gallery_items(&records, &scan, DownloadCategory::All);
+        assert_eq!(files, 3);
         assert_eq!(
             titles.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
             ["show", "Movie"]
@@ -844,11 +976,11 @@ mod tests {
         );
         assert_eq!(scan.titles["show"], 2);
         assert_eq!(
-            gallery_items(&records, &scan, DownloadCategory::Movies)[0].id,
+            gallery_items(&records, &scan, DownloadCategory::Movies).0[0].id,
             "Movie"
         );
         assert_eq!(
-            gallery_items(&records, &scan, DownloadCategory::Series)[0].id,
+            gallery_items(&records, &scan, DownloadCategory::Series).0[0].id,
             "show"
         );
     }

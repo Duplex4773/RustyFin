@@ -270,7 +270,19 @@ impl Library {
         if tab != Tab::Recommended {
             row = row.child(self.browse_choice(
                 "sort",
-                tool("browse-sort", "Sort", Some(SORT), false),
+                tool(
+                    "browse-sort",
+                    if w.viewport_size().width >= px(960.) {
+                        SORTS
+                            .iter()
+                            .find(|(key, _)| *key == (q.sort, q.descending))
+                            .map_or("Sort", |(_, label)| *label)
+                    } else {
+                        "Sort"
+                    },
+                    Some(SORT),
+                    false,
+                ),
                 (q.sort, q.descending),
                 SORTS,
                 |s, sort, w, cx| s.change_filter(|q| (q.sort, q.descending) = sort, w, cx),

@@ -133,12 +133,12 @@ pub(super) fn art_card(
     height: f32,
     selected: bool,
     action: Option<AnyElement>,
-    progress: Option<f32>,
+    progress: Option<(f32, Rgba)>,
 ) -> Div {
     let face = art
         .relative()
         .size_full()
-        .when_some(progress, |d, progress| {
+        .when_some(progress, |d, (progress, accent)| {
             d.child(
                 div()
                     .absolute()
@@ -149,7 +149,13 @@ pub(super) fn art_card(
                     .overflow_hidden()
                     .rounded_full()
                     .bg(rgba(0x000000aa))
-                    .child(div().h_full().w(relative(progress)).bg(rgb(TEXT))),
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(progress))
+                            .rounded_full()
+                            .bg(accent),
+                    ),
             )
         });
     let frame = div().relative().flex_none().w(px(width)).h(px(height));
@@ -161,8 +167,9 @@ pub(super) fn art_card(
         pointer: true,
         focus: None,
         duration: (0.16, 0.12),
-        draw: Box::new(move |t, _| {
+        draw: Box::new(move |t, animate| {
             face.when(t > 0., |d| {
+                let d = d.when(animate, |d| d.layer_translate(point(px(0.), px(-2. * t))));
                 d.child(
                     action_reveal(t)
                         .absolute()

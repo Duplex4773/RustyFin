@@ -124,6 +124,8 @@ impl Library {
             (viewport_height * 0.37).clamp(if short { 184. } else { 246. }, 610.)
         } else if short {
             115.
+        } else if feed && viewport_height >= 850. {
+            (viewport_height * 0.235).clamp(184., 248.)
         } else {
             (viewport_height * 0.19).clamp(147., 184.)
         };
@@ -201,7 +203,12 @@ impl Library {
                 .w(px(area))
                 .overflow_hidden()
                 .fade_sides(px(feather), px(if portrait { feather } else { 0. }))
-                .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                .child(
+                    img(image)
+                        .size_full()
+                        .when(!spot && !portrait, |d| d.rounded_r(px(11.)))
+                        .object_fit(ObjectFit::Cover),
+                )
                 .opacity(alpha);
             panel = panel.child(image_layer);
         }
@@ -218,9 +225,28 @@ impl Library {
                 2,
             )
         } else {
-            section_heading(name.clone(), if short { 21. } else { 27. })
-                .line_height(px(if short { 24. } else { 31. }))
-                .truncate()
+            section_heading(
+                name.clone(),
+                if short {
+                    21.
+                } else if feed && height >= 190. {
+                    31.
+                } else {
+                    27.
+                },
+            )
+            .line_height(px(if short {
+                24.
+            } else if feed && height >= 190. {
+                37.
+            } else {
+                31.
+            }))
+            .when_else(
+                feed && height >= 230.,
+                |d| d.line_clamp(2).text_ellipsis(),
+                |d| d.truncate(),
+            )
         };
         let meta = div()
             .max_w_full()
@@ -234,8 +260,7 @@ impl Library {
             )
             .children(self.downloaded_badge(item))
             .children(
-                self.formats
-                    .for_item(item)
+                self.card_formats(item)
                     .and_then(|f| format_strip::strip(&f, true)),
             );
         let summary = item.overview.as_deref().unwrap_or("").trim();
@@ -246,9 +271,7 @@ impl Library {
             .flex_col()
             .gap(px(3.))
             .when(feed, |d| {
-                d.child(
-                    metadata_label(picks.entries[picks.index].reason.clone(), 12., BODY).truncate(),
-                )
+                d.child(self.eyebrow(picks.entries[picks.index].reason.clone()))
             })
             .child(heading)
             .child(meta)
@@ -257,7 +280,7 @@ impl Library {
                     label(summary.to_owned(), 13., META)
                         .line_height(px(17.))
                         .when_else(
-                            spot && height >= 290.,
+                            (spot && height >= 290.) || (feed && height >= 210.),
                             |d| d.line_clamp(2).text_ellipsis(),
                             |d| d.truncate(),
                         ),

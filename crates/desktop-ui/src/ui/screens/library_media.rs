@@ -156,8 +156,126 @@ impl Library {
         });
     }
 
+    fn offline_spotlight(&self, download: &Download, w: &Window, cx: &mut Context<Self>) -> Div {
+        let item = &download.item;
+        let compact = w.viewport_size().height < px(760.);
+        let (time, fraction) = detail::episode_timing(item);
+        let accent = self.cinema_accent();
+        let backdrop = self.artwork.get(item.landscape());
+        let poster = if backdrop.is_none() {
+            self.downloads.cover(item).map(Path::to_path_buf)
+        } else {
+            None
+        };
+        let target = download.clone();
+        let name = download_name(download, true);
+        let resume = resume_at(item);
+        let action = named_pill(
+            "continue-offline",
+            resume.clone(),
+            Some(PLAY),
+            PillStyle::Primary,
+            format!("{resume}, {name}"),
+        )
+        .on_click(cx.listener(move |s, _, w, cx| s.play_download(target.clone(), w, cx)));
+        let details = if item.kind == "Episode" && item.series_name.is_some() {
+            download_name(download, false)
+        } else {
+            download_quality(download)
+        };
+        let progress = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(action)
+            .children(time.map(|value| metadata_label(value, 13., TEXT)))
+            .when_some(fraction, |d, f| {
+                d.child(
+                    div()
+                        .rounded_full()
+                        .w(px(90.))
+                        .h(px(4.))
+                        .bg(rgba(0xffffff40))
+                        .child(div().h_full().w(relative(f)).rounded_full().bg(accent)),
+                )
+            });
+        let heading = item.series_name.as_ref().unwrap_or(&item.name);
+        let copy = div()
+            .flex_1()
+            .min_w_0()
+            .max_w(relative(if compact { 0.85 } else { 0.66 }))
+            .flex()
+            .flex_col()
+            .gap(px(if compact { 4. } else { 8. }))
+            .child(self.eyebrow("CONTINUE OFFLINE"))
+            .child(
+                title(heading.clone(), if compact { 19. } else { 28. })
+                    .line_height(px(if compact { 24. } else { 33. }))
+                    .line_clamp(2)
+                    .text_ellipsis(),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(metadata_label(details, 14., TEXT).min_w_0().truncate())
+                    .children(self.saved_format(download)),
+            )
+            .child(progress);
+        div()
+            .relative()
+            .flex_none()
+            .mx(px(CONTENT_GUTTER))
+            .mb_3()
+            .rounded(px(14.))
+            .bg(linear_gradient(
+                110.,
+                linear_color_stop(rgb(0x0b0d12), 0.),
+                linear_color_stop(rgb(BG).blend(Rgba { a: 0.24, ..accent }), 1.),
+            ))
+            .border_1()
+            .border_color(rgba(GLASS_EDGE))
+            .children(backdrop.map(series::saved_backdrop))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .px_5()
+                    .py(px(if compact { 12. } else { 22. }))
+                    .when_some(poster, |d, cover| {
+                        d.child(
+                            img(cover)
+                                .w(px(if compact { 72. } else { 98. }))
+                                .h(px(if compact { 108. } else { 147. }))
+                                .rounded(px(7.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
+                    .child(copy),
+            )
+    }
+
+    pub(super) fn saved_format(&self, download: &Download) -> Option<Div> {
+        if !self.prefs.appearance.show_technical_badges {
+            return None;
+        }
+        format_strip::strip(&crate::ui::downloads::copy_formats(download), true)
+    }
+
     pub(super) fn download_view(&self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let mut toolbar = div().flex().items_center().gap_2();
+        let mut toolbar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .bg(rgba(0x06080cb0))
+            .rounded_full()
+            .p_1()
+            .border_1()
+            .border_color(rgba(REST_EDGE));
         for (index, (category, name)) in DownloadCategory::ALL.into_iter().enumerate() {
             toolbar = toolbar.child(
                 pill(
@@ -196,6 +314,42 @@ impl Library {
                     .child(page_heading("Downloaded library", 26.))
                     .child(toolbar),
             )
+            .when_some(
+                self.state.wall.offline_resume.as_ref().filter(|download| {
+                    self.owns_download_scope(&download.item)
+                        && matches!(
+                            self.downloads.file(&download.storage_key()),
+                            Some(DownloadFile::Complete(_))
+                        )
+                }),
+                |d, download| d.child(self.offline_spotlight(download, w, cx)),
+            )
+            .when_some(
+                self.state.wall.pages.total.filter(|&count| count > 0),
+                |d, count| {
+                    d.child(
+                        div()
+                            .px(px(CONTENT_GUTTER))
+                            .pb_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(ruled_heading("Ready to watch", 18.).flex_1())
+                            .child(metadata_label(
+                                {
+                                    let files = self.state.wall.ready_files;
+                                    format!(
+                                        "{count} {}  ·  {files} {}",
+                                        if count == 1 { "title" } else { "titles" },
+                                        if files == 1 { "file" } else { "files" }
+                                    )
+                                },
+                                13.,
+                                BODY,
+                            )),
+                    )
+                },
+            )
             .child(if self.state.wall.pages.total == Some(0) {
                 let message = match self.state.download_category {
                     DownloadCategory::All => "Download a title to watch it here.",
@@ -214,7 +368,7 @@ impl Library {
             .records
             .iter()
             .filter(|d| {
-                (d.item.id == title_item.id || d.item.series_id.as_ref() == Some(&title_item.id))
+                d.belongs_to(title_item)
                     && matches!(
                         self.downloads.file(&d.storage_key()),
                         Some(DownloadFile::Complete(_))

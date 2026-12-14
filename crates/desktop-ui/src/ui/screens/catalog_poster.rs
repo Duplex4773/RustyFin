@@ -73,15 +73,6 @@ impl PosterText {
             w,
             cx,
         );
-        let subtitle = line(
-            &key.subtitle,
-            CARD_META_SIZE,
-            FontWeight::NORMAL,
-            META,
-            width,
-            w,
-            cx,
-        );
         let compact = key.width < px(155.);
         let labels = key
             .formats
@@ -128,6 +119,23 @@ impl PosterText {
                 )
             }),
         ];
+        let score_width = scores
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                s.as_ref()
+                    .map(|s| s.width + px(if i == 1 { 22. } else { 6. }))
+            })
+            .sum::<Pixels>();
+        let subtitle = line(
+            &key.subtitle,
+            CARD_META_SIZE,
+            FontWeight::NORMAL,
+            META,
+            Some((key.width - score_width).max(px(0.))),
+            w,
+            cx,
+        );
         Self {
             scores,
             key,
@@ -138,25 +146,18 @@ impl PosterText {
     }
 
     // Static scores take the same two slots as the interactive badges on hover.
-    fn paint_scores(&self, picture: Bounds<Pixels>, bottom: f32, w: &mut Window, cx: &mut App) {
-        let mut y = picture.bottom() - px(bottom + 20.);
+    fn paint_scores(&self, picture: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
+        let y = picture.bottom() + px(CARD_CAPTION_GAP + CARD_TITLE_LINE);
+        let mut edge = picture.right();
         for (i, score) in self.scores.iter().enumerate() {
             let Some(score) = score else {
                 continue;
             };
             let icon_space = if i == 1 { px(16.) } else { px(0.) };
-            let width = score.width + icon_space + px(10.);
-            let x = picture.right() - px(5.) - width;
-            w.paint_quad(
-                fill(
-                    Bounds::new(point(x, y), size(width, px(20.))),
-                    rgba(0x080a0de6),
-                )
-                .corner_radii(px(4.)),
-            );
+            let x = edge - score.width - icon_space;
             if i == 1 {
                 let _ = w.paint_svg(
-                    Bounds::new(point(x + px(5.), y + px(4.)), size(px(12.), px(12.))),
+                    Bounds::new(point(x, y + px(4.)), size(px(12.), px(12.))),
                     "icons/tomato.svg".into(),
                     None,
                     TransformationMatrix::unit(),
@@ -165,14 +166,14 @@ impl PosterText {
                 );
             }
             let _ = score.paint(
-                point(x + px(5.) + icon_space, y),
+                point(x + icon_space, y),
                 px(20.),
                 TextAlign::Left,
                 None,
                 w,
                 cx,
             );
-            y -= px(22.);
+            edge = x - px(6.);
         }
     }
 
@@ -247,7 +248,7 @@ fn paint_format_strip(
     }
 }
 
-fn paint_progress(picture: Bounds<Pixels>, progress: f32, w: &mut Window) {
+fn paint_progress(picture: Bounds<Pixels>, progress: f32, accent: Rgba, w: &mut Window) {
     let height = px(CARD_PROGRESS_HEIGHT);
     let track = Bounds::new(
         point(
@@ -263,7 +264,7 @@ fn paint_progress(picture: Bounds<Pixels>, progress: f32, w: &mut Window) {
                 track.origin,
                 size(track.size.width * progress, track.size.height),
             ),
-            rgb(TEXT),
+            accent,
         )
         .corner_radii(px(1.5)),
     );
@@ -279,25 +280,28 @@ impl Library {
         on_play: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Div {
         let height = image_height(item, width);
+        let accent = self.cinema_accent();
         let art = self.artwork.get(item.art(poster));
         let saved_art = (art.is_none() && self.owns_download_scope(item))
             .then(|| self.downloads.cover(item).map(std::path::Path::to_path_buf))
             .flatten();
         let has_saved_art = saved_art.is_some();
         let name = item.name.clone();
-        let subtitle = if item.kind == "Episode" {
+        let downloaded = matches!(self.state.screen, Screen::Downloads);
+        let subtitle = if downloaded && item.kind == "Series" {
+            let count = self.downloads_for(item);
+            format!(
+                "{count} {}",
+                if count == 1 { "episode" } else { "episodes" }
+            )
+        } else if item.kind == "Episode" {
             item.caption()
         } else {
             item.production_year
                 .map(|y| y.to_string())
                 .unwrap_or_default()
         };
-        let formats = self
-            .prefs
-            .appearance
-            .show_technical_badges
-            .then(|| self.formats.for_item(item).filter(|f| !f.mixed()))
-            .flatten();
+        let formats = self.card_formats(item).filter(|f| !f.mixed());
         let watched = item.user_data.as_ref().and_then(|u| u.played) == Some(true);
         let progress = item
             .run_time_ticks
@@ -332,7 +336,11 @@ impl Library {
             overlay = overlay.child(
                 div()
                     .absolute()
-                    .top(px(CARD_INSET))
+                    .when_else(
+                        width < 168. && self.prefs.appearance.show_technical_badges && available,
+                        |tick| tick.bottom(px(score_bottom)),
+                        |tick| tick.top(px(CARD_INSET)),
+                    )
                     .right(px(CARD_INSET))
                     .rounded_full()
                     .size(px(20.))
@@ -367,9 +375,9 @@ impl Library {
                 pointer: true,
                 focus: None,
                 duration: (0.16, 0.12),
-                draw: Box::new(move |t, _| {
+                draw: Box::new(move |t, animate| {
                     let mut overlay = if t > 0. {
-                        overlay.children(poster_scores(ratings, score_bottom))
+                        overlay.children(poster_scores(ratings, height))
                     } else {
                         overlay
                     };
@@ -409,7 +417,7 @@ impl Library {
                                         fill(picture, poster_scrim()).corner_radii(px(8.)),
                                     );
                                     if progress > 0. {
-                                        paint_progress(picture, progress, w);
+                                        paint_progress(picture, progress, accent, w);
                                     }
                                 });
                             }
@@ -446,9 +454,9 @@ impl Library {
                                             edge,
                                             BorderStyle::Solid,
                                         ));
-                                        if t == 0. {
-                                            text.paint_scores(picture, score_bottom, w, cx);
-                                        }
+                                    }
+                                    if t == 0. && bounds.intersects(&w.content_mask().bounds) {
+                                        text.paint_scores(picture, w, cx);
                                     }
                                     text.paint(picture, slot, w, cx);
                                     ((), text)
@@ -462,6 +470,7 @@ impl Library {
                     div()
                         .relative()
                         .size_full()
+                        .when(animate, |d| d.top(px(-2. * t)))
                         .when_some(saved_art, |d, cover| {
                             d.child(
                                 img(cover)

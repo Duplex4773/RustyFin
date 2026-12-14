@@ -19,12 +19,13 @@ fn wash_start(shelves: &[Shelf], row: usize) -> f32 {
 
 fn marquee_size(w: &Window) -> Size<Pixels> {
     let width = w.viewport_size().width;
-    // Leave space for two shelf headings, both caption lines, and the artwork.
-    let shelf_space = CONTINUE_WIDTH * 9. / 16. + HOME_POSTER_WIDTH * 1.5 + 244.;
+    // Keep a complete Continue Watching row reachable even on shorter windows.
     let viewport = w.viewport_size().height;
+    let shelf = home::ShelfLayout::new(ShelfKind::Continue, f32::from(width) - 2. * CONTENT_GUTTER);
+    let allowance = shelf.width * 9. / 16. + CARD_CAPTION_HEIGHT + 100.;
     let height = (viewport * HOME_HERO_FRACTION)
-        .min(viewport - px(shelf_space))
-        .max(px(NavSize::for_width(width).clearance() + 216.));
+        .min(viewport - px(allowance))
+        .max(px(NavSize::for_width(width).clearance() + 224.));
     size(width, height)
 }
 
@@ -73,12 +74,18 @@ fn hero_metadata(item: &Item) -> String {
     } else {
         &item.kind
     };
-    let mut parts = vec![kind.to_owned()];
+    let mut parts = Vec::new();
     if let Some(rating) = item.community_rating.filter(|r| *r > 0.) {
         parts.push(format!("★ {rating:.1}"));
     }
     if let Some(year) = item.production_year {
         parts.push(year.to_string());
+    }
+    if let Some(genre) = item.genres.as_ref().and_then(|g| g.first()) {
+        parts.push(genre.clone());
+    }
+    if parts.is_empty() {
+        parts.push(kind.to_owned());
     }
     parts.join("  ·  ")
 }
@@ -170,6 +177,15 @@ impl Library {
             .gap_2()
             .child(page_heading("Discover", 22.))
             .child(div().flex_1())
+            .child(self.home_tools(cx))
+    }
+
+    fn home_tools(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_none()
             .child(self.customise_home_button(cx))
             .child(
                 self.page_button(artwork_control(glyph_button("Refresh Home", REFRESH)), cx)
@@ -182,7 +198,7 @@ impl Library {
             artwork_control(pill(
                 "customise-home",
                 "Customise Home",
-                Some("\u{e713}"),
+                Some("\u{e9e9}"),
                 false,
             )),
             cx,
@@ -259,9 +275,9 @@ impl Library {
                 .child(img(image).size_full().object_fit(ObjectFit::Contain))
                 .child(coat(90., opaque, transparent, 0., 0.18))
         } else {
-            // Center the scene. Cap vertical cropping on shallow or ultrawide windows.
-            let width = banner.width.min(banner.height * (aspect * 1.42));
-            let margin = (banner.width - width) / 2.;
+            // Keep the focal area on the right, away from the title. Cap vertical cropping on shallow or ultrawide windows.
+            let width = banner.width.min(banner.height * (aspect * 1.65));
+            let margin = banner.width - width;
             div()
                 .absolute()
                 .top_0()
@@ -271,9 +287,8 @@ impl Library {
                 .overflow_hidden()
                 .child(img(image).size_full().object_fit(ObjectFit::Cover))
                 .when(margin > px(1.), |d| {
-                    let feather = (margin / width).clamp(0.01, 0.15);
+                    let feather = (margin / width).clamp(0.06, 0.32);
                     d.child(coat(90., opaque, transparent, 0., feather))
-                        .child(coat(90., transparent, opaque, 1. - feather, 1.))
                 })
         }
     }
@@ -335,7 +350,7 @@ impl Library {
         .on_click(cx.listener(move |s, _, w, cx| s.play_item(target.clone(), w, cx)))
     }
 
-    fn marquee_pagination(&self, align_right: bool, cx: &mut Context<Self>) -> Div {
+    fn marquee_pagination(&self, cx: &mut Context<Self>) -> Div {
         let reduce_motion = self.prefs.appearance.reduce_motion;
         let accent = if self.prefs.appearance.artwork_accent_colours {
             self.artwork.glass.featured_accent()
@@ -421,15 +436,7 @@ impl Library {
                 .on_click(cx.listener(move |s, _, _, cx| s.set_hero(i, cx))),
             );
         }
-        div()
-            .absolute()
-            .bottom(px(2.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .when(align_right, |d| d.justify_end().pr(px(12.)))
-            .child(controls)
+        controls
     }
 
     fn marquee(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -455,38 +462,51 @@ impl Library {
             )
             .min(text_width * 0.17);
         let wordmark_height = if compact {
-            42.
+            67.
         } else {
             (height * 0.20).clamp(78., 126.)
         };
-        let summary_line = 20.;
-        let summary_lines = if height >= 470. {
-            4
-        } else if height >= 410. {
-            3
-        } else {
-            2
-        };
+        let summary_line = 22.;
+        let summary_lines = if height >= 510. { 3 } else { 2 };
         let wordmark = self
             .title_logo(item, (text_width * 0.82).min(400.), wordmark_height)
             .unwrap_or_else(|| {
-                let font =
-                    if compact || text.chars().count() as f32 * font_size * 0.54 <= text_width {
-                        font_size
-                    } else {
-                        font_size.min(wordmark_height / 2.16)
-                    };
+                let font = if text.chars().count() as f32 * font_size * 0.54 <= text_width {
+                    font_size
+                } else {
+                    font_size.min(wordmark_height / 2.4)
+                };
                 title(text.clone(), font)
                     .min_w_0()
                     .max_w_full()
-                    .line_height(px(font * 1.06))
-                    .when_else(
-                        compact,
-                        |d| d.truncate(),
-                        |d| d.line_clamp(2).text_ellipsis(),
-                    )
+                    .line_height(px(font * 1.16))
+                    .line_clamp(2)
+                    .text_ellipsis()
             });
-        let toolbar = self.discover_toolbar(cx);
+        let combine =
+            width >= 980. && width - text_width >= 280. + self.featured.len() as f32 * 16.;
+        let pager = (self.featured.len() > 1).then(|| self.marquee_pagination(cx));
+        let tools = self.home_tools(cx);
+        let mut toolbar = div().flex().items_center().gap_2().flex_none();
+        let mut top = accessibility::heading(div().size(px(1.)), "Discover".into(), 1);
+        if combine {
+            toolbar = toolbar
+                .rounded_full()
+                .bg(rgba(0x090c10cc))
+                .p_1()
+                .children(pager)
+                .child(tools);
+        } else {
+            top = top
+                .w_full()
+                .h(px(36.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(tools);
+            toolbar = toolbar.children(pager);
+        }
         let target = item.clone();
         let details = item.clone();
         let summary = hero_summary(item);
@@ -497,6 +517,16 @@ impl Library {
             .flex()
             .flex_col()
             .items_start()
+            .when(height >= 430., |d| {
+                d.child(
+                    self.eyebrow(if item.kind == "Series" {
+                        "FEATURED SERIES"
+                    } else {
+                        "FEATURED MOVIE"
+                    })
+                    .mb(px(8.)),
+                )
+            })
             .child(
                 tip(
                     div()
@@ -546,7 +576,7 @@ impl Library {
                                 .truncate()
                         }))
                         .child(
-                            label(summary, 15., BODY)
+                            label(summary, 16., BODY)
                                 .w_full()
                                 .flex_none()
                                 .line_height(px(summary_line))
@@ -574,11 +604,16 @@ impl Library {
                     .child(self.marquee_play(item, cx))
                     .when(item.playable(), |row| {
                         row.child(
-                            pill("marquee-info", "More info", None, PillStyle::Glass)
-                                .h(px(40.))
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    s.open_item(details.clone(), w, cx)
-                                })),
+                            pill(
+                                "marquee-info",
+                                "More info",
+                                Some("\u{e946}"),
+                                PillStyle::Glass,
+                            )
+                            .h(px(40.))
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.open_item(details.clone(), w, cx)),
+                            ),
                         )
                     })
                     .child(
@@ -666,13 +701,15 @@ impl Library {
                         }))
                         .flex()
                         .flex_col()
-                        .child(toolbar)
-                        .child(div().flex_1().min_h(px(12.)))
+                        .child(top)
+                        .child(div().flex_1().min_h_0())
                         .child(copy),
                 )
-                .when(self.featured.len() > 1, |d| {
-                    d.child(self.marquee_pagination(compact && width < 840., cx))
-                }),
+                .child(toolbar.absolute().right(px(inset)).bottom(px(if combine {
+                    (height * 0.065).clamp(15., 82.)
+                } else {
+                    2.
+                }))),
         )
     }
 
@@ -958,10 +995,7 @@ impl Library {
                     item,
                     accessibility::Poster::Home { row, index: i },
                     selected,
-                    self.prefs
-                        .appearance
-                        .show_technical_badges
-                        .then_some(&self.formats),
+                    || self.card_formats(item),
                 );
                 if continued {
                     let reflow = self
@@ -1006,7 +1040,7 @@ impl Library {
                     .px(px(CONTENT_GUTTER))
                     .pt(px(if row == 0 { 12. } else { 18. }));
             if continued {
-                section = section.bg(rgb(0)).py(px(20.));
+                section = section.bg(rgb(0)).pt(px(17.)).pb(px(12.));
                 let image = self
                     .prefs
                     .appearance
@@ -1037,6 +1071,14 @@ impl Library {
                         linear_color_stop(Rgba { a: 0., ..colour }, 1.),
                     )));
             } else {
+                heading =
+                    heading
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().h(px(1.)).bg(linear_gradient(
+                            90.,
+                            linear_color_stop(rgba(0xffffff38), 0.),
+                            linear_color_stop(rgba(0xffffff00), 1.),
+                        )));
                 let start = wash_start(&self.shelves, row);
                 if self.prefs.appearance.ambient_shelf_lighting && start < 1. {
                     section = section.child(

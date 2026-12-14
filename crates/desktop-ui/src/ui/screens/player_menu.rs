@@ -272,57 +272,10 @@ impl Library {
 
     fn settings_rows(&self, p: &Player, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
-        rows.push(
-            self.navigate_setting(Speed, speed_label(self.controls.adjustments.speed), cx)
-                .into_any_element(),
-        );
-        if p.mpv() && !p.audio_only {
-            rows.push(
-                self.navigate_setting(
-                    Zoom,
-                    format!("{:.0}%", self.controls.adjustments.zoom * 100.),
-                    cx,
-                )
-                .into_any_element(),
-            );
-        }
-        if crate::player::PLAYBACK_CAPS.audio_endpoints {
-            let device = self
-                .prefs
-                .playback
-                .audio_endpoint
-                .as_ref()
-                .and_then(|id| self.audio_devices.iter().find(|(key, _)| key == id))
-                .map_or("Windows default", |(_, name)| name);
-            rows.push(
-                self.navigate_setting(AudioOutput, device.to_owned(), cx)
-                    .into_any_element(),
-            );
-        }
-        if let Some(shader) = p.shader() {
-            rows.push(
-                self.navigate_setting(Shaders, shader.label().to_owned(), cx)
-                    .into_any_element(),
-            );
-        }
-        rows.push(
-            action_row(
-                "performance-overlay",
-                "Performance overlay",
-                Some("\u{e9d9}"),
-                Some(p.performance.enabled),
-            )
-            .on_click(cx.listener(|s, _, _, cx| {
-                if let Some(player) = &mut s.player {
-                    let enabled = !player.performance.enabled;
-                    player.performance.set_enabled(enabled);
-                    s.prefs.playback.performance_overlay = enabled;
-                    s.save_preferences(cx);
-                    cx.notify();
-                }
-            }))
-            .into_any_element(),
-        );
+        // Group labels are non-focusable rows. Keep them inside the same scroll
+        // container so the existing focus handles continue to reveal the right item.
+        let heading = |name: &'static str| self.eyebrow(name).h(px(ROW)).px_3().into_any_element();
+        rows.push(heading(if p.audio_only { "DELIVERY" } else { "PICTURE" }));
         let request = &p.opening_request;
         let (route, _) = playback_quality(
             p.local_file,
@@ -366,43 +319,23 @@ impl Library {
             .on_click(cx.listener(|s, _, _, cx| s.enter_player_menu(Quality, cx)))
             .into_any_element(),
         );
-        rows.push(
-            self.navigate_setting(Timer, self.sleep_label(), cx)
-                .into_any_element(),
-        );
-        if p.mpv() {
+        if p.mpv() && !p.audio_only {
             rows.push(
                 self.navigate_setting(
-                    AudioSync,
-                    format!("{:+} ms", self.controls.adjustments.audio_delay_ms),
+                    Zoom,
+                    format!("{:.0}%", self.controls.adjustments.zoom * 100.),
                     cx,
                 )
                 .into_any_element(),
             );
         }
-        if !p.audio_only && (p.mpv() || !self.controls.captions.is_empty()) {
+        if let Some(shader) = p.shader() {
             rows.push(
-                self.navigate_setting(
-                    SubtitleSync,
-                    format!("{:+} ms", self.controls.adjustments.subtitle_delay_ms),
-                    cx,
-                )
-                .into_any_element(),
+                self.navigate_setting(Shaders, shader.label().to_owned(), cx)
+                    .into_any_element(),
             );
         }
-        rows.push(
-            action_row(
-                "autoplay-next",
-                "Auto-Play Next",
-                Some("\u{e893}"),
-                Some(self.prefs.playback.autoplay),
-            )
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.prefs.playback.autoplay = !s.prefs.playback.autoplay;
-                s.save_preferences(cx);
-            }))
-            .into_any_element(),
-        );
+        let audio_start = rows.len();
         if let Some(source) = self.current_source() {
             let streams = source.media_streams.as_deref().unwrap_or_default();
             if let Some(audio) = source
@@ -431,6 +364,82 @@ impl Library {
                 );
             }
         }
+        if crate::player::PLAYBACK_CAPS.audio_endpoints {
+            let device = self
+                .prefs
+                .playback
+                .audio_endpoint
+                .as_ref()
+                .and_then(|id| self.audio_devices.iter().find(|(key, _)| key == id))
+                .map_or("Windows default", |(_, name)| name);
+            rows.push(
+                self.navigate_setting(AudioOutput, device.to_owned(), cx)
+                    .into_any_element(),
+            );
+        }
+        if p.mpv() {
+            rows.push(
+                self.navigate_setting(
+                    AudioSync,
+                    format!("{:+} ms", self.controls.adjustments.audio_delay_ms),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if !p.audio_only && (p.mpv() || !self.controls.captions.is_empty()) {
+            rows.push(
+                self.navigate_setting(
+                    SubtitleSync,
+                    format!("{:+} ms", self.controls.adjustments.subtitle_delay_ms),
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if rows.len() > audio_start {
+            rows.insert(audio_start, heading("SOUND AND SUBTITLES"));
+        }
+        rows.push(heading("PLAYBACK"));
+        rows.push(
+            self.navigate_setting(Speed, speed_label(self.controls.adjustments.speed), cx)
+                .into_any_element(),
+        );
+        rows.push(
+            self.navigate_setting(Timer, self.sleep_label(), cx)
+                .into_any_element(),
+        );
+        rows.push(
+            action_row(
+                "autoplay-next",
+                "Auto-Play Next",
+                Some("\u{e893}"),
+                Some(self.prefs.playback.autoplay),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.prefs.playback.autoplay = !s.prefs.playback.autoplay;
+                s.save_preferences(cx);
+            }))
+            .into_any_element(),
+        );
+        rows.push(
+            action_row(
+                "performance-overlay",
+                "Performance overlay",
+                Some("\u{e9d9}"),
+                Some(p.performance.enabled),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                if let Some(player) = &mut s.player {
+                    let enabled = !player.performance.enabled;
+                    player.performance.set_enabled(enabled);
+                    s.prefs.playback.performance_overlay = enabled;
+                    s.save_preferences(cx);
+                    cx.notify();
+                }
+            }))
+            .into_any_element(),
+        );
         if let Some(chapters) = self.playing.as_ref().and_then(|i| i.chapters.as_ref())
             && !chapters.is_empty()
             && p.seekable
@@ -1320,7 +1329,21 @@ impl Library {
         } else {
             0.
         };
-        let height = if page.episode_drawer() || page == Info {
+        let height = if page == Settings && !warning {
+            // Fit whole rows above the clocks, including the taller bitrate reason.
+            let reason_height = if p.opening_request.transcode_reason_label().is_some() {
+                50. - ROW
+            } else {
+                0.
+            };
+            let fixed = HEADER + 12. + reason_height;
+            let bounds = super::player_chrome::settings_capacity(w, !p.audio_only);
+            let visible = ((bounds - fixed) / ROW)
+                .floor()
+                .max(1.)
+                .min(rows.len() as f32);
+            fixed + visible * ROW
+        } else if page.episode_drawer() || page == Info {
             810.
         } else {
             (HEADER
@@ -1396,7 +1419,9 @@ impl Library {
                     },
                 ));
         let mut content = div().flex_1().min_h_0().flex().flex_col().relative();
-        if let Some((start, direction)) = self.controls.menu_page_motion {
+        if scrolling::animations_enabled(cx)
+            && let Some((start, direction)) = self.controls.menu_page_motion
+        {
             let remaining = 1. - (start.elapsed().as_secs_f32() / 0.16).min(1.);
             if remaining > 0. {
                 let offset = remaining * remaining * remaining;

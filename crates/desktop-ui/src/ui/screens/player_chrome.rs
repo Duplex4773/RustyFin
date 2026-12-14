@@ -10,6 +10,8 @@ mod poll_redraw;
 pub(in crate::ui) use poll_redraw::PollRedraw;
 
 const EDGE: f32 = 14.;
+// Leave clearance even throughout the vertical menu entrance (up to 8 px).
+const MENU_GAP: f32 = 16.;
 const DOCK_PADDING: f32 = 10.;
 const DOCK_GAP: f32 = 4.;
 pub(super) const CONTROLS_HEIGHT: f32 = OSD_MARGIN_BOTTOM
@@ -105,6 +107,7 @@ fn menu_bounds(
     title_visible: bool,
 ) -> Bounds<Pixels> {
     let edge = rail(width).0;
+    let bottom = height - CONTROLS_HEIGHT - MENU_GAP;
     let panel_width = match page {
         PlayerMenu::Info => (width * 0.56).clamp(510., 690.),
         _ if page.episode_drawer() => (width * 0.48).clamp(380., 496.),
@@ -117,7 +120,7 @@ fn menu_bounds(
             point(px(OSD_MARGIN_X), px(top)),
             size(
                 px(panel_width),
-                px(preferred_height.min((height - CONTROLS_HEIGHT - top).max(1.))),
+                px(preferred_height.min((bottom - top).max(1.))),
             ),
         );
     }
@@ -128,12 +131,24 @@ fn menu_bounds(
     } else {
         16.
     };
-    let bottom = height - CONTROLS_HEIGHT - 8.;
+
     let panel_height = preferred_height.min((bottom - top).max(1.));
     Bounds::new(
         point(px(left), px(bottom - panel_height)),
         size(px(panel_width), px(panel_height)),
     )
+}
+
+pub(super) fn settings_capacity(w: &Window, title_visible: bool) -> f32 {
+    let view = w.viewport_size();
+    let area = menu_bounds(
+        f32::from(view.width),
+        f32::from(view.height - titlebar::height(w)),
+        554.,
+        PlayerMenu::Settings,
+        title_visible,
+    );
+    f32::from(area.size.height) - 2.
 }
 
 fn playback_title_width(width: f32) -> f32 {
@@ -280,7 +295,7 @@ impl Library {
             p.wake_controls();
             self.end_preview();
             self.menu_focus.origin = page;
-            self.menu_focus.settings_row = PlayerMenu::Speed;
+            self.menu_focus.settings_row = PlayerMenu::Quality;
             if self.controls.menu.episode_drawer() {
                 self.controls.episodes = Default::default();
             }
@@ -430,6 +445,7 @@ impl Library {
     }
 
     fn timeline(&self, p: &Player, w: &Window, cx: &mut Context<Self>) -> Div {
+        let accent = self.cinema_accent();
         let time = p.status.position;
         let duration = p.status.duration;
         let progress = if duration > 0. {
@@ -530,7 +546,7 @@ impl Library {
                                 );
                             }
                         }
-                        mark(left, width * progress, thickness, rgb(TEXT));
+                        mark(left, width * progress, thickness, accent);
                         for chapter in chapters {
                             let x = left + width * chapter;
                             mark(x - px(2.), px(4.), 10., rgba(0x090a0fda));
@@ -910,9 +926,14 @@ impl Library {
             );
         }
 
+        let centred = width >= 900. && !p.audio_only;
         let mut utility = group();
-        if p.pcm_volume.is_some() {
-            utility = utility.child(self.volume_control(w, p, cx));
+        let mut volume = p
+            .pcm_volume
+            .is_some()
+            .then(|| self.volume_control(w, p, cx));
+        if !centred {
+            utility = utility.children(volume.take());
         }
         if let Some(source) = self.current_source() {
             let streams = source.media_streams.as_deref().unwrap_or_default();
@@ -936,7 +957,7 @@ impl Library {
         if !p.audio_only && self.has_episode_drawer() {
             utility = utility.child(
                 self.menu_button("Episodes", "\u{e8fd}", PlayerMenu::Episodes, cx)
-                    .when(width >= 800., |d| {
+                    .when(width >= 1024., |d| {
                         d.w_auto()
                             .px_2()
                             .gap_1()
@@ -970,11 +991,19 @@ impl Library {
             );
         let row = div()
             .w_full()
+            .flex_none()
+            .h(px(OSD_TARGET))
             .flex()
             .items_center()
-            .justify_between()
-            .child(playback)
-            .child(utility);
+            .justify_between();
+        let row = if centred {
+            let side = || div().flex_1().min_w_0().flex().items_center();
+            row.child(side().children(volume.map(|control| group().child(control))))
+                .child(playback)
+                .child(side().justify_end().child(utility))
+        } else {
+            row.child(playback).child(utility)
+        };
         let dock = video_overlay_surface(div().occlude(), p, PLAYER_DOCK_FILL)
             .rounded(px(OSD_RADIUS))
             .bg(player_dock_background(p.native_dolby()))
@@ -982,7 +1011,14 @@ impl Library {
                 self.prefs.appearance.blur_player_dock && dock_backdrop_blur(),
                 |d| d.backdrop_blur(px(8.)),
             );
+        let timeline = p.seekable && p.status.duration > 0.;
+        let reserved = if timeline {
+            CONTROLS_HEIGHT
+        } else {
+            CONTROLS_HEIGHT - CLOCK_HEIGHT - SEEK_HIT_HEIGHT - DOCK_GAP
+        };
         dock.flex_none()
+            .h(px(reserved - OSD_MARGIN_BOTTOM))
             .mx(px(OSD_MARGIN_X))
             .mb(px(OSD_MARGIN_BOTTOM))
             .px(px(OSD_MARGIN_X))
@@ -990,9 +1026,7 @@ impl Library {
             .flex()
             .flex_col()
             .gap(px(DOCK_GAP))
-            .when(p.seekable && p.status.duration > 0., |d| {
-                d.child(self.timeline(p, w, cx))
-            })
+            .when(timeline, |d| d.child(self.timeline(p, w, cx)))
             .child(row)
     }
 
@@ -1353,7 +1387,7 @@ impl Library {
                 page,
                 show_bar && !p.audio_only,
             );
-            let offset = (1. - opacity) * if episodes { 22. } else { 10. };
+            let offset = (1. - opacity) * if episodes { 22. } else { 8. };
             root = root.child(
                 floating(bounds)
                     .opacity(opacity)
@@ -1544,8 +1578,23 @@ mod tests {
     use super::{CONTROLS_HEIGHT, EDGE, PLAYBACK_TITLE_MAX_HEIGHT, PlayerMenu, menu_bounds, px};
 
     #[test]
+    fn menus_clear_the_dock_even_during_reveal() {
+        for (width, height) in [(800., 480.), (1040., 680.), (1536., 864.), (3072., 1728.)] {
+            for page in [
+                PlayerMenu::Settings,
+                PlayerMenu::PlaybackDetails,
+                PlayerMenu::Shaders,
+                PlayerMenu::Episodes,
+            ] {
+                let bounds = menu_bounds(width, height, 810., page, true);
+                assert!(bounds.size.height > px(0.));
+                assert!(bounds.bottom() + px(8.) < px(height - CONTROLS_HEIGHT));
+            }
+        }
+    }
+    #[test]
     fn tall_playback_panels_clear_the_title_in_narrow_windows() {
-        let bottom = px(720. - CONTROLS_HEIGHT - 8.);
+        let bottom = px(720. - CONTROLS_HEIGHT - super::MENU_GAP);
         for page in [PlayerMenu::Episodes, PlayerMenu::Info] {
             let narrow = menu_bounds(1080., 720., 810., page, true);
             assert!(narrow.top() >= px(EDGE + PLAYBACK_TITLE_MAX_HEIGHT + 8.));

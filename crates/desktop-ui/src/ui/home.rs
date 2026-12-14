@@ -30,9 +30,9 @@ impl ShelfLayout {
     pub fn new(kind: ShelfKind, viewport: f32) -> Self {
         let viewport = viewport.max(1.);
         let target = if matches!(kind, ShelfKind::Continue | ShelfKind::LiveNow) {
-            CONTINUE_WIDTH
+            CONTINUE_WIDTH + ((viewport - 1000.) * 0.095).clamp(0., 82.)
         } else {
-            HOME_POSTER_WIDTH
+            HOME_POSTER_WIDTH + ((viewport - 1000.) * 0.04).clamp(0., 54.)
         };
         let nearest = ((viewport + SHELF_GAP) / (target + SHELF_GAP))
             .round()

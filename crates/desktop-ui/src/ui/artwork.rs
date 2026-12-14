@@ -355,6 +355,9 @@ impl Library {
                 );
             }
             Screen::Library(..) | Screen::Downloads => {
+                if let Some(copy) = &self.state.wall.offline_resume {
+                    plan.extend(copy.item.landscape());
+                }
                 let poster = super::screens::CatalogGrid::for_wall(
                     w,
                     &self.state.screen,

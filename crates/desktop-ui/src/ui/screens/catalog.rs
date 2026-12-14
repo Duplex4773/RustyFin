@@ -25,7 +25,8 @@ impl CatalogGrid {
 
     pub(super) fn wall_fit(available: f32, scale: f32, size: PosterSize) -> Self {
         let (target_width, max_columns) = match size {
-            PosterSize::Small => (146., 20),
+            // Preserve the seven-column windowed grid and 20-column 4K grid.
+            PosterSize::Small => (139., 20),
             PosterSize::Medium => (192., 15),
             PosterSize::Large => (254., 11),
         };
@@ -230,9 +231,7 @@ impl Library {
                         }
                     }),
                 );
-                if self.prefs.appearance.show_technical_badges
-                    && self.formats.for_item(item).is_some_and(|f| f.mixed())
-                {
+                if self.card_formats(item).is_some_and(|f| f.mixed()) {
                     face = face.children(self.card_format_strip(item, &id, layout.card_width, cx));
                 }
                 let origin = CoverOrigin::Browse(i);
@@ -251,10 +250,15 @@ impl Library {
                         item,
                         accessibility::Poster::Browse(i),
                         focused && self.state.selection == i,
-                        self.prefs
-                            .appearance
-                            .show_technical_badges
-                            .then_some(&self.formats),
+                        || self.card_formats(item),
+                    )
+                    .when(
+                        item.name.chars().count() as f32 * CARD_TITLE_SIZE * 0.55
+                            > layout.card_width,
+                        |card| {
+                            let name = item.name.clone();
+                            card.tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
+                        },
                     )
                     .when(!matches!(self.state.screen, Screen::Downloads), |card| {
                         card.on_mouse_down(

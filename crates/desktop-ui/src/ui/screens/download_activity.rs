@@ -24,6 +24,20 @@ impl RenderOnce for DownloadTrigger {
     }
 }
 
+fn eta(remaining: u64, rate_mb: f64) -> String {
+    if !rate_mb.is_finite() || rate_mb <= 0. || remaining == 0 {
+        return String::new();
+    }
+    let seconds = (remaining as f64 / 1_000_000. / rate_mb).ceil() as u64;
+    if seconds < 60 {
+        format!(" · {seconds}s left")
+    } else if seconds < 3600 {
+        format!(" · {} min left", seconds.div_ceil(60))
+    } else {
+        format!(" · {}h {}m left", seconds / 3600, seconds / 60 % 60)
+    }
+}
+
 fn megabytes(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         format!("{:.2} GB", bytes as f64 / 1_000_000_000.)
@@ -65,6 +79,7 @@ impl Library {
 
     fn download_activity(&self, w: &Window, owner: &WeakEntity<Library>) -> Div {
         let mut transfers = Vec::new();
+        let mut waiting = Vec::new();
         let mut completed = Vec::new();
         for d in &self.downloads.records {
             let key = d.storage_key();
@@ -74,7 +89,11 @@ impl Library {
                 .as_ref()
                 .is_some_and(|(id, _)| id == &key)
             {
-                transfers.insert(0, self.transfer_row(d, None, owner));
+                if self.is_offline(None) {
+                    waiting.push(self.transfer_row(d, None, owner));
+                } else {
+                    transfers.push(self.transfer_row(d, None, owner));
+                }
                 continue;
             }
             match self.downloads.file(&key) {
@@ -83,14 +102,15 @@ impl Library {
                         completed.push(self.completed_download(d, bytes, owner));
                     }
                 }
-                Some(file) => transfers.push(self.transfer_row(d, Some(file), owner)),
+                Some(file) => waiting.push(self.transfer_row(d, Some(file), owner)),
                 None => {}
             }
         }
         completed.reverse();
+        let close = owner.clone();
         let clear_owner = owner.clone();
         let library_owner = owner.clone();
-        let empty = transfers.is_empty() && completed.is_empty();
+        let empty = transfers.is_empty() && waiting.is_empty() && completed.is_empty();
         let mut list = div()
             .id("download-activity-list")
             .max_h((w.viewport_size().height - px(208.)).clamp(px(100.), px(440.)))
@@ -99,9 +119,13 @@ impl Library {
             .flex_col()
             .gap_2()
             .when(!transfers.is_empty(), |d| {
-                d.child(label("Transfers", 13., BODY).font_weight(FontWeight::SEMIBOLD))
-                    .children(transfers)
+                d.child(self.eyebrow("DOWNLOADING")).children(transfers)
             });
+        if !waiting.is_empty() {
+            list = list
+                .child(self.eyebrow(format!("WAITING · {}", waiting.len())))
+                .children(waiting);
+        }
         if !completed.is_empty() {
             list = list
                 .child(
@@ -111,15 +135,18 @@ impl Library {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(label("Completed", 13., BODY).font_weight(FontWeight::SEMIBOLD))
+                        .child(self.eyebrow(format!("COMPLETED · {}", completed.len())))
                         .child(
-                            pill("clear-download-activity", "Clear completed", None, false)
+                            pill("clear-download-activity", "Clear history", None, false)
                                 .h(px(28.))
                                 .on_click(move |_, _, cx| {
                                     let _ = clear_owner
                                         .update(cx, |s, cx| s.clear_completed_activity(cx));
                                 }),
                         ),
+                )
+                .child(
+                    label("Clearing history keeps your downloaded files.", 12., BODY).flex_none(),
                 )
                 .children(completed);
         }
@@ -128,7 +155,23 @@ impl Library {
             .flex()
             .flex_col()
             .gap_3()
-            .child(page_heading("Downloads", 20.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(page_heading("Downloads", 20.))
+                    .child(
+                        glyph_button("Close download activity", "\u{e711}").on_click(
+                            move |_, _, cx| {
+                                let _ = close.update(cx, |s, cx| {
+                                    s.downloads.set_activity_open(false);
+                                    cx.notify();
+                                });
+                            },
+                        ),
+                    ),
+            )
             .when(!self.downloads.notice.is_empty(), |d| {
                 d.child(label(self.downloads.notice.clone(), 13., BODY).line_clamp(3))
             })
@@ -156,6 +199,55 @@ impl Library {
             )
     }
 
+    fn activity_title(&self, d: &Download) -> Div {
+        let item = &d.item;
+        let art = self
+            .artwork
+            .get(item.landscape())
+            .map(img)
+            .or_else(|| self.downloads.cover(item).map(|p| img(p.to_path_buf())));
+        let name = item.series_name.as_ref().unwrap_or(&item.name);
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .flex_1()
+            .when_some(art, |d, image| {
+                d.child(
+                    image
+                        .flex_none()
+                        .w(px(70.))
+                        .h(px(46.))
+                        .object_fit(ObjectFit::Cover)
+                        .rounded_md(),
+                )
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(3.))
+                    .child(
+                        label(name.clone(), 14., TEXT)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .max_w_full()
+                            .truncate(),
+                    )
+                    .when(item.series_name.is_some(), |row| {
+                        row.child(
+                            metadata_label(download_name(d, false), 12., BODY)
+                                .max_w_full()
+                                .truncate(),
+                        )
+                    })
+                    .children(self.saved_format(d)),
+            )
+    }
+
     fn transfer_row(
         &self,
         d: &Download,
@@ -167,7 +259,9 @@ impl Library {
             .then(|| self.downloads.active.as_ref().map(|(_, t)| t))
             .flatten();
         let mut fraction = None;
-        let status = if let Some(t) = transfer {
+        let status = if self.is_offline(None) && matches!(file, None | Some(DownloadFile::Queued)) {
+            "Waiting for connection".into()
+        } else if let Some(t) = transfer {
             let received = t.received.load(Ordering::Relaxed);
             let total = t.total.load(Ordering::Relaxed);
             if received == 0 {
@@ -185,11 +279,12 @@ impl Library {
                     format!("Finishing · {}", megabytes(total))
                 } else {
                     format!(
-                        "{:.1}% · {} / {} · {:.1} MB/s",
+                        "{:.1}% · {} / {} · {:.1} MB/s{}",
                         progress * 100.,
                         megabytes(received),
                         megabytes(total),
-                        self.downloads.rate_mb()
+                        self.downloads.rate_mb(),
+                        eta(total - received, self.downloads.rate_mb())
                     )
                 }
             }
@@ -207,11 +302,7 @@ impl Library {
             .rounded_lg()
             .bg(rgb(ACTIVE))
             .p_3()
-            .child(
-                label(download_name(d, true), 14., TEXT)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .truncate(),
-            )
+            .child(div().flex().child(self.activity_title(d)))
             .child(label(status, 12., BODY).mt_1())
             .when_some(fraction, |d, fraction| {
                 d.child(
@@ -225,7 +316,7 @@ impl Library {
                                 .h_full()
                                 .w(relative(fraction as f32))
                                 .rounded_full()
-                                .bg(rgb(0xa7d5c7)),
+                                .bg(self.cinema_accent()),
                         ),
                 )
             });
@@ -324,11 +415,7 @@ impl Library {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        label(download_name(d, true), 14., TEXT)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    )
+                    .child(div().flex().child(self.activity_title(d)))
                     .child(label(
                         format!("{} · {}", download_quality(d), megabytes(bytes)),
                         12.,
@@ -350,5 +437,18 @@ impl Library {
                     });
                 }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eta;
+    #[test]
+    fn transfer_estimates_require_measured_throughput() {
+        assert_eq!(eta(1_000_000, 0.), "");
+        assert_eq!(eta(1_000_000, f64::NAN), "");
+        assert_eq!(eta(0, 1.), "");
+        assert_eq!(eta(30_000_000, 2.), " · 15s left");
+        assert_eq!(eta(61_000_000, 1.), " · 2 min left");
     }
 }

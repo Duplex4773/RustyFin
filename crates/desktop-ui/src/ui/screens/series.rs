@@ -1,8 +1,8 @@
 use super::*;
+use crate::jellyfin::Stream;
 use rustyfin_core::jellyfin::episodes::{
     EpisodeProgress, UPCOMING_EPISODES, following_episodes, spotlight_index,
 };
-use crate::jellyfin::Stream;
 
 use std::sync::Arc;
 
@@ -35,6 +35,13 @@ struct Dissolve {
     started: Option<Instant>,
 }
 
+pub(super) fn saved_backdrop(image: Arc<RenderImage>) -> impl IntoElement {
+    SpotlightBackdrop {
+        image: Some(image),
+        loading: false,
+        masked: false,
+    }
+}
 impl RenderOnce for SpotlightBackdrop {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let motion = scrolling::animations_enabled(cx);
@@ -358,7 +365,6 @@ fn technical_specs(episode: &Item, display_name: String) -> Option<Div> {
     )
 }
 
-
 impl Library {
     fn mask_episode(&self, ep: &Item) -> bool {
         self.prefs.appearance.hide_unwatched_previews
@@ -394,7 +400,15 @@ impl Library {
         let items = full.map_or(episodes, |(_, items)| items.as_slice());
         let mut handles = self.state.segment_handles.borrow_mut();
         handles.resize_with(items.len(), || cx.focus_handle().tab_stop(true));
-        let mut caption = String::from("Season progress");
+        let mut caption = self
+            .state
+            .seasons
+            .iter()
+            .find(|s| Some(s.id.as_str()) == season)
+            .map_or_else(
+                || "Season progress".to_owned(),
+                |s| format!("{} progress", s.name),
+            );
         let mut rail = div().flex().flex_wrap().gap(px(3.));
         let per_line = items.len().min(((width / 22.) as usize).max(1));
         let cell = ((width + 3.) / per_line.max(1) as f32 - 3.)
@@ -461,7 +475,7 @@ impl Library {
                                     .h_full()
                                     .w(relative(fraction))
                                     .rounded(px(2.))
-                                    .bg(rgb(TEXT)),
+                                    .bg(self.cinema_accent()),
                             )
                         }),
                 );
@@ -490,7 +504,10 @@ impl Library {
                 }),
             );
         }
-        div().mt_2().child(label(caption, 13., BODY)).child(rail)
+        div()
+            .mt_2()
+            .child(label(caption, 13., BODY).truncate())
+            .child(rail)
     }
 
     fn reveal_season_episode(
@@ -522,7 +539,13 @@ impl Library {
         cx.notify();
     }
 
-    fn season_selector(&self, item: &Item, season: Option<&str>, cx: &mut Context<Self>) -> Div {
+    fn season_selector(
+        &self,
+        item: &Item,
+        season: Option<&str>,
+        progress: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let hidden = self.prefs.appearance.hide_unwatched_previews;
         let toggle = pill(
             "spoiler-previews",
@@ -548,6 +571,7 @@ impl Library {
                 .justify_between()
                 .gap_2()
                 .child(section_heading("Seasons", 22.))
+                .children(progress)
                 .child(toggle),
         );
         if !self.state.seasons.is_empty() {
@@ -842,7 +866,9 @@ impl Library {
     }
     fn spotlight_index(&self) -> Option<usize> {
         let episodes = &self.state.page.as_ref()?.items;
-        spotlight_index(episodes, self.state.series_target.as_ref(), |ep| self.can_play_title(ep))
+        spotlight_index(episodes, self.state.series_target.as_ref(), |ep| {
+            self.can_play_title(ep)
+        })
     }
 
     pub(in crate::ui) fn load_next_episode_page(&mut self, w: &Window, cx: &mut Context<Self>) {
@@ -924,7 +950,11 @@ impl Library {
         let art = (!self.mask_episode(ep))
             .then(|| self.artwork.get(ep.landscape()))
             .flatten();
-        let image_width = if compact { 112. } else { width - 2. };
+        let image_width = if compact {
+            (width * 0.34).clamp(116., 168.)
+        } else {
+            width - 2.
+        };
         let image_height = (image_width * 9. / 16.).min(166.);
         let frame = upcoming_corners(div(), compact)
             .relative()
@@ -993,7 +1023,12 @@ impl Library {
             .cursor_pointer()
             .hover(|d| d.bg(rgb(0x222834)).border_color(rgb(MUTED)))
             .focus(|d| d.border_color(rgb(FOCUS)))
-            .child(frame)
+            .child(frame.children(self.card_format_strip(
+                ep,
+                &("upcoming-format", i).into(),
+                image_width,
+                cx,
+            )))
             .child(
                 div()
                     .min_w_0()
@@ -1004,7 +1039,7 @@ impl Library {
                     .gap_1()
                     .px_3()
                     .py_2()
-                    .child(title(display.clone(), 16.).line_clamp(2))
+                    .child(title(display.clone(), 15.).line_clamp(2).text_ellipsis())
                     .child(metadata_label(metadata, 12., BODY).truncate()),
             )
             .when(!self.can_play_title(ep), |d| d.opacity(0.55));
@@ -1024,7 +1059,7 @@ impl Library {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let image_width = (width * 0.20).clamp(64., 100.);
+        let image_width = (width * 0.23).clamp(116., 172.);
         let selected = self.keyboard
             && self.focus.is_focused(w)
             && self.state.series_focus == SeriesFocus::Episodes
@@ -1122,7 +1157,11 @@ impl Library {
                     .items_center()
                     .flex_wrap()
                     .gap_2()
-                    .child(title(heading, EPISODE_TITLE_SIZE).line_clamp(2))
+                    .child(
+                        title(heading, EPISODE_TITLE_SIZE)
+                            .line_clamp(2)
+                            .text_ellipsis(),
+                    )
                     .when_some(episode.run_time_ticks.filter(|n| *n > 0), |d, ticks| {
                         d.child(
                             metadata_label(format!("{}m", ticks.div_ceil(600_000_000)), 12., BODY)
@@ -1139,7 +1178,8 @@ impl Library {
                     .filter(|s| !masked && !s.trim().is_empty()),
                 |d, desc| {
                     d.child(
-                        label(desc.clone(), 13., META)
+                        label(desc.clone(), 13., BODY)
+                            .text_ellipsis()
                             .line_height(px(18.))
                             .line_clamp(2),
                     )
@@ -1175,6 +1215,17 @@ impl Library {
             .bg(rgba(0xffffff08))
             .border_1()
             .border_color(rgba(0))
+            .when(
+                self.state
+                    .series_target
+                    .as_ref()
+                    .is_some_and(|target| target.id == episode.id),
+                |row| {
+                    let accent = self.cinema_accent();
+                    row.bg(Rgba { a: 0.09, ..accent })
+                        .border_color(Rgba { a: 0.46, ..accent })
+                },
+            )
             .cursor_pointer()
             .hover(|d| d.bg(rgba(HOVER_FILL)).border_color(rgba(REST_EDGE)))
             .focus(|d| d.border_color(rgb(FOCUS)))
@@ -1238,81 +1289,83 @@ impl Library {
             .chain(episodes)
             .find_map(|ep| technical_specs(ep, self.episode_display_name(ep)));
         let spotlight = self.spotlight_episode();
-        let next_page = self.state.next_episode_page.as_ref().map(|(_, items)| items.as_slice())
+        let next_page = self
+            .state
+            .next_episode_page
+            .as_ref()
+            .map(|(_, items)| items.as_slice())
             .unwrap_or_default();
-        let following: Vec<_> = spotlight.into_iter().flat_map(|(i, _)| {
-            following_episodes(episodes, i, next_page)
-        }).collect();
+        let following: Vec<_> = spotlight
+            .into_iter()
+            .flat_map(|(i, _)| following_episodes(episodes, i, next_page))
+            .collect();
         let placeholder = self.busy && page.is_none();
         let split = width >= 1200. && !following.is_empty();
-        let compact = width < 720.;
+        let compact = width < 650.;
         let gap = 12.;
-        let hero_width = if split {
-            (width * 0.48).max(width - 18. - following.len() as f32 * 310.)
-        } else {
-            width
-        };
+        let list_width = if split { (width * 0.53).floor() } else { width };
         let rail_width = if split {
-            width - 18. - hero_width
+            width - list_width - 24.
         } else {
             width
         };
-        let slots = if split { following.len() } else { UPCOMING_EPISODES };
         let card_width = if compact {
             rail_width
         } else {
-            ((rail_width - gap * (slots - 1) as f32) / slots as f32).min(310.)
+            (rail_width - gap * (UPCOMING_EPISODES - 1) as f32) / UPCOMING_EPISODES as f32
         };
+        // The main header already offers this episode. Keep a separate spotlight
+        // only for a different season or while the series target is unavailable.
+        let other = spotlight.filter(|(_, ep)| {
+            self.state
+                .series_target
+                .as_ref()
+                .is_none_or(|target| target.id != ep.id)
+        });
         let mut rows = div()
             .id("series-rows")
             .track_scroll(&self.state.series_rows)
             .relative()
-            .w(px(width))
+            .w(px(list_width))
             .flex_none()
             .min_w_0()
             .flex()
             .flex_col()
             .gap_2()
-            .child(section_heading("All episodes", 20.));
+            .child(ruled_heading("All episodes", 20.));
         for (i, ep) in episodes.iter().enumerate() {
-            rows = rows.child(self.series_episode_row(ep, i, width, w, cx));
+            rows = rows.child(self.series_episode_row(ep, i, list_width, w, cx));
         }
         rows = if episodes.is_empty() {
             rows.child(self.empty("No episodes in this selection."))
         } else {
             rows.child(self.paging(cx))
         };
-        let layout = div()
-            .w(px(width))
-            .flex()
-            .gap(px(18.))
-            .when(!split, |d| d.flex_col())
-            .child(
+        let rail =
+            (!following.is_empty()).then(|| {
                 div()
-                    .w(px(hero_width))
+                    .w(px(rail_width))
                     .flex_none()
-                    .child(self.episode_spotlight(spotlight.map(|(_, ep)| ep), hero_width, cx)),
-            )
-            .when(!following.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w(px(rail_width))
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(section_heading("Up next", 18.))
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(gap))
-                                .when(compact, |d| d.flex_col())
-                                .children(following.iter().enumerate().map(|(i, ep)| {
-                                    self.upcoming_episode(ep, i, card_width, compact, cx)
-                                })),
-                        ),
-                )
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(ruled_heading("Up next", 20.))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(gap))
+                            .when(compact, |d| d.flex_col())
+                            .children(following.iter().enumerate().map(|(i, ep)| {
+                                self.upcoming_episode(ep, i, card_width, compact, cx)
+                            })),
+                    )
             });
+        let layout = div().w(px(width)).flex().items_start().gap(px(24.));
+        let layout = if split {
+            layout.child(rows).children(rail)
+        } else {
+            layout.flex_col().children(rail).child(rows)
+        };
         let facts = div()
             .w(px(width))
             .flex()
@@ -1328,6 +1381,27 @@ impl Library {
                 .get(self.state.selection)
                 .is_some_and(|ep| &ep.id == id)
         });
+        let inline_progress = width >= 1060.
+            && episodes.len() <= 20
+            && self
+                .state
+                .season_segments
+                .as_ref()
+                .is_none_or(|(_, items)| items.len() <= 20);
+        let progress_width = if inline_progress {
+            (width * 0.44).min(620.)
+        } else {
+            width
+        };
+        let mut progress = (!episodes.is_empty()).then(|| {
+            self.season_progress(episodes, season, progress_width, w, cx)
+                .w(px(progress_width))
+        });
+        let inline = if inline_progress {
+            progress.take()
+        } else {
+            None
+        };
         let content = div()
             .when_some(pending, |d, id| {
                 let view = cx.weak_entity();
@@ -1354,13 +1428,13 @@ impl Library {
             .child(
                 div()
                     .w(px(width))
-                    .child(self.season_selector(item, season, cx))
-                    .when(!episodes.is_empty(), |d| {
-                        d.child(self.season_progress(episodes, season, width, w, cx))
-                    }),
+                    .child(self.season_selector(item, season, inline, cx))
+                    .children(progress),
             )
-            .when(spotlight.is_some() || placeholder, |d| d.child(layout))
-            .child(rows)
+            .when(other.is_some() || placeholder, |d| {
+                d.child(self.episode_spotlight(other.map(|(_, ep)| ep), width, cx))
+            })
+            .child(layout)
             .child(facts)
             .child(
                 div()

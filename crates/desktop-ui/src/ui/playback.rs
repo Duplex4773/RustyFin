@@ -79,7 +79,7 @@ impl MenuFocus {
             entering: Default::default(),
             selected: Default::default(),
             origin: PlayerMenu::Settings,
-            settings_row: PlayerMenu::Speed,
+            settings_row: PlayerMenu::Quality,
         }
     }
 
@@ -1426,7 +1426,9 @@ impl Library {
                         s.controls.warning = match change {
                             StreamChange::Tracks => format!("Could not switch streams. {error:#}"),
                             StreamChange::Quality(_) => format!("Quality unchanged. {error:#}"),
-                            StreamChange::Adaptive(_) => format!("Could not lower remote quality. {error:#}"),
+                            StreamChange::Adaptive(_) => {
+                                format!("Could not lower remote quality. {error:#}")
+                            }
                         };
                         return Ok(());
                     }
