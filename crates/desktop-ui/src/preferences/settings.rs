@@ -348,12 +348,14 @@ mod tests {
             serde_json::from_str(r#"{"artwork_accent_colours":true}"#).unwrap();
         assert!(legacy.artwork_accent_colours);
         assert!(!legacy.artwork_glass_navigation);
+        assert!(!legacy.collection_spotlight);
         let mut settings = DesktopSettings::default();
         settings.appearance = AppearancePreferences {
             adaptive_light: preferences::ArtworkEffect::Vivid,
             live_backdrops: preferences::ArtworkEffect::Subtle,
             oled_surfaces: true,
             show_technical_badges: false,
+            collection_spotlight: true,
             show_rating_badges: false,
             ambient_shelf_lighting: false,
             show_title_logos: false,

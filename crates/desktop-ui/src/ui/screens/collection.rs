@@ -1,13 +1,17 @@
 use super::*;
+mod progress;
+mod spotlight;
 use crate::jellyfin::Art;
-use std::{collections::VecDeque, ops::Range, sync::Arc};
+pub(super) use progress::{CollectionStats, progress_track};
+use progress::{duration, fraction, year};
+use std::{collections::VecDeque, ops::Range};
 
 const SECTION_HEADING_HEIGHT: f32 = 56.;
 const TIMELINE_HEIGHT: f32 = 44.;
 const CARD_RADIUS: f32 = 14.;
 const CARD_GAP: f32 = 16.;
 const VERTICAL_RAIL: f32 = 24.;
-const CARD_COPY_HEIGHT: f32 = 234.;
+const CARD_COPY_HEIGHT: f32 = 218.;
 const CREDITS_HEIGHT: f32 = 56.;
 const UP_NEXT: u32 = 0xffb572;
 
@@ -17,11 +21,13 @@ struct CollectionLayout {
     columns: usize,
     card_width: f32,
     art_height: f32,
+    spotlight: bool,
+    split: bool,
 }
 
 impl CollectionLayout {
     fn new(viewport: Size<Pixels>) -> Self {
-        let available = (f32::from(viewport.width) - 2. * CONTENT_GUTTER).clamp(1., 1540.);
+        let available = (f32::from(viewport.width) - 2. * CONTENT_GUTTER).clamp(1., 1910.);
         let columns = if available >= 1210. {
             3
         } else if available >= 830. {
@@ -41,20 +47,30 @@ impl CollectionLayout {
         };
         Self {
             width,
-            hero_height: (f32::from(viewport.height) * 0.66)
-                .clamp(if width < 780. { 410. } else { 360. }, 640.),
+            hero_height: (f32::from(viewport.height) * 0.48)
+                .clamp(if width < 780. { 494. } else { 456. }, 690.),
             columns,
             card_width,
             art_height: card_width * 9. / 16.,
+            spotlight: false,
+            split: false,
         }
     }
 
     fn rows_top(&self) -> f32 {
-        self.hero_height + SECTION_HEADING_HEIGHT
+        if self.spotlight {
+            if self.split { 0. } else { self.hero_height }
+        } else {
+            self.hero_height + SECTION_HEADING_HEIGHT
+        }
     }
 
     fn row_height(&self) -> f32 {
-        TIMELINE_HEIGHT + self.art_height + CARD_COPY_HEIGHT + CARD_GAP
+        if self.spotlight {
+            spotlight::ROW_HEIGHT
+        } else {
+            TIMELINE_HEIGHT + self.art_height + CARD_COPY_HEIGHT + CARD_GAP
+        }
     }
 
     fn row_offset(&self, row: usize, expanded: Option<usize>) -> f32 {
@@ -135,7 +151,10 @@ impl Library {
                     rustyfin_core::jellyfin::catalog_cache::remember_title(&profile, &full);
                     rustyfin_core::jellyfin::catalog_cache::remember_page(
                         &profile,
-                        rustyfin_core::jellyfin::catalog_cache::View::Children { item: &full.id, season: None },
+                        rustyfin_core::jellyfin::catalog_cache::View::Children {
+                            item: &full.id,
+                            season: None,
+                        },
                         0,
                         &page,
                     );
@@ -144,10 +163,42 @@ impl Library {
             },
             |s, (item, page), w, cx| {
                 s.state.screen = Screen::Detail(Box::new(item), None);
-                s.state.selection = s.state.selection.min(page.items.len().saturating_sub(1));
+                s.select_collection_member(&page.items, w);
                 Self::receive_page(s, page, w, cx)
             },
         );
+    }
+
+    pub(in crate::ui) fn select_collection_member(&mut self, items: &[Item], w: &Window) {
+        let opening = self.collection_members().is_empty();
+        self.state.selection = self
+            .collection_members()
+            .get(self.state.selection)
+            .and_then(|old| items.iter().position(|i| i.id == old.id))
+            .or_else(|| items.iter().position(|i| i.kind == "Movie" && !watched(i)))
+            .unwrap_or(0);
+        if opening {
+            self.reveal_spotlight_selection(w);
+        }
+    }
+
+    fn reveal_spotlight_selection(&self, w: &Window) {
+        // The split list scrolls separately. Keep one preceding film in view.
+        // Stacked layouts should still open on the preview itself.
+        if self.prefs.appearance.collection_spotlight
+            && CollectionLayout::spotlight(w.viewport_size()).split
+        {
+            let offset = self.state.selection.saturating_sub(1) as f32 * spotlight::ROW_HEIGHT;
+            self.state.scroll.set_offset(point(px(0.), px(-offset)));
+        }
+    }
+
+    fn collection_layout(&self, w: &Window) -> CollectionLayout {
+        if self.prefs.appearance.collection_spotlight && !self.collection_members().is_empty() {
+            CollectionLayout::spotlight(w.viewport_size())
+        } else {
+            CollectionLayout::new(w.viewport_size())
+        }
     }
 
     fn collection_members(&self) -> &[Item] {
@@ -158,8 +209,8 @@ impl Library {
             .unwrap_or_default()
     }
 
-    fn collection_range(&self, w: &Window) -> Range<usize> {
-        let layout = CollectionLayout::new(w.viewport_size());
+    pub(in crate::ui) fn collection_range(&self, w: &Window) -> Range<usize> {
+        let layout = self.collection_layout(w);
         layout.visible(
             -f32::from(self.state.scroll.offset().y),
             f32::from(w.viewport_size().height),
@@ -169,6 +220,9 @@ impl Library {
     }
 
     fn collection_expanded_row(&self, layout: &CollectionLayout) -> Option<usize> {
+        if layout.spotlight {
+            return None;
+        }
         let id = self.state.collection_credits.as_deref()?;
         self.collection_members()
             .iter()
@@ -185,9 +239,13 @@ impl Library {
         if count == 0 {
             return;
         }
-        let layout = CollectionLayout::new(w.viewport_size());
-        let viewport = f32::from(w.viewport_size().height);
-        let nav_clearance = NavSize::for_width(w.viewport_size().width).clearance();
+        let layout = self.collection_layout(w);
+        let viewport = f32::from(self.state.scroll.bounds().size.height).max(1.);
+        let nav_clearance = if layout.spotlight {
+            0.
+        } else {
+            NavSize::for_width(w.viewport_size().width).clearance()
+        };
         let page = (((viewport - nav_clearance) / layout.row_height())
             .floor()
             .max(1.) as usize)
@@ -204,6 +262,8 @@ impl Library {
         }
         .min(count - 1);
         self.state.selection = selected;
+        self.formats.expanded = None;
+        self.state.wheel_motion = None;
         let row = selected / layout.columns;
         let expanded = self.collection_expanded_row(&layout);
         let row_top = layout.rows_top() + layout.row_offset(row, expanded);
@@ -217,29 +277,70 @@ impl Library {
             .set_offset(point(px(0.), px((-target).clamp(limit, 0.))));
     }
 
-    fn collection_hero_key(&self, item: &Item, w: &Window) -> Option<Art> {
-        // Keep the cover stable as viewing progress changes.
-        let lineup = self.collection_members().iter().take(6);
-        std::iter::once(item)
-            .chain(lineup)
-            .filter(|title| title.art(ArtKind::Backdrop).is_some())
-            .filter_map(|title| marquee_art(title, w))
-            .chain(
-                std::iter::once(item)
-                    .chain(self.collection_members().iter().take(6))
-                    .filter_map(|title| title.art(ArtKind::LargePoster)),
-            )
+    pub(super) fn collection_hero_key(&self, item: &Item, w: &Window) -> Option<Art> {
+        let members = self.collection_members();
+        let candidates = members.get(self.state.selection).into_iter().chain([item]);
+        candidates
+            .clone()
+            .filter(|i| i.art(ArtKind::Backdrop).is_some())
+            .filter_map(|i| marquee_art(i, w))
+            .chain(candidates.filter_map(|i| i.art(ArtKind::LargePoster)))
             .find(|art| !self.artwork.failed(art))
     }
 
-    pub(super) fn collection_image(
-        &self,
-        item: &Item,
-        w: &Window,
-    ) -> Option<(Arc<RenderImage>, bool)> {
-        let key = self.collection_hero_key(item, w)?;
-        let poster = key.kind == ArtKind::LargePoster;
-        Some((self.artwork.get(Some(key))?, poster))
+    fn collection_accent(&self) -> Rgba {
+        if self.prefs.appearance.artwork_accent_colours
+            && let Some(colours) = self.artwork.glass.surface_colours()
+        {
+            return colours.accent;
+        }
+        rgb(UP_NEXT)
+    }
+
+    fn collection_backdrop(&self, layout: &CollectionLayout, w: &Window) -> Div {
+        let viewport = w.viewport_size();
+        let black = ARTWORK_HERO_BG << 8;
+        let banner = size(viewport.width, px(layout.hero_height));
+        div()
+            .absolute()
+            .inset_0()
+            .overflow_hidden()
+            .bg(rgb(ARTWORK_HERO_BG))
+            .children(self.artwork.marquee_layers().map(|(image, alpha)| {
+                // In the split layout keep the image's focal area left of the list.
+                let art = if layout.split {
+                    let width = viewport.width * 0.70;
+                    let height = (width * 0.64).min(viewport.height * 0.90);
+                    let poster = image.size(0).width < image.size(0).height;
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(width)
+                        .h(height)
+                        .overflow_hidden()
+                        .child(img(image).size_full().object_fit(if poster {
+                            ObjectFit::Contain
+                        } else {
+                            ObjectFit::Cover
+                        }))
+                        .child(coat(90., black, black | 255, 0.75, 1.))
+                        .child(coat(180., black, black | 255, 0.47, 1.))
+                } else {
+                    Self::marquee_layer(image, if layout.spotlight { viewport } else { banner })
+                };
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(rgb(ARTWORK_HERO_BG))
+                    .opacity(alpha)
+                    .child(art)
+            }))
+            .child(
+                self.artwork
+                    .glass
+                    .hero_finish(self.prefs.home.featured.background),
+            )
     }
 
     pub(in crate::ui) fn collection_artwork(&self, item: &Item, w: &Window) -> Vec<Art> {
@@ -273,6 +374,107 @@ impl Library {
         }
     }
 
+    fn collection_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let active = self.prefs.appearance.collection_spotlight;
+        let mut choices = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .p_1()
+            .rounded_full()
+            .bg(rgba(0x07090ec7));
+        for (spotlight, name) in [(false, "Release timeline"), (true, "Film spotlight")] {
+            choices = choices.child(pill(name, name, None, active == spotlight).px_3().on_click(
+                cx.listener(move |s, _, w, cx| {
+                    if active == spotlight {
+                        return;
+                    }
+                    s.prefs.appearance.collection_spotlight = spotlight;
+                    s.state.collection_credits = None;
+                    s.formats.expanded = None;
+                    s.state.scroll = ScrollHandle::new();
+                    s.reveal_spotlight_selection(w);
+                    s.state.wheel_motion = None;
+                    s.focus.focus(w, cx);
+                    s.save_preferences(cx);
+                }),
+            ));
+        }
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                artwork_control(glyph_button("Back", BACK))
+                    .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
+            )
+            .when(!self.collection_members().is_empty(), |d| d.child(choices))
+    }
+
+    fn collection_stats(&self) -> Div {
+        let stats = CollectionStats::new(self.collection_members());
+        let mut parts = vec![stats.count(), stats.caption()];
+        parts.extend(stats.marathon());
+        parts.retain(|p| !p.is_empty());
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(label(parts.join("  ·  "), 14., BODY).line_clamp(2))
+            .when(!stats.progress.is_empty(), |d| {
+                d.child(progress_track(&stats.progress, self.collection_accent()).w(px(255.)))
+            })
+    }
+
+    fn collection_actions(&self, item: &Item, cx: &mut Context<Self>) -> Div {
+        let mut actions = div().flex().items_center().flex_wrap().gap_2();
+        if let Some(f) = self.collection_members().get(self.state.selection) {
+            if f.playable() {
+                actions = actions.child(self.play_button(f, cx));
+            }
+            let target = f.clone();
+            actions = actions.child(
+                pill("member-details", "Details", None, false)
+                    .on_click(cx.listener(move |s, _, w, cx| s.open_item(target.clone(), w, cx))),
+            );
+        }
+        if let Some(next) = remaining_films(self.collection_members())
+            .next()
+            .filter(|f| self.can_play_title(f))
+        {
+            let name = if next.position() > 0
+                || self
+                    .collection_members()
+                    .iter()
+                    .any(|f| f.kind == "Movie" && watched(f))
+            {
+                "Continue collection"
+            } else {
+                "Start collection"
+            };
+            let hint = format!("Play unwatched films from {}", next.name);
+            actions = actions.child(
+                pill("continue-collection", name, None, false)
+                    .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                    .on_click(cx.listener(|s, _, w, cx| s.continue_collection(w, cx))),
+            );
+        }
+        actions.children(self.secondary_actions(item, cx))
+    }
+
+    fn select_film(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.state.selection = index;
+        self.formats.expanded = None;
+        self.state.wheel_motion = None;
+        self.focus.focus(w, cx);
+        if !self.collection_layout(w).split {
+            self.state.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        cx.notify();
+    }
+
     fn collection_hero(
         &self,
         item: &Item,
@@ -280,144 +482,80 @@ impl Library {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let titles = self.collection_members();
-        let film_count = titles.iter().filter(|title| title.kind == "Movie").count();
-        let remaining = remaining_films(titles);
-        let next = remaining_films(titles).next();
-        let watched_count = film_count - remaining.count();
         let nav_clearance = NavSize::for_width(w.viewport_size().width).clearance();
         let inset = ((f32::from(w.viewport_size().width) - layout.width) / 2.).max(CONTENT_GUTTER);
-        let mut actions = div().flex().flex_wrap().items_center().gap_2();
-        if let Some(next) = next.filter(|title| self.can_play_title(title)) {
-            let resume = next.position() > 0 || watched_count > 0;
-            actions = actions.child(
-                pill(
-                    "continue-collection",
-                    if resume {
-                        "Continue collection"
-                    } else {
-                        "Start collection"
-                    },
-                    Some(PLAY),
-                    PillStyle::Primary,
-                )
-                .h(px(42.))
-                .on_click(cx.listener(|s, _, w, cx| s.continue_collection(w, cx))),
-            );
-        }
-        actions = actions.children(self.secondary_actions(item, cx));
+        let selected = self.collection_members().get(self.state.selection);
         let copy = div()
-            .relative()
             .flex()
             .flex_col()
             .items_start()
             .gap_2()
-            .child(self.wordmark(item, (layout.width * 0.40).clamp(210., 490.), 100.))
+            .child(self.wordmark(item, (layout.width * 0.40).clamp(210., 490.), 84.))
             .when(self.state.page.is_some(), |d| {
+                d.child(self.collection_stats())
+            })
+            .when_some(
+                item.overview.as_ref().filter(|t| !t.trim().is_empty()),
+                |d, text| {
+                    d.child(
+                        label(text.clone(), 15., BODY)
+                            .line_height(px(21.))
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .max_w(px(690.)),
+                    )
+                },
+            )
+            .when_some(selected, |d, f| {
                 d.child(
                     div()
                         .flex()
-                        .flex_wrap()
+                        .gap_2()
                         .items_center()
-                        .gap_3()
-                        .child(label(
-                            format!(
-                                "{} {}",
-                                titles.len(),
-                                if titles.len() == 1 { "title" } else { "titles" }
-                            ),
-                            14.,
-                            TEXT,
-                        ))
-                        .when(film_count > 0, |d| {
-                            d.child(
-                                div()
-                                    .w(px(84.))
-                                    .h(px(3.))
-                                    .rounded_full()
-                                    .bg(rgba(0xffffff44))
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(watched_count as f32 / film_count as f32))
-                                            .rounded_full()
-                                            .bg(rgb(TEXT)),
-                                    ),
-                            )
-                            .child(label(
-                                format!("{watched_count} of {film_count} films watched"),
-                                14.,
-                                BODY,
-                            ))
-                        }),
+                        .w_full()
+                        .child(title(f.name.clone(), 18.).min_w_0().truncate())
+                        .children(self.format_control(f, &"collection-hero".into(), None, cx)),
                 )
             })
-            .children(
-                item.overview
-                    .as_ref()
-                    .filter(|text| !text.trim().is_empty())
-                    .map(|text| {
-                        label(text.clone(), 16., BODY)
-                            .line_height(px(23.))
-                            .line_clamp(3)
-                            .text_ellipsis()
-                            .max_w(px(710.))
-                    }),
-            )
-            .child(actions)
-            .children(next.map(|next| {
-                label(format!("Next unwatched · {}", next.name), 13., BODY).truncate()
-            }));
+            .child(self.collection_actions(item, cx));
         div()
             .relative()
             .w_full()
             .h(px(layout.hero_height))
             .overflow_hidden()
-            .bg(rgb(ARTWORK_HERO_BG))
-            .when_some(self.collection_image(item, w), |d, (image, poster)| {
-                if poster {
-                    d.child(
-                        img(image)
-                            .absolute()
-                            .right(relative(0.11))
-                            .top(px(nav_clearance))
-                            .h(px(layout.hero_height - nav_clearance))
-                            .w(relative(0.48))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                } else {
-                    d.child(
-                        img(image)
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                }
-            })
-            .child(
-                self.artwork
-                    .glass
-                    .hero_finish(self.prefs.home.featured.background),
-            )
+            .child(self.collection_backdrop(layout, w))
             .child(
                 div()
                     .absolute()
                     .top(px(nav_clearance + 8.))
                     .left(px(inset))
-                    .child(
-                        artwork_control(glyph_button("Back", BACK))
-                            .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
-                    ),
+                    .right(px(inset))
+                    .child(self.collection_toolbar(cx)),
             )
             .child(
                 div()
                     .absolute()
+                    .bottom(px(20.))
                     .left(px(inset))
                     .right(px(inset))
-                    .bottom(px(20.))
                     .child(copy),
             )
+    }
+
+    fn film_number(&self, index: usize, size: f32) -> Div {
+        let tint = self.collection_accent();
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .items_center()
+            .bg(linear_gradient(
+                135.,
+                linear_color_stop(Rgba { a: 0.16, ..tint }, 0.),
+                linear_color_stop(rgba(0x00000026), 1.),
+            ))
+            .child(title(format!("{:02}", index + 1), size).text_color(tint))
     }
 
     fn collection_title(
@@ -428,7 +566,6 @@ impl Library {
         layout: &CollectionLayout,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let target = item.clone();
         let status = if watched(item) {
             Some("Watched")
         } else if next {
@@ -445,17 +582,15 @@ impl Library {
             |status| format!("{}, {status}", item.name),
         );
         let mut meta = div().flex().items_center().gap_2().h(px(23.));
-        if let Some(minutes) = item
-            .run_time_ticks
-            .map(|ticks| ticks / 600_000_000)
-            .filter(|n| *n > 0)
-        {
-            let duration = if minutes >= 60 {
-                format!("{}h {:02}m", minutes / 60, minutes % 60)
-            } else {
-                format!("{minutes} min")
-            };
-            meta = meta.child(label(duration, 13., BODY));
+        if let Some(runtime) = item.run_time_ticks.filter(|t| *t > 0) {
+            meta = meta.child(label(duration(runtime), 13., BODY));
+            if !watched(item) && item.position() > 0 && item.position() < runtime {
+                meta = meta.child(label(
+                    format!("·  {} left", duration(runtime - item.position())),
+                    13.,
+                    BODY,
+                ));
+            }
         }
         if let Some(rating) = item
             .official_rating
@@ -471,6 +606,9 @@ impl Library {
             );
         }
         let inner_radius = px(CARD_RADIUS - 1.);
+        let id: ElementId = ("collection-title", index).into();
+        let progress = fraction(item);
+        let image = self.artwork.get(collection_still(item));
         let art = div()
             .rounded_t(inner_radius)
             .relative()
@@ -479,17 +617,24 @@ impl Library {
             .flex_none()
             .overflow_hidden()
             .bg(rgb(SURFACE))
-            .when_some(self.artwork.get(collection_still(item)), |d, image| {
+            .when(image.is_none(), |d| {
+                d.child(self.film_number(index, 46.).rounded_t(inner_radius))
+            })
+            .when_some(image, |d, image| {
                 d.child(
-                    img(image)
+                    img(image.clone())
                         .absolute()
                         .inset_0()
                         .size_full()
                         .rounded_t(inner_radius)
-                        .object_fit(ObjectFit::Cover),
+                        .object_fit(if image.size(0).width < image.size(0).height {
+                            ObjectFit::Contain
+                        } else {
+                            ObjectFit::Cover
+                        }),
                 )
             })
-            .when(!next, |d| {
+            .when(self.state.selection != index, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -498,9 +643,19 @@ impl Library {
                         .bg(rgba(0x00000030)),
                 )
             })
+            .children(self.card_format_strip(item, &id, layout.card_width, cx))
+            .when(progress > 0., |d| {
+                d.child(
+                    progress_track(&[progress], self.collection_accent())
+                        .absolute()
+                        .bottom(px(6.))
+                        .left(px(10.))
+                        .right(px(10.)),
+                )
+            })
             .children(
                 self.downloaded_badge(item)
-                    .map(|badge| badge.absolute().left(px(12.)).top(px(12.))),
+                    .map(|badge| badge.absolute().right(px(12.)).top(px(12.))),
             )
             .when(!self.can_play_title(item), |art| art.opacity(0.55))
             .when_some(status, |d, status| {
@@ -516,53 +671,48 @@ impl Library {
                         .bg(if next { rgb(UP_NEXT) } else { rgba(0x121621eb) }),
                 )
             });
-        accessibility::keyboard_focus(
-            named_button(div().id(("collection-title", index)), name),
-            cx,
-        )
-        .w_full()
-        .cursor_pointer()
-        .child(art)
-        .child(
-            div()
-                .px_4()
-                .pt_3()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    title(item.name.clone(), 21.)
-                        .line_height(px(25.))
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .h(px(50.)),
-                )
-                .child(meta)
-                .child(
-                    label(
-                        item.overview
-                            .as_deref()
-                            .filter(|text| !text.trim().is_empty())
-                            .unwrap_or("No synopsis available.")
-                            .to_owned(),
-                        14.,
-                        BODY,
+        accessibility::keyboard_focus(named_button(div().id(id), format!("Select {name}")), cx)
+            .w_full()
+            .cursor_pointer()
+            .child(art)
+            .child(
+                div()
+                    .px_4()
+                    .pt_3()
+                    .h(px(CARD_COPY_HEIGHT - 48.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        title(item.name.clone(), 21.)
+                            .line_height(px(25.))
+                            .line_clamp(2)
+                            .text_ellipsis(),
                     )
-                    .mt_1()
-                    .line_height(px(20.))
-                    .line_clamp(5)
-                    .text_ellipsis()
-                    .h(px(100.)),
-                ),
-        )
-        .on_click(cx.listener(move |s, _, w, cx| {
-            s.state.selection = index;
-            s.open_item(target.clone(), w, cx);
-        }))
+                    .child(meta)
+                    .child(
+                        label(
+                            item.overview
+                                .as_deref()
+                                .filter(|text| !text.trim().is_empty())
+                                .unwrap_or("No synopsis available.")
+                                .to_owned(),
+                            14.,
+                            BODY,
+                        )
+                        .mt_1()
+                        .line_height(px(20.))
+                        .line_clamp(4)
+                        .text_ellipsis(),
+                    ),
+            )
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.select_film(index, w, cx);
+            }))
     }
 
-    fn collection_credits(&self, item: &Item, index: usize, cx: &mut Context<Self>) -> Option<Div> {
-        let people = item.people.as_deref()?;
+    fn collection_credits(&self, item: &Item, index: usize, cx: &mut Context<Self>) -> Div {
+        let people = item.people.as_deref().unwrap_or_default();
         let cast = people
             .iter()
             .filter(|person| person.kind.as_deref() == Some("Actor"))
@@ -573,65 +723,74 @@ impl Library {
         let director = people
             .iter()
             .find(|person| person.kind.as_deref() == Some("Director"));
-        if cast.is_empty() && director.is_none() {
-            return None;
-        }
+        let has_credits = !cast.is_empty() || director.is_some();
+        let target = item.clone();
         let expanded = self.state.collection_credits.as_deref() == Some(item.id.as_str());
         let id = item.id.clone();
-        Some(
-            div()
-                .mx_4()
-                .border_t_1()
-                .border_color(rgba(0xffffff20))
-                .child(
-                    pill(
-                        ("collection-credits", index),
-                        if expanded {
-                            "Hide cast & crew"
-                        } else {
-                            "Cast & crew"
-                        },
-                        Some(if expanded { "\u{e70e}" } else { "\u{e70d}" }),
-                        false,
-                    )
-                    .h(px(28.))
-                    .px_2()
-                    .mt_1()
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.state.collection_credits = (!expanded).then(|| id.clone());
-                        cx.notify();
-                    })),
-                )
-                .when(expanded, |d| {
-                    d.child(
-                        div()
-                            .h(px(CREDITS_HEIGHT))
-                            .py_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .when(!cast.is_empty(), |d| {
-                                d.child(label(cast, 13., BODY).line_clamp(1))
-                            })
-                            .children(director.map(|person| {
-                                label(format!("Directed by {}", person.name), 13., BODY)
-                                    .line_clamp(1)
+        div()
+            .mx_4()
+            .border_t_1()
+            .border_color(rgba(0xffffff20))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        pill(("film-details", index), "Details", None, false)
+                            .h(px(28.))
+                            .px_2()
+                            .mt_1()
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.state.selection = index;
+                                s.open_item(target.clone(), w, cx);
                             })),
                     )
-                }),
-        )
+                    .when(has_credits, |d| {
+                        d.child(
+                            pill(
+                                ("collection-credits", index),
+                                if expanded {
+                                    "Hide cast & crew"
+                                } else {
+                                    "Cast & crew"
+                                },
+                                Some(if expanded { "\u{e70e}" } else { "\u{e70d}" }),
+                                false,
+                            )
+                            .h(px(28.))
+                            .px_2()
+                            .mt_1()
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| {
+                                    s.state.collection_credits = (!expanded).then(|| id.clone());
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .when(expanded, |d| {
+                d.child(
+                    div()
+                        .h(px(CREDITS_HEIGHT))
+                        .py_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .when(!cast.is_empty(), |d| {
+                            d.child(label(cast, 13., BODY).line_clamp(1))
+                        })
+                        .children(director.map(|person| {
+                            label(format!("Directed by {}", person.name), 13., BODY).line_clamp(1)
+                        })),
+                )
+            })
     }
 
-    fn collection_date(&self, item: &Item, horizontal: bool, next: bool) -> Div {
-        let year = item
-            .production_year
-            .map(|year| year.to_string())
-            .or_else(|| {
-                item.premiere_date
-                    .as_deref()
-                    .and_then(|date| date.get(..4))
-                    .map(str::to_owned)
-            })
+    fn collection_date(&self, item: &Item, horizontal: bool, selected: bool) -> Div {
+        let year = year(item)
+            .map(|y| y.to_string())
             .unwrap_or_else(|| "Undated".into());
         div()
             .relative()
@@ -641,7 +800,8 @@ impl Library {
             .flex_col()
             .when(horizontal, |d| d.items_center())
             .child(
-                label(year, 14., if next { UP_NEXT } else { BODY })
+                label(year, 14., BODY)
+                    .when(selected, |d| d.text_color(self.collection_accent()))
                     .font(tabular_font())
                     .line_height(px(21.)),
             )
@@ -654,14 +814,25 @@ impl Library {
                     .size(px(10.))
                     .rounded_full()
                     .border_2()
-                    .border_color(rgb(if next { UP_NEXT } else { MUTED }))
-                    .bg(rgb(if next { UP_NEXT } else { SURFACE })),
+                    .border_color(if selected {
+                        self.collection_accent()
+                    } else {
+                        rgb(MUTED)
+                    })
+                    .bg(if selected {
+                        self.collection_accent()
+                    } else {
+                        rgb(SURFACE)
+                    }),
             )
     }
 
     pub(super) fn collection_page(&self, item: &Item, w: &Window, cx: &mut Context<Self>) -> Div {
-        let layout = CollectionLayout::new(w.viewport_size());
+        let layout = self.collection_layout(w);
         let titles = self.collection_members();
+        if layout.spotlight {
+            return self.film_spotlight(item, &layout, w, cx);
+        }
         let visible = self.collection_range(w);
         let next = remaining_films(titles).next().map(|item| item.id.as_str());
         let row_count = titles.len().div_ceil(layout.columns);
@@ -678,9 +849,9 @@ impl Library {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(section_heading("In this collection", 24.))
                 .when(!titles.is_empty(), |d| {
-                    d.child(label("Release order", 13., MUTED))
+                    d.child(section_heading("Release timeline", 24.))
+                        .child(label("Select a title to preview", 13., MUTED))
                 }),
         );
         if titles.is_empty() {
@@ -738,25 +909,29 @@ impl Library {
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .child(self.collection_date(child, horizontal, next))
+                            .child(self.collection_date(
+                                child,
+                                horizontal,
+                                index == self.state.selection,
+                            ))
                             .child(
                                 div()
                                     .h(px(layout.art_height + CARD_COPY_HEIGHT + extra))
                                     .rounded(px(CARD_RADIUS))
                                     .overflow_hidden()
                                     .border_1()
-                                    .bg(rgb(if next { 0x1c1819 } else { SURFACE }))
-                                    .border_color(rgba(if next {
-                                        (UP_NEXT << 8) | 0xec
+                                    .bg(rgba(0x12151ae6))
+                                    .border_color(if index == self.state.selection {
+                                        self.collection_accent()
                                     } else {
-                                        0xffffff24
-                                    }))
+                                        rgba(0xffffff24)
+                                    })
                                     .when(self.keyboard && index == self.state.selection, |d| {
                                         d.border_color(rgb(FOCUS))
                                     })
                                     .hover(|d| d.border_color(rgba(0xffffffaa)))
                                     .child(self.collection_title(child, index, next, &layout, cx))
-                                    .children(self.collection_credits(child, index, cx)),
+                                    .child(self.collection_credits(child, index, cx)),
                             ),
                     );
                 }
@@ -792,6 +967,23 @@ mod tests {
             assert!(range.contains(&(40 * columns)));
             assert!(range.len() <= ((height / layout.row_height()).ceil() as usize + 5) * columns);
             assert_eq!(layout.visible(1e6, height, 500, None), 500..500);
+        }
+    }
+
+    #[test]
+    fn spotlight_keeps_long_lists_bounded_beside_or_below_the_feature() {
+        let wide = CollectionLayout::spotlight(size(px(3072.), px(1600.)));
+        let compact = CollectionLayout::spotlight(size(px(840.), px(640.)));
+        assert!(wide.split);
+        assert_eq!(wide.rows_top(), 0.);
+        assert!(!compact.split);
+        assert!(compact.rows_top() > 0.);
+        for layout in [wide, compact] {
+            let offset = layout.rows_top() + 100. * layout.row_height();
+            let visible = layout.visible(offset, 920., 1000, None);
+            assert!(visible.contains(&100));
+            assert!(visible.len() <= 14);
+            assert_eq!(layout.visible(offset, 920., 3, None), 3..3);
         }
     }
 

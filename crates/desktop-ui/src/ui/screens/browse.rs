@@ -213,7 +213,15 @@ impl Library {
             .when_some(self.state.wall.pages.total, |d, count| {
                 d.child(
                     label(
-                        format!("{count} {}", if count == 1 { "title" } else { "titles" }),
+                        format!(
+                            "{count} {}",
+                            match (self.state.screen.collection_gallery(), count) {
+                                (true, 1) => "set",
+                                (true, _) => "sets",
+                                (false, 1) => "title",
+                                _ => "titles",
+                            }
+                        ),
                         12.,
                         MUTED,
                     )

@@ -20,6 +20,10 @@ impl CardFormats {
 
 impl Library {
     pub(super) fn load_card_formats(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.state.screen.collection_gallery() {
+            self.load_box_sets(w, cx);
+            return;
+        }
         if !self.formats.cache.has_capacity() || self.server.is_none() {
             return;
         }
@@ -59,7 +63,13 @@ impl Library {
                 }))
             }
             Screen::Detail(item, _) if item.kind == "BoxSet" => {
-                return;
+                let visible = self.collection_range(w);
+                Box::new(
+                    self.state
+                        .page
+                        .iter()
+                        .flat_map(move |page| page.items[visible.clone()].iter()),
+                )
             }
             Screen::Detail(item, _) => {
                 let (_, range, similar) = self.state.similar_cards(w);

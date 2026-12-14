@@ -6,8 +6,10 @@ mod catalog;
 mod catalog_preview;
 use catalog_preview::CoverOrigin;
 pub(super) use catalog_preview::{CatalogCover, CoverAnchors, CoverReturn, preview_art};
+mod box_sets;
 mod catalog_poster;
 mod collection;
+pub(super) use box_sets::BoxSets;
 mod connection;
 mod credits;
 pub(super) use credits::credit_ranges;
@@ -1444,14 +1446,14 @@ impl Library {
             );
         } else if matches!(
             item.kind.as_str(),
-            "Series"
-                | "Folder"
-                | "CollectionFolder"
-                | "Playlist"
-                | "BoxSet"
-                | "MusicArtist"
-                | "MusicAlbum"
-        ) {
+            "Series" | "Folder" | "CollectionFolder" | "Playlist" | "MusicArtist" | "MusicAlbum"
+        ) || (item.kind == "BoxSet"
+            && self
+                .state
+                .page
+                .as_ref()
+                .is_some_and(|p| !p.items.is_empty()))
+        {
             for (shuffle, name) in [(false, "Play all"), (true, "Shuffle")] {
                 let parent = item.clone();
                 actions.push(pill(name, name, None, false).on_click(cx.listener(
@@ -2136,16 +2138,23 @@ impl Render for Library {
                 .get(self.hero)
                 .and_then(|item| self.artwork.update_marquee(item, w, motion)),
             Screen::Detail(item, _) => {
-                self.artwork.reset_marquee();
                 if item.kind == "BoxSet" {
-                    self.collection_image(item, w).map(|(image, _)| image)
+                    let key = self.collection_hero_key(item, w);
+                    self.artwork.update_layers(
+                        [key, None],
+                        artwork::MarqueeSurface::Collection,
+                        motion,
+                        w,
+                    )
                 } else if matches!(surface, ArtworkSurface::Details(..)) {
+                    self.artwork.reset_marquee();
                     self.artwork
                         .detail_has_backdrop(item, w)
                         .then(|| self.marquee_image(item, w))
                         .flatten()
                         .or_else(|| self.artwork.get(item.art(ArtKind::Poster)))
                 } else {
+                    self.artwork.reset_marquee();
                     self.marquee_image(item, w)
                 }
             }

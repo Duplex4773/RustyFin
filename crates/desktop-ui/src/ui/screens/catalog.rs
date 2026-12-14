@@ -12,6 +12,14 @@ impl CatalogGrid {
             } else {
                 0.
             };
+        if screen.collection_gallery() {
+            let target = match size {
+                PosterSize::Small => 275.,
+                PosterSize::Medium => 350.,
+                PosterSize::Large => 445.,
+            };
+            return Self::fit(available, w.scale_factor(), target, 10);
+        }
         if screen.spotlight() {
             let target = match size {
                 PosterSize::Small => 112.,
@@ -125,8 +133,17 @@ impl Library {
                 self.state.screen,
                 Screen::Library(Tab::Browse | Tab::Recommended, _)
             );
-        let image_height = (layout.card_width * if square { 1. } else { 1.5 }).round();
-        let row_height = image_height + CARD_CAPTION_HEIGHT + 2. + POSTER_HEADROOM;
+        let gallery = self.state.screen.collection_gallery();
+        let image_height = if gallery {
+            box_sets::cover_height(layout.card_width)
+        } else {
+            (layout.card_width * if square { 1. } else { 1.5 }).round()
+        };
+        let row_height = if gallery {
+            image_height + box_sets::CAPTION_AND_STACK
+        } else {
+            image_height + CARD_CAPTION_HEIGHT + 2. + POSTER_HEADROOM
+        };
         if self.catalog_preview_visible() && !self.state.screen.spotlight() {
             // A short gallery's tray sits immediately below its last row.
             // Longer libraries keep the tray visible as the wall scrolls.
@@ -225,29 +242,33 @@ impl Library {
                 let selected = (focused
                     || (preview && self.state.screen.library_pick_kind().is_none()))
                     && self.state.selection == i;
-                let mut face = self.catalog_face(
-                    item,
-                    layout.card_width,
-                    layout.poster,
-                    selected,
-                    cx.listener(move |s, _, w, cx| {
-                        cx.stop_propagation();
-                        if let Some(item) = s.state.wall.item(i).cloned() {
-                            s.play_item(item, w, cx);
-                        }
-                    }),
-                );
-                face = face.children(self.card_format_strip(item, &id, layout.card_width, cx));
-                let origin = CoverOrigin::Browse(i);
-                let card = card_frame(face, layout.card_width, id).when(
-                    animate && (preview || matches!(item.kind.as_str(), "Movie" | "Series")),
-                    |card| {
-                        card.relative().child(self.state.cover_anchors.measure(
-                            origin,
-                            catalog_poster::image_height(item, layout.card_width),
-                        ))
-                    },
-                );
+                let card = if self.state.screen.collection_gallery() {
+                    self.box_set_card(item, layout.card_width, selected, id, cx)
+                } else {
+                    let mut face = self.catalog_face(
+                        item,
+                        layout.card_width,
+                        layout.poster,
+                        selected,
+                        cx.listener(move |s, _, w, cx| {
+                            cx.stop_propagation();
+                            if let Some(item) = s.state.wall.item(i).cloned() {
+                                s.play_item(item, w, cx);
+                            }
+                        }),
+                    );
+                    face = face.children(self.card_format_strip(item, &id, layout.card_width, cx));
+                    let origin = CoverOrigin::Browse(i);
+                    card_frame(face, layout.card_width, id).when(
+                        animate && (preview || matches!(item.kind.as_str(), "Movie" | "Series")),
+                        |card| {
+                            card.relative().child(self.state.cover_anchors.measure(
+                                origin,
+                                catalog_poster::image_height(item, layout.card_width),
+                            ))
+                        },
+                    )
+                };
                 line.child(
                     accessibility::poster_button(
                         card,

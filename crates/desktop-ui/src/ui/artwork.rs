@@ -110,9 +110,19 @@ impl CardPreview {
     }
 }
 
+// Only crossfade between titles on the same surface. A pending fetch must
+// never leave a Discover image behind the selected collection film.
+#[derive(Default, PartialEq)]
+pub(super) enum MarqueeSurface {
+    #[default]
+    Discover,
+    Preview,
+    Collection,
+}
+
 #[derive(Default)]
 struct MarqueeArtwork {
-    preview: bool,
+    surface: MarqueeSurface,
     current: Option<Art>,
     outgoing: Option<Art>,
     started: Option<Instant>,
@@ -122,7 +132,7 @@ impl MarqueeArtwork {
     fn progress(&self) -> f32 {
         self.started.map_or(1., |start| {
             let seconds = start.elapsed().as_secs_f32();
-            if self.preview {
+            if self.surface == MarqueeSurface::Preview {
                 1. - (1. - (seconds / 0.20).min(1.)).powi(5)
             } else {
                 ease_in_out((seconds / FEATURED_DISSOLVE).min(1.))
@@ -203,7 +213,12 @@ impl Artwork {
         animate: bool,
     ) -> Option<Arc<RenderImage>> {
         let preferred = super::screens::marquee_art(item, w);
-        self.update_layers([preferred, background(item)], false, animate, w)
+        self.update_layers(
+            [preferred, background(item)],
+            MarqueeSurface::Discover,
+            animate,
+            w,
+        )
     }
 
     pub fn update_preview(
@@ -215,13 +230,18 @@ impl Artwork {
         animate: bool,
     ) -> Option<Arc<RenderImage>> {
         let backdrop = super::screens::preview_art(item, screen, w);
-        self.update_layers([backdrop, item.art(poster)], true, animate, w)
+        self.update_layers(
+            [backdrop, item.art(poster)],
+            MarqueeSurface::Preview,
+            animate,
+            w,
+        )
     }
 
-    fn update_layers(
+    pub(super) fn update_layers(
         &mut self,
         candidates: [Option<Art>; 2],
-        preview: bool,
+        surface: MarqueeSurface,
         animate: bool,
         w: &Window,
     ) -> Option<Arc<RenderImage>> {
@@ -230,9 +250,9 @@ impl Artwork {
         let next = candidates.find(|art| self.cache.resident(art));
         let waiting = next.is_none() && pending;
         let marquee = &mut self.marquee;
-        if marquee.preview != preview {
+        if marquee.surface != surface {
             *marquee = MarqueeArtwork {
-                preview,
+                surface,
                 ..Default::default()
             };
         }
@@ -261,7 +281,8 @@ impl Artwork {
         [
             (
                 &self.marquee.outgoing,
-                if !self.marquee.preview && self.marquee.current.is_some() {
+                if self.marquee.surface != MarqueeSurface::Preview && self.marquee.current.is_some()
+                {
                     1.
                 } else {
                     1. - t
@@ -407,6 +428,14 @@ impl Library {
             }
             Screen::Detail(item, _) if item.kind == "BoxSet" => {
                 plan.extend(self.collection_artwork(item, w));
+                plan.extend(
+                    self.artwork
+                        .marquee
+                        .current
+                        .iter()
+                        .chain(&self.artwork.marquee.outgoing)
+                        .cloned(),
+                );
             }
             Screen::Detail(item, _) => {
                 if item.kind == "Movie" {
@@ -469,6 +498,9 @@ impl Library {
                         .iter()
                         .filter_map(|item| item.art(layout.poster)),
                 );
+            }
+            screen if screen.collection_gallery() => {
+                plan.extend(self.box_set_artwork());
             }
             Screen::Library(..) | Screen::Downloads => {
                 if let Some(copy) = &self.state.wall.offline_resume {

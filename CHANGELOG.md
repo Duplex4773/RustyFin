@@ -2,6 +2,12 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.138 - 2026-12-14
+
+- Browse Collections as box sets with layered artwork, technical badges and watch progress.
+- Preview a title from the release timeline or switch to **Film spotlight** for a compact list. RustyFin remembers the choice per profile.
+- See the remaining viewing time when available. Resume the selected film or continue the collection in release order.
+
 ## 0.1.137 - 2026-12-14
 
 - Keep the series resume point visible when browsing another season. Show its opener beside Up next on wide screens, with the episode list below.

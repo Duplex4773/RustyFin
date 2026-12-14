@@ -992,7 +992,7 @@ impl Library {
             row(
                 "ambient-shelf-lighting",
                 "Show ambient shelf lighting",
-                "Show artwork lighting behind shelves on Discover",
+                "Show artwork lighting behind Discover shelves and collection covers",
                 |p| &mut p.ambient_shelf_lighting,
             ),
             row(

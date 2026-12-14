@@ -14,6 +14,12 @@ Pass the host's actual build version. Settings and the Jellyfin client identity 
 
 Windows x64 exposes **Check for updates** under **Settings → App updates**. After finding a stable release, **Download and open installer** checks the GitHub asset's size and SHA-256. It verifies that Windows trusts the signatures on both the running app and the installer and that the signing certificates match. Setup opens interactively. For unsigned local builds or a signing certificate change, use the GitHub Releases link for manual installation. See the [shared updater contract](../core/README.md#github-releases-updater) for Linux integration.
 
+## Collections
+
+Open a box set to see its **Release timeline**. Select a card to change the preview, open **Cast & crew** on a card for credits or choose **Film spotlight** to browse a compact list beside the selected film. In smaller windows the list moves below the preview. RustyFin remembers the layout per profile.
+
+**Play** or **Resume** starts the selected title. **Continue collection** starts at the first unwatched film in release order. Watch progress includes partially played films. Remaining time appears when the runtimes are known. Open a technical badge for format details.
+
 ## Discover and Details appearance
 
 On desktop, hovering over a Top Pick shows the shared ranking reason when available. Changing Watch Later refreshes the owning profile's movie or series picks. [Shared recommendation API](../recommendations/ORCHESTRATOR.md)

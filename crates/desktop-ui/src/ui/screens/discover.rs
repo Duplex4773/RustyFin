@@ -261,7 +261,7 @@ impl Library {
         ))
     }
 
-    fn marquee_layer(image: std::sync::Arc<RenderImage>, banner: Size<Pixels>) -> Div {
+    pub(super) fn marquee_layer(image: std::sync::Arc<RenderImage>, banner: Size<Pixels>) -> Div {
         let source = image.size(0);
         let aspect = source.width.0 as f32 / source.height.0.max(1) as f32;
         let transparent = ARTWORK_HERO_BG << 8;

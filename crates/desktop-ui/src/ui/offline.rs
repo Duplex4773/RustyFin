@@ -390,6 +390,9 @@ impl Library {
                     )
                 });
             }
+            if title.kind == "BoxSet" {
+                self.select_collection_member(&items, w);
+            }
             self.state.offset = 0;
             self.state.page = Some(Page {
                 total_record_count: items.len(),

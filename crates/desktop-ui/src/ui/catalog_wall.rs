@@ -3,6 +3,7 @@ use crate::jellyfin::{LIBRARY_PAGE_SIZE, catalog_initial, catalog_pages::Catalog
 use std::ops::Range;
 
 pub(super) struct CatalogWall {
+    pub sets: screens::BoxSets,
     pub picks: super::library_picks::LibraryPicks,
     pub pages: CatalogPages,
     pub scroll: UniformListScrollHandle,
@@ -26,6 +27,7 @@ pub(super) struct CatalogWall {
 impl Default for CatalogWall {
     fn default() -> Self {
         Self {
+            sets: Default::default(),
             picks: Default::default(),
             pages: Default::default(),
             scroll: UniformListScrollHandle::new(),
@@ -65,6 +67,7 @@ impl CatalogWall {
     }
 
     pub fn suspend(&mut self) {
+        self.sets = Default::default();
         self.needs_prefetch = true;
         if self.page_job.is_some() {
             self.cached = false;
@@ -145,6 +148,7 @@ impl CatalogWall {
     pub fn update_items(&mut self, q: &CatalogQuery, update: &impl Fn(&mut Item)) {
         self.needs_prefetch = true;
         self.picks.dirty = true;
+        self.sets = Default::default();
         self.picks
             .entries
             .iter_mut()
@@ -156,13 +160,17 @@ impl CatalogWall {
 }
 
 impl Screen {
-    pub(super) fn spotlight(&self) -> bool {
+    pub(super) fn collection_gallery(&self) -> bool {
         matches!(self, Self::Library(Tab::Collections, _))
-            || matches!(self, Self::Library(Tab::Browse, q) if q.favorites || q.kind == "BoxSet")
+            || matches!(self, Self::Library(Tab::Browse, q) if q.kind == "BoxSet" && !q.favorites)
+    }
+
+    pub(super) fn spotlight(&self) -> bool {
+        matches!(self, Self::Library(Tab::Browse, q) if q.favorites)
     }
 
     pub(super) fn catalog_preview(&self) -> bool {
-        matches!(self, Self::Library(Tab::Browse | Tab::Collections, _))
+        matches!(self, Self::Library(Tab::Browse, _)) && !self.collection_gallery()
     }
 
     pub(super) fn alphabetical(&self) -> bool {

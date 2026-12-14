@@ -120,6 +120,9 @@ impl Library {
         if matches!(self.state.screen, Screen::Downloads) {
             return self.downloads.saved_formats(item);
         }
+        if self.state.screen.collection_gallery() {
+            return self.state.wall.sets.formats(item);
+        }
         self.formats.for_item(item)
     }
 
@@ -130,8 +133,18 @@ impl Library {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        self.format_control(item, card, Some(width), cx)
+    }
+
+    pub(super) fn format_control(
+        &self,
+        item: &Item,
+        card: &ElementId,
+        overlay_width: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let formats = self.card_formats(item)?;
-        let compact = width < 155.;
+        let compact = overlay_width.is_some_and(|w| w < 155.);
         let inset = px(CARD_INSET);
         let key = (card.clone(), item.id.clone());
         let open = self.formats.expanded.as_ref() == Some(&key);
@@ -164,9 +177,10 @@ impl Library {
                 badge.child(icon(if open { "\u{e70e}" } else { "\u{e70d}" }, 9.).mr_1())
             })
             .id("card-formats")
-            .absolute()
-            .top(inset)
-            .left(inset)
+            .when(overlay_width.is_some(), |d| {
+                d.absolute().top(inset).left(inset)
+            })
+            .when(overlay_width.is_none(), |d| d.relative())
             .cursor_pointer()
             .focusable()
             .tab_stop(true)
