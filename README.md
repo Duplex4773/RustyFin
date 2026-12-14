@@ -5,41 +5,267 @@
   </picture>
 </h1>
 
-RustyFin is a Jellyfin player with Windows x64 as its primary target. Sign in with Quick Connect or your Jellyfin username and password, browse your libraries, and play the original media source. RustyFin reports playback progress to Jellyfin.
+RustyFin is a Jellyfin player for Windows, Linux and Android. Watch movies and shows from your server, listen to music or catch live TV.
 
-[Changelog](CHANGELOG.md) · [GitHub Releases](https://github.com/Duplex4773/RustyFin/releases) · [Contributing and publishing](CONTRIBUTING.md)
+Start an episode on your desktop and pick it up on your phone. If you take a few episodes with you offline, RustyFin saves your place and syncs it with Jellyfin when you reconnect.
 
-## Platforms
+[Downloads](https://github.com/Duplex4773/RustyFin/releases) · [What’s new](CHANGELOG.md) · [Keyboard and controller shortcuts](#default-controls) · [Playback](#playback) · [Build from source](#build-from-source)
 
-| Platform | Client | Development owner |
+## Get started
+
+You’ll need a Jellyfin server address and an account on that server. Windows x64 is the primary desktop version. Linux and Android are in development. Each platform has its own release schedule, so check the files attached to the release for your device.
+
+### Windows installer
+
+1. Install or update the [Microsoft Visual C++ Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). The retail installer checks for version `14.51.36247.0` or newer before installing or upgrading.
+2. Download `RustyFin-<version>-windows-x64-setup.exe` from [GitHub Releases](https://github.com/Duplex4773/RustyFin/releases) and run it. Setup installs RustyFin for your Windows account and offers a desktop shortcut.
+3. Open RustyFin from the Start menu. The installer includes libmpv, FFmpeg, the Media Foundation playback components and shaders. Your graphics driver supplies the Vulkan runtime. Windows N editions also need the Media Feature Pack for Media Foundation playback.
+
+To update, open **Settings → App updates** or run a newer installer. On a signed release, RustyFin checks for stable updates, verifies the download and opens Setup for you to confirm. You can uninstall RustyFin under **Windows Settings → Apps → Installed apps**. Profiles, cached artwork and sign-in data live separately from the program files.
+
+### Linux and Android
+
+The Linux app shares the Windows desktop layout. It supports Wayland and X11. On compatible Wayland systems, RustyFin’s build of libmpv can present video directly beneath the player controls. See the [Linux build and playback requirements](crates/desktop-ui/README.md#linux-host-boundary).
+
+The Android app has a phone layout with touch controls. The [Android guide](android/README.md) covers installation, gestures, Google Cast and native HDR playback.
+
+### Connect to Jellyfin
+
+Enter your server address or choose **Find local servers** on your home network. Include the base path if your server uses one, for example `https://media.example.com/jellyfin`.
+
+- **Quick Connect** — Choose **Get pairing code**, then enter the code in a Jellyfin client where you’re already signed in. [Quick Connect help](https://jellyfin.org/docs/general/server/quick-connect/)
+- **Password** — Choose **Use username and password**. RustyFin opens this form automatically if your server has disabled Quick Connect.
+
+If you use one address at home and another when you’re away, choose **Add connection** and sign in at both with the same Jellyfin account. Use HTTPS for the remote address and make sure your account has remote access. For older downloads, open the library once at the original address after upgrading so RustyFin can link the saved files. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
+
+## Using RustyFin
+
+The steps below follow the desktop app. Your libraries sit across the top of the window. If a tab doesn’t fit, look under **More**, alongside **All libraries**, **Explore** and **Live TV**. Search, Downloads, Settings and Profiles are on the right.
+
+### Find something to watch
+
+**Discover** opens with featured movies and series. Select a series to see its details, or pick an episode in **Continue Watching** to resume it straight away. To start over, open the card’s **⋯** menu and choose **Play from beginning**. You can also open that menu with `Shift+F10` or the controller’s X button. It includes shortcuts to the title, series and watched status.
+
+Hover over a **Top Pick** to see why it was suggested. Unwatched favourites and titles on **Watch Later** can appear here too. Scroll down for **Recently Added TV** and **Recently Added Movies**. If a refresh fails, you can keep browsing the titles already on screen while you retry.
+
+Press `/` to **Search**. Select the best match’s artwork for details, or use **Play** or **Resume**. Back takes you to the same query and result. Recent searches belong to the current profile. To remove them, clear the search box and choose **Clear history**. To search across servers, enable **Discover and search all servers** in Settings.
+
+### Movies, series and collections
+
+- **Movies** show the edition and format beside Play. Choose an edition, browse chapter previews or open **More** for tracks, downloads, watched status and metadata editing. Select a cast portrait to see more of that person’s work, or a trailer to open its details.
+- **Series** show the episode you’re watching, your resume time and how much is left. Press `Enter` to play, or `Down` to browse seasons. Use `Left` and `Right` to switch seasons, then `Down` to choose an episode. You can browse ahead without losing your spot on the main Resume button.
+- **Collections** arrange films by release date with artwork, runtime, ratings and a synopsis when available. Open **Cast & crew** for credits. **Start collection** and **Continue collection** play unwatched films in order and use your saved position.
+
+To find similar titles on the same server, browse **More like this**. On an episode page, suggestions come from the series.
+
+### Make Discover your own
+
+Use the thumbs beside **More** to rate a movie or series. Select the same thumb again to clear your vote. Jellyfin saves your rating and RustyFin uses it for recommendations. The heart adds a favourite. If you prefer Jellyfin’s **Because You Watched** shelf, turn off **Use RustyFin recommendations** in **Settings → Customise Home**.
+
+In the same menu, **Featured on Discover** lets you mix **For You**, **Recently Added** and **Current Mix**. The banner rotates through up to six different titles. Turn off all three to hide it. You can prioritise genres and 4K HDR Blu-ray editions in **For You**. Open the banner’s **⋯** menu to hide a title or ask for more like it. Choose **Undo** on Discover or revisit your feedback in **Customise Home**.
+
+### Artwork and idle screens
+
+Under **Settings → Appearance**, preview **OLED Black**, **Artwork Halo** and **Artwork Wash** on the same image. **Adaptive light** carries artwork colours into the banner and shelf. With **Live backdrops**, a highlight moves across the image. Both start off, and each has its own strength setting. **Reduce motion** keeps the highlight still. [Desktop appearance options](crates/desktop-ui/README.md#discover-and-details-appearance)
+
+**Gallery Mode** fills the screen with movie and TV artwork, logos and details. Start it yourself or let it open after two idle minutes on a library page. **Artwork then black** fades to black after five minutes. Move the pointer, click or press a key to return to where you were.
+
+**Details theme media** lets you enable theme songs and silent video backdrops separately. Both stop when you leave the page or start playback.
+
+### Music and live TV
+
+Browse artists and albums, shuffle tracks or start an **Instant Mix**. Jellyfin can supply synced lyrics. Choose **Back to library** in Now Playing to keep the mini-player open. Windows media controls show the title and let you pause, resume, stop, restart or skip ahead.
+
+**More → Live TV** opens channels, favourites, the programme guide and recordings for the selected server. You can schedule a single programme or a series if your server has a DVR and your account has recording permission.
+
+## Watch offline
+
+Open a movie or episode and choose **More → Download**. Choose **Original** to keep the source file, **Source resolution (compressed)** to keep the picture dimensions with a smaller target bitrate, or **1080p** or **720p** for a smaller MP4. RustyFin shows a size estimate for conversions. Under **Settings → Downloads → Download codec**, choose H.265 (the default) or H.264. Converted video uses AAC audio.
+
+The **Downloads** menu shows the queue, transfer speed and completed activity. You can pause and resume transfers here. Original downloads can resume from a verified byte range. An interrupted conversion restarts the current file. RustyFin saves a separate subtitle file when needed for local playback.
+
+Once a download finishes, open **More → Downloaded library**. **Continue offline** resumes a partially watched movie or episode at your saved position. **Ready to watch** groups episodes by series. **Clear history** removes completed activity and keeps your files.
+
+If Jellyfin goes offline, you can still browse cached library pages and title details for your profile. Look for the download icon to see what you can play. Titles that need the server appear dimmed. RustyFin saves your progress locally until you reconnect.
+
+<details>
+<summary>Choose a drive and keep the next few episodes ready</summary>
+
+Under **Settings → Downloads → Download destination**, choose a folder or another drive. RustyFin creates a **RustyFin Downloads** subfolder for your profile. Existing and queued downloads keep their locations. **Use default folder** sends future downloads back to app storage.
+
+On a series page, queue the next three or five unwatched episodes and choose whether to include specials. Automatic download rules run while RustyFin is open. You can let RustyFin remove a watched episode once its replacement is ready. This is off by default for each series.
+
+Choose **Keep offline** in Downloads to pin an automatic copy. RustyFin also keeps manually saved copies and files saved before it began tracking automatic downloads.
+
+</details>
+
+## Playback
+
+Open **Playback Settings** to change audio or subtitles, jump to a chapter, adjust speed, manage the queue or set a sleep timer. Select the playback badges to compare the source with what’s playing and see why Jellyfin converted a stream.
+
+When Jellyfin supplies intro or credit markers, you can skip those sections or enable automatic skipping. At the end of an episode, **Play next** starts the next one. **Watch credits** keeps the current episode playing to the end and cancels autoplay for that episode.
+
+If you like a little context when you return, set **Settings → Playback → Playback behaviour → Resume rewind** to 5, 10 or 15 seconds. This works offline too. RustyFin keeps your original checkpoint until you catch up or seek manually.
+
+### Streaming away from home
+
+If a video keeps buffering, try a lower rate in **Playback Settings → Quality**. For a limit that applies to every remote video, go to **Settings → Playback → Streaming and buffer → Maximum remote bitrate**. The default is **Unlimited**. When a source exceeds the limit, RustyFin asks Jellyfin for a stream at or below it.
+
+You can leave the limit in place when you get home. It applies only to connections Jellyfin marks as remote. If the cap applies in the wrong place, check that your reverse proxy forwards the client IP. [Jellyfin reverse proxy configuration](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/)
+
+With **Automatic quality**, six seconds of buffering in a 30-second window can trigger one step down on a remote stream. RustyFin keeps your position, edition and tracks and respects your bitrate limit. Selecting a quality manually disables the automatic step for that stream.
+
+<details>
+<summary>Direct Play, hardware decoding and transcoding</summary>
+
+Windows and Linux try to play the original file using hardware decoding. If the hardware cannot play it, Jellyfin declines Direct Play, or the player cannot decode or render it, RustyFin can request one SDR transcode for an online movie or episode. The desktop mpv player needs hardware decoding for both the original and converted stream.
+
+Under **Settings → Playback → Video quality → Jellyfin transcoding**, choose H.264 (default) or H.265 with AAC. The AV1 and HEVC overrides let you request conversion before playback starts. Check **Quality** or the **Performance overlay** to see which stream is active. [Desktop playback fallback](crates/desktop-ui/README.md#playback-fallback)
+
+Fullscreen refresh-rate matching selects a rate advertised by the playback display at its current resolution. RustyFin restores the previous rate when you leave fullscreen.
+
+</details>
+
+### Picture quality and shaders
+
+Choose **Standard**, **High** or **Ultra High** under **Settings → Playback → Video quality → mpv scaling**. The panel lists the filters each preset changes and, on Windows, the display depth. The new preset takes effect with the next video. The **Performance overlay** shows the active preset and dither depth.
+
+During mpv playback, open **Playback Settings → Shaders** to try a shader on the current video. RustyFin remembers your choice for the profile. A shader or RTX Video Super Resolution takes priority over the scaling preset. Choose **Off** to restore the preset immediately.
+
+<details>
+<summary>Which shader should I try?</summary>
+
+| For | Try |
+| --- | --- |
+| Live action | Start with **FSRCNNX 8**. Try **FSRCNNX 16** on clean footage if your GPU can keep up. |
+| Ringing around sharp edges | **RAVU Lite AR** limits bright or dark outlines. |
+| Compressed footage | **ArtCNN C4F16 DS** denoises and sharpens while upscaling. It can also soften intentional film grain. |
+| Animation | Compare **ArtCNN C4F16**, **C4F32** and **Anime4K ×2**. |
+
+Each upscaler has a minimum difference between the source and display sizes. Your GPU driver may take a little time to compile a preset on first use. **Add shader file…** accepts a local mpv `.glsl` or `.hook` file. Keep the file in place because RustyFin saves its path. Native Windows Dolby Vision playback uses the Windows renderer. [Bundled shader sources and licences](assets/shaders/README.md)
+
+</details>
+
+### HDR and Dolby Vision on Windows
+
+Open **Settings → Playback → Playback display** to see which monitor RustyFin is using, the Windows HDR preference and the active colour mode. The HDR button changes the preference for that monitor. If playback fails, **Retry** reopens the video at your saved position.
+
+A title’s format badge describes the file. To check what reaches your screen, look at the display’s signal information. For example, an HDR10+ file can play in HDR10. When Windows reports SDR, RustyFin tone-maps supported HDR and Dolby Vision video to SDR and shows a brief notice.
+
+On a supported NVIDIA GPU, turn on **Automatically apply RTX Video HDR** under **Settings → Playback → Video quality** to enhance SDR video on an HDR display. It starts off for each profile and works alongside RTX Video Super Resolution. The **RTX Video HDR** switch in the player’s **Shaders** menu lasts for the current video. Open the playback badges to check whether it’s active. Native HDR and Dolby Vision bypass this effect.
+
+<details>
+<summary>How RustyFin chooses a Windows playback path</summary>
+
+| Source and display | Playback path |
+| --- | --- |
+| SDR, HDR10, HDR10+ or HLG | Embedded libmpv negotiates the output colour space with the active display. |
+| HDR or supported Dolby Vision on an SDR display | mpv tone-maps to SDR, including reconstructed Profile 7 FEL. |
+| Supported Dolby Vision on a compatible Dolby Vision display | Windows Media Foundation when **Use Windows Dolby Vision output** is on. Turn it off to use mpv. |
+| Dolby Vision on a confirmed HDR10-only display | RustyFin uses a compatible HDR10 base layer when available. Otherwise mpv renders the Dolby Vision source. |
+| Profile 7 MEL on a compatible Dolby Vision display | With Windows Dolby Vision output and **Use Dolby Vision metadata for Profile 7 MEL** enabled, RustyFin adapts the stream locally to Profile 8.1. With MEL metadata disabled, mpv uses the HDR10 base layer. |
+| Profile 7 FEL | mpv reconstructs both layers and retries with the HDR10 base layer if reconstruction fails. |
+
+For single-track HEVC Profile 7 remuxes, RustyFin checks the enhancement-layer metadata before playback. If it encounters FEL during MEL conversion, it switches to mpv at the current position. If the selected profile or display cannot be verified for a supported playback path, RustyFin stops and explains why in the library. [Dolby Vision profiles](https://ott.dolby.com/OnDelKits/Dolby_Vision_Online_Delivery_Kit/v1/Documentation/Specs/Visio_Profiles/help_files/topics/c_dovi_profiles.html) · [mpv FEL support](https://github.com/mpv-player/mpv/pull/17932)
+
+For native Dolby Vision, Windows provides a seekable input stream. RustyFin demuxes the file and passes the original compressed video and timestamps to the Windows decoder and Dolby renderer. It checks the Dolby configuration, uses one compressed picture in memory to obtain the renderer profile and decoder attributes from the Windows MP4 demuxer, then verifies the selected Media Engine stream.
+
+The output check follows the window between monitors. It accepts an active low-latency Dolby Vision signal, or active PQ HDR when the monitor explicitly reports Dolby Vision support in HDR mode. The latter can report HDR10 on the wire. The Dolby indicator in the player identifies the processing in use. Windows and Dolby can still map the picture to the display. [Windows display wire formats](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.core.displaywireformathdrmetadata) · [Dolby Vision in HDR mode](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.displaymonitor.isdolbyvisionsupportedinhdrmode)
+
+</details>
+
+<details>
+<summary>Surround sound, Atmos and subtitles on Windows</summary>
+
+RustyFin follows the Windows multimedia output. During native Dolby Vision playback, it checks whether the selected digital output accepts AC-3, E-AC-3, TrueHD, DTS or DTS-HD, depending on the track. **Audio bitstream** means RustyFin has opened the output in WASAPI exclusive mode for the original encoded audio. An Atmos receiver can then render the objects carried in E-AC-3 or TrueHD.
+
+For headphones, speakers, an unsupported format or a busy exclusive output, RustyFin decodes to PCM and mixes for the available channels. **PCM 2 ch** means stereo. A conventional PCM downmix loses Atmos object positioning. Both paths use the original file and timestamps. The mpv player also supports WASAPI passthrough with PCM fallback.
+
+Native Dolby Vision playback reads embedded SubRip, Matroska WebVTT and MP4 timed text directly from the file. Jellyfin supplies external subtitles and other supported text tracks.
+
+</details>
+
+### Check a Dolby Vision setup
+
+Install Dolby Vision Extensions and the decoder your source needs, such as HEVC Video Extensions. In **Windows Settings → System → Display → HDR**, select your playback monitor and enable Dolby Vision mode if available. [Microsoft HDR settings](https://support.microsoft.com/en-us/windows/hardware/display-graphics/hdr-settings-in-windows)
+
+<details>
+<summary>Run the display and file diagnostics</summary>
+
+From PowerShell in the folder containing `rustyfin.exe`, replace the sample path with your file. For a debug build, the executable is in `target\debug`.
+
+```powershell
+.\rustyfin.exe --diagnostics
+.\rustyfin.exe --diagnostics "C:\Media\sample.mp4"
+.\rustyfin.exe --probe-output "C:\Media\sample.mp4"
+```
+
+The first command lists installed renderer profiles and the primary display state. The second shows which profile Windows detects on the selected streams. The third plays a short sample through RustyFin’s local media source with muted PCM audio and reports the output channel count, native frame count and display state. Use normal playback to check HDMI bitstream output.
+
+For Profile 7 MEL, `--probe-mel FILE` inspects the native Profile 8.1 descriptor and `--probe-mel-output FILE` tests native rendering. Jellyfin provides Profile 5 and other [sample videos](https://repo.jellyfin.org/test-videos/).
+
+</details>
+
+## Default controls
+
+| Action | Keyboard |
+| --- | --- |
+| Search or open a title | `/` to search, `Enter` to open the selection |
+| Move through a library | Arrow keys, `Page Up`, `Page Down`, `Home` and `End`. When sorted by title, type a letter to jump to it. |
+| Move between buttons | `Tab` or `Shift+Tab` |
+| Pause or resume | `Space` or `Enter` |
+| Skip ten seconds | `Left` or `Right` |
+| Preview a seek | Press `T`, move with `Left` or `Right`, then press `Enter` to seek or `Esc` to cancel. |
+| Adjust volume or mute | `Up` or `Down`, `M` to mute |
+| Open playback options | `O` |
+| Adjust mpv zoom | `[` and `]` |
+| Toggle fullscreen | `F` or `F11` |
+| Leave fullscreen or return to the title | `Esc` |
+
+<details>
+<summary>Xbox and DualSense controls</summary>
+
+Use the D-pad or left stick to navigate. The shoulder buttons move focus. On Windows, connect your DualSense over Bluetooth and bring RustyFin to the foreground. Tilt the right stick up or down to scroll. Tilt further to move faster and release to stop. This also works with XInput and other controllers that expose a mapped right stick through Windows Gaming Input.
+
+| Action | Xbox / XInput | DualSense |
 | --- | --- | --- |
-| Windows x64 | Primary desktop client with a Windows installer, libmpv and native Media Foundation playback. | Main / Windows owns new shared features, the GPUI desktop UI and Windows integration. |
-| Linux | Desktop client in development that builds the same GPUI UI crate with Linux playback and system integration. | Linux owns the Linux host, packaging and native desktop testing. |
-| Android | Phone client in development that uses Jetpack Compose and shares the Rust Jellyfin core. | Android owns the phone UI, Rust bridge, APKs and device testing. |
+| Select or open the search keyboard | A | Cross |
+| Go back | B | Circle |
+| Delete in Search or preview a seek during playback | X | Square |
+| Open playback settings | Y | Triangle |
+| Submit a search | Start | Options |
+| Move focus | LB / RB | L1 / R1 |
+| Open the controller guide while browsing on Windows | View | Create |
 
-Each platform releases on its own schedule. The implementation chats hand the GitHub publishing chat the exact commit and verification results. A release handoff also includes the versioned package and build instructions. See the [publishing handoff](CONTRIBUTING.md#github-publishing) for the required details.
+To jump to a letter, move right from the last column of posters, choose a letter with the D-pad and press A or Cross. In Settings, Back returns focus to the setting you opened.
 
-On Linux, RustyFin prefers direct Wayland presentation on compatible systems when the RustyFin libmpv build is available. The video stays embedded below the player controls. [Linux playback and build requirements](crates/desktop-ui/README.md#linux-host-boundary)
+The Windows controller notification offers a button guide. **Dismiss** hides it for that controller layout on your profile. You can reopen either guide under **Settings → Playback → Controls**.
 
-On Windows and Linux, sign in at both Jellyfin addresses with the same user to access saved episodes on either connection. For downloads made before address linking, open the library once at the original address after upgrading.
+</details>
 
-On desktop, **Settings → Appearance** lets you choose the strength of adaptive lighting and live backdrop highlights separately. Both are off by default. [Desktop appearance options](crates/desktop-ui/README.md#discover-and-details-appearance)
+## Profiles and connected services
 
-Windows and Linux share the [GPUI desktop UI](crates/desktop-ui/README.md). The [Rust core](crates/core/README.md) provides the catalog, Discover feed state, account routing, offline state and playback session rules. The [shared libmpv client](crates/mpv/README.md) handles embedded track selection, render bindings and shader diagnostics. Each host owns its display, audio devices, credentials and playback surface.
+On Windows, Credential Manager stores account tokens and service keys. New installations use `%LOCALAPPDATA%\RustyFin` for preferences, track choices and default downloads. Upgrades reuse an existing `%LOCALAPPDATA%\RustFin` folder and sign-in.
 
-## Windows installer
+Use **Settings backup** to move playback and navigation preferences between devices. The receiving device keeps its download folder, audio output, display and custom shader choices.
 
-Run `RustyFin-<version>-windows-x64-setup.exe` to install RustyFin for your Windows account. Setup adds a Start menu shortcut and offers a desktop shortcut. Run a newer installer to upgrade in place. Uninstall through **Settings → Apps → Installed apps**. Your profiles, artwork cache and sign-in data are stored separately from the installed files.
+<details>
+<summary>Set up Seerr, AniList, MDBList or Discord</summary>
 
-Open **Settings → App updates** in the Windows x64 client to check GitHub for a newer stable release. From a signed release, RustyFin verifies the download and opens the installer for confirmation.
+Open **Settings → Services** on the profile that will use the service.
 
-The retail Windows installer requires the [Microsoft Visual C++ Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) at version 14.51.36247.0 or newer. Setup checks the system runtime before installing or upgrading the app.
+- **Seerr** — Enter the server URL and API key. In Explore, request a whole show or selected seasons and choose a 4K destination.
+- **AniList** — Browse anime without signing in. To manage your watchlist, ratings and watched progress, register a PIN application with `https://anilist.co/api/v2/oauth/pin` as its redirect URL. Authorise it and paste the returned token into RustyFin. Automatic completion sync is optional and uses matching catalogue IDs.
+- **MDBList** — Add your API key to see ratings on matching movie and series pages.
+- **Discord** — Supply your desktop application ID to share activity through Rich Presence.
 
-The installer includes libmpv, the Windows Media Foundation backend, FFmpeg, Visual C++ runtime files and shaders for offline installation. The mpv build needs the Vulkan runtime supplied by your graphics driver. Windows N editions also need the Media Feature Pack for Media Foundation playback.
+</details>
 
-## Run
+## Build from source
 
-Install rustup with the x64 MSVC target, the Visual Studio C++ build tools and a Windows SDK. The repository pins Rust 1.100.0 in `rust-toolchain.toml`. From the project directory in PowerShell, run
+### Run
+
+For Windows x64, install rustup with the MSVC target, Visual Studio C++ build tools and a Windows SDK. The repository pins Rust 1.100.0 in `rust-toolchain.toml`. From the project directory, run these commands in PowerShell.
 
 ```powershell
 .\scripts\Build.ps1 -Configuration Debug
@@ -48,118 +274,32 @@ Install rustup with the x64 MSVC target, the Visual Studio C++ build tools and a
 .\target\debug\rustyfin.exe
 ```
 
-The dependency scripts install libmpv and build the x64 C++/WinRT Media Foundation source against a pinned FFmpeg development package. Both downloads are SHA-256 verified. Keep the `media` and `shaders` directories beside `rustyfin.exe`. For an optimized build, run `.\scripts\Build.ps1` and pass `-OutputDirectory .\target\release` to both dependency scripts.
+The dependency scripts verify both downloads by SHA-256, install libmpv and build the x64 C++/WinRT Media Foundation components against a pinned FFmpeg development package. Keep `media` and `shaders` beside `rustyfin.exe`.
 
-To package that release, install Inno Setup 6.3 or newer and run `.\scripts\Build-Installer.ps1`. The installer is written to `target\installer` and takes its version from the release executable. Packaging an existing build keeps its build number.
+For an optimised build, run `.\scripts\Build.ps1` and pass `-OutputDirectory .\target\release` to both dependency scripts. For other platforms, see the [Linux host guide](crates/desktop-ui/README.md#linux-host-boundary) and [Android build instructions](android/README.md#build-and-install-on-windows).
 
-## Build versions
+### Build versions
 
-Main / Windows sets the shared three-part version in `VERSION`. Regular Windows, Linux and Android builds from that shared source all use it. If Linux or Android needs a platform hotfix on that source, its build adds a fourth component. The first Android hotfix on `0.1.13` is `0.1.13.1`, and Linux has its own counter.
+Check your version in desktop Settings or run `rustyfin --version`. Regular builds use the three-part version in `VERSION`. Linux and Android can each add a fourth number for a platform hotfix. For example, the first Android hotfix for `0.1.13` is `0.1.13.1`.
 
-Every fix applied to Main / Windows advances the shared patch number by one, including Windows-only fixes. Run `.\scripts\Build.ps1 -NextPatch` when preparing the fix and commit the updated `VERSION` with it. The script records the new base after a successful build and executable version check. Use `-Version <new-base>` for a deliberate milestone. Regular rebuilds use the recorded version. The desktop app shows its version in Settings and reports it with `rustyfin --version`. See the [publishing handoff](CONTRIBUTING.md#github-publishing) for hotfix builds.
+<details>
+<summary>Packaging, versioning and release checks</summary>
 
-The UI and widgets in the [shared GPUI desktop crate](crates/desktop-ui/README.md) use one renderer. Cargo locks the Sonora GPUI revision, and the vendored GPUI Component 0.11.0 preserves font letter spacing when rendering input gutters. The vendored Windows backend from that revision draws the GPUI overlay above native video child windows. [Sonora GPUI source](https://github.com/sonorahq/gpui/tree/848bff5841bcd87266adf68d297c18d2000e4321)
+To package a local Windows release, install Inno Setup 6.3 or newer and run `.\scripts\Build-Installer.ps1`. The installer goes to `target\installer` and takes its version from the release executable. Packaging an existing build keeps its build number. Local development installers can bundle the Visual C++ runtime. Retail builds check the system runtime.
 
-Choose **Use username and password** to sign in directly. For Quick Connect, choose **Get pairing code** and enter the code in a signed-in Jellyfin client. If the server has disabled Quick Connect, RustyFin opens the password form automatically. [Jellyfin Quick Connect](https://jellyfin.org/docs/general/server/quick-connect/)
+Main / Windows advances the shared patch number for each fix, including Windows-only fixes. Run `.\scripts\Build.ps1 -NextPatch` and commit the updated `VERSION`. The script records the version after a successful build and executable version check. Use `-Version <new-base>` for a milestone.
 
-On Windows, Linux and Android, enter the Jellyfin address reachable from your device. For internet access, use the server’s HTTPS address, including its base path if configured. For example, `https://media.example.com/jellyfin`. When adding a home and a remote address, use **Add connection** to save both. Jellyfin must permit remote access for the account. [Jellyfin networking](https://jellyfin.org/docs/general/post-install/networking/)
+For publication, provide the tested commit, package version, build instructions and verification results to Git Control. Follow the [publishing workflow](CONTRIBUTING.md#github-publishing) and [release privacy checks](CONTRIBUTING.md#release-builds-and-privacy).
 
-Windows and Linux use the [shared Rust policies](crates/core/README.md#shared-policies) for connection recovery, offline browsing, verified downloads and playback details. The Android bridge uses the same shared APIs. Common rules also cover queued download retries, the Downloaded Library, pairing expiry and playback adjustments.
+</details>
 
-Shared [download, artwork and settings APIs](crates/core/README.md#download-activity-settings-and-artwork) provide consistent activity and portable backups. Settings imports retain the receiving device's local download, display and audio choices.
+<details>
+<summary>How the clients share code</summary>
 
-## Playback
+Windows and Linux share the [GPUI desktop UI](crates/desktop-ui/README.md). Android uses Jetpack Compose and a Rust bridge. The [Rust core](crates/core/README.md) handles library data, Discover, account routing, connection recovery, offline state and playback sessions. Its [shared policies](crates/core/README.md#shared-policies) also cover [download activity, artwork and portable settings](crates/core/README.md#download-activity-settings-and-artwork). Each client manages its display, audio devices, credentials and playback surface.
 
-On Windows and Linux, **Settings → Video playback → Streaming and buffer → Maximum remote bitrate** limits online video on connections Jellyfin identifies as remote. The default is **Unlimited**. A source over the limit uses a Jellyfin transcode at or below the selected rate. Local network playback keeps its existing quality settings. A reverse proxy should forward the client IP to Jellyfin so the server can classify the connection. [Jellyfin reverse proxy configuration](https://jellyfin.org/docs/general/post-install/networking/reverse-proxy/)
+The [libmpv client](crates/mpv/README.md) handles embedded tracks, rendering and shader diagnostics. The desktop UI and widgets share one GPUI renderer. Cargo locks the [Sonora GPUI revision](https://github.com/sonorahq/gpui/tree/848bff5841bcd87266adf68d297c18d2000e4321). The vendored GPUI Component 0.11.0 preserves letter spacing in input gutters. The Windows backend draws the GPUI overlay above native video windows.
 
-Choose **Standard**, **High** or **Ultra High** under **Settings → Video playback → Video quality → mpv scaling**. The panel lists the exact filter overrides and the current Windows display depth. A new preset takes effect with the next video. Selecting a shader or RTX Video Super Resolution suspends the overrides, and choosing **Off** restores them immediately. The player’s **Performance overlay** shows the preset status and the dither depth used during playback.
+</details>
 
-On Windows, enable **Automatically apply RTX Video HDR** in **Settings → Playback → Video quality** to enhance SDR video on an HDR display. The switch is off by default and saved per profile. It works independently of RTX Video Super Resolution and can run alongside it. In the player’s **Shaders** menu, toggle **RTX Video HDR** for the current video. The next video starts with the profile setting. Open the playback badges to see whether RTX Video HDR is active. Native HDR and Dolby Vision keep their existing playback routes.
-
-During mpv video playback, open **Playback Settings → Shaders** to switch presets or turn them **Off**. Changes apply to the current video and the selected preset follows your profile. **Add shader file…** accepts a local mpv `.glsl` or `.hook` file and keeps a reference to that path. Upscalers run when the displayed video exceeds the source size by the amount specified by each shader. The first use of a preset can take time while the GPU driver compiles it. Native Dolby Vision playback uses the Windows renderer.
-
-Start with **FSRCNNX 8** for live action. Try **FSRCNNX 16** on clean footage if your GPU can sustain the frame rate, or **RAVU Lite AR** to limit ringing around edges. **ArtCNN C4F16 DS** denoises and sharpens as it upscales, which can help compressed sources and can soften intentional film grain. For animation, try **ArtCNN C4F16**, **C4F32** or **Anime4K ×2**. [Bundled shader sources and licenses](assets/shaders/README.md)
-
-| Source | Playback path |
-| --- | --- |
-| SDR, HDR10, HDR10+ or HLG | Embedded libmpv |
-| Dolby Vision on a compatible HDR display | Windows Media Foundation with **Use Windows Dolby Vision output** enabled, or mpv rendering with the setting off |
-| HDR or Dolby Vision on an active SDR display | Embedded libmpv with SDR tone mapping |
-| Profile 7 MEL, with compatibility enabled | Local adaptation to Profile 8.1 and the Windows Dolby renderer |
-| Profile 7 FEL | mpv enhancement-layer reconstruction, with HDR10 base-layer fallback |
-| Profile 7 MEL with metadata disabled | HDR10 base layer via embedded libmpv |
-| Unsupported Dolby profile or unverified Dolby output while HDR is active | Playback stops and the library shows the reason |
-
-For ordinary HDR playback, mpv negotiates the output colour space with the active display. Its video surface sits beneath a transparent GPUI control layer. An HDR10+ source can play in HDR10 on Windows. The format strip identifies the source, while the display’s signal information identifies the output.
-
-When Windows reports SDR on the playback display, RustyFin uses mpv to tone-map HDR and supported Dolby Vision sources to SDR. Profile 7 FEL reconstruction works with tone mapping. A brief player notice identifies the conversion and mentions Windows HDR when the display supports it.
-
-RustyFin prefers hardware-decoded Direct Play on Windows and Linux. For an online movie or episode, it can request one Jellyfin SDR transcode when the hardware compatibility check rules out the selected video, Jellyfin declines Direct Play, or the client cannot decode or render the original. **Settings → Video playback → Video quality → Jellyfin transcoding** offers H.264 (default) or H.265 for the transcode, both with AAC. The AV1 and HEVC overrides can request transcoding up front. The desktop mpv player requires hardware decoding on both paths. **Playback Settings → Quality** and the Performance overlay identify the active stream. [Desktop playback fallback](crates/desktop-ui/README.md#playback-fallback)
-
-For native Dolby Vision playback, Windows provides the seekable input stream. A client-side media source demuxes it and feeds the original compressed video and timestamps to the Windows decoder and Dolby renderer. It checks the file's Dolby configuration, obtains the renderer profile and decoder attributes from the Windows MP4 demuxer using one compressed picture in memory, and verifies the selected Media Engine stream.
-
-For single-track HEVC Profile 7 remuxes, RustyFin inspects the enhancement-layer metadata before playback. mpv reconstructs FEL by default and retries with the HDR10 base layer if reconstruction fails. Windows playback converts MEL to Profile 8.1 when **Use Windows Dolby Vision output** and **Use Dolby Vision metadata for Profile 7 MEL** are enabled. If Windows encounters FEL during that conversion, RustyFin switches to mpv at the current position. [Dolby Vision profiles](https://ott.dolby.com/OnDelKits/Dolby_Vision_Online_Delivery_Kit/v1/Documentation/Specs/Visio_Profiles/help_files/topics/c_dovi_profiles.html) · [mpv FEL support](https://github.com/mpv-player/mpv/pull/17932)
-
-Audio follows the selected Windows multimedia output. For AC-3, E-AC-3, TrueHD, DTS and DTS-HD, the Dolby Vision path checks the selected digital output for the track's encoded format and opens it in WASAPI exclusive mode. **Audio bitstream** indicates that RustyFin has reserved the output for the original encoded audio. An Atmos-capable receiver can render the objects carried in E-AC-3 or TrueHD. For headphones, speakers, an unsupported format or a busy exclusive endpoint, RustyFin decodes the selected track locally to PCM and mixes it to the available channel layout. **PCM 2 ch** indicates stereo. Conventional PCM downmixing discards Atmos object positioning. The video and audio use the original file and presentation timestamps on both paths. The ordinary mpv playback path also enables WASAPI passthrough with PCM fallback.
-
-Windows owns Dolby Vision video decoding, processing and presentation. Dolby and Windows can perform display mapping. The in-video Dolby indicator identifies player-side processing. The display's input information describes the signal it receives. [Microsoft HDR settings](https://support.microsoft.com/en-us/windows/hardware/display-graphics/hdr-settings-in-windows)
-
-Open **Settings → Playback display** in RustyFin to see the monitor name, the Windows HDR preference and the active color mode. The HDR button changes the preference for the displayed monitor. After a playback failure, the retry button reopens the source at its saved position.
-
-The output check follows the monitor containing the playback window. It accepts an active Dolby Vision low-latency wire format, or active PQ HDR on a monitor that explicitly identifies HDR as its special Dolby Vision mode. That second configuration can report HDR10 as its wire format. A standard HDR10 display alone does not qualify. [Windows display wire formats](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.core.displaywireformathdrmetadata) · [Dolby Vision in HDR mode](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.displaymonitor.isdolbyvisionsupportedinhdrmode)
-
-## Using RustyFin
-
-- **Top navigation** keeps Home, Favourites, Collections and your Jellyfin libraries within reach while browsing. On smaller windows, additional libraries move into **More**, alongside All libraries, Explore and Live TV. Search, Downloads, Settings and Profiles are on the right.
-- **Discover** features movies and series. A series with an episode in progress opens its Details page. Hover over a Top Pick for its recommendation reason when available. Unwatched favourites and Watch Later titles are eligible. Select a Continue Watching card to play it. Open its **More** menu with the mouse, Shift+F10 or controller X for title details, the series, watched status or **Play from beginning**. Scroll down for Recently Added TV and Recently Added Movies. If a server or feed fails to refresh, Home keeps the titles already loaded and offers a retry.
-- **Gallery Mode** under **Settings → Appearance** cycles full-screen movie and TV artwork with title logos and metadata. Start it immediately or enable it after two idle minutes while browsing. **Artwork then black** fades to black after five minutes. Move the pointer, click or press a key to return to the same view.
-- **Collections** open with a wide cover and a release timeline. Each card shows artwork, runtime, rating and a synopsis when available. Open **Cast & crew** for credits. **Start collection** and **Continue collection** play unwatched films in release order and use the saved position when available.
-- **Featured on Discover** in **Settings → Customise Home** controls the banner for the active profile. Enable any combination of **For You**, **Recently Added** and **Current Mix**. The banner takes turns between the selected sources and shows up to six distinct titles. Turn all three off to hide it. For You can favour selected genres and 4K HDR Blu-ray editions. Open the banner’s **⋯** menu, press Shift+F10 or use controller X to hide a title or ask for more like it. Use **Undo** on Discover or manage your feedback in Customise Home.
-- **Search** opens with `/` and remembers recent searches for each profile. Select the best match artwork for details, or use its Play or Resume button. Movies and shows use posters, episodes use stills, and people use portraits. Back returns to the same query and selected result. Choose **Clear history** on the empty search screen to remove recent searches.
-- **Series details** show the episode to resume or play next, its still and how much time is left. Press Enter to play it. Press Down to browse seasons, Left or Right to switch seasons, and Down again to choose an episode. Browsing another season keeps the main Resume action on your unfinished episode.
-- **Details theme media** in Settings lets you independently enable theme songs and silent video backdrops supplied by Jellyfin. Each stops when you leave movie or series Details or start playback.
-- **Automatic downloads** on Series Details can remove a finished automatic copy after its replacement is ready. This is off by default for each series. Choose **Keep offline** in Downloads to pin an automatic copy. Copies saved manually or before automatic download tracking are kept.
-- **Automatic quality** can step down once when a confirmed remote Jellyfin stream buffers for six seconds within a 30-second window. The new stream keeps the position, edition and tracks and respects the remote bitrate cap. Local playback and manually selected quality retain their existing behavior.
-- **Resume rewind** under **Settings → Video playback** can replay 5, 10, or 15 seconds of a resumed video, including offline. Your saved position is kept until playback catches up or you seek manually.
-- **Download quality** is available under **More → Download** for individual movies and episodes. Original saves the source file. 1080p and 720p request a smaller MP4 with AAC audio and show an estimated size. Set **Settings → Downloads → Download codec** to H.265 (default) or H.264 for new conversions. Original supports byte-range resume. Interrupted conversions restart from the beginning when resumed.
-- **Download destination** under **Settings → Downloads** lets each desktop profile choose a folder or another drive for new media downloads. RustyFin creates a **RustyFin Downloads** subfolder. Existing downloads stay in their original folders and **Use default folder** restores app storage for new downloads.
-
-- **Movie details** show the edition and format beside Play. Choose an edition when more than one is available, or open **More** for tracks, chapters, downloads, watched status and metadata editing. Select a cast portrait to explore that person's titles, or a trailer to open its details.
-- Movie and show pages have **Thumbs up**, **Thumbs down** and a **Favourite** heart beside **More**. Select the active thumb again to clear your vote. Jellyfin saves it to your account, and RustyFin uses it to personalise Discover. To use Jellyfin’s **Because You Watched** shelf, turn off **Use RustyFin recommendations** in **Settings → Customise Home**.
-- **More like this** shows recommendations from the current Jellyfin server beneath the title details. Select a poster to open it, or use the arrows to see more. Episode pages use their series for recommendations.
-- **Playback options** changes tracks while a title is playing, selects a chapter or speed, manages the queue, and sets the sleep timer. The skip button appears during Jellyfin intro or credit segments. When another episode is available, the credits card offers **Play next** and **Watch credits**. Watch credits keeps the current episode playing through the end and cancels autoplay for that episode. Use Settings to enable automatic skipping or fullscreen refresh-rate matching. Refresh matching selects an advertised mode for the playback display at the existing resolution and restores the previous rate when leaving fullscreen. Native Dolby Vision playback reads embedded SubRip, Matroska WebVTT and MP4 timed text directly from the playing file. External text tracks and other supported text formats load from Jellyfin.
-- **Music** supports albums, artists, Instant Mix and synchronized lyrics when supplied by Jellyfin. Choose **Back to library** in Now Playing to keep the mini-player active. Windows media controls expose the title, play, pause, stop, restart and queue advance when available.
-- **Downloads** saves the original version and selected local-playback subtitle sidecar when needed. Pause or resume transfers here. Completed items play without reaching the server. RustyFin syncs offline progress when the server becomes available. A series page can queue the next three or five unwatched episodes and include specials. Rules run while RustyFin is open.
-- **Offline browsing** keeps recently browsed library pages and Details on this device for each desktop profile. Open **More → Downloaded library** to browse saved movies and shows as posters and play or resume them when Jellyfin is unreachable. Download icons identify available copies, and dimmed titles remain browsable. **Continue offline** lets you resume a partially watched movie or episode from your saved position once the download is complete. **Ready to watch** groups saved episodes by series. The navigation download icon shows active transfers, speed and completed activity. **Clear history** leaves the files in your library.
-- **Live TV** opens the channels, favorites, program guide, scheduled recordings and series rules for the selected server. Recording requires a configured Jellyfin DVR and suitable account permissions.
-- **Settings** manages saved profiles, playback shortcuts and settings files. **Find local servers** on the connection screen discovers Jellyfin on the LAN. Switch on **Discover and search all servers** to combine results from saved servers.
-- **Services** in Settings connects Seerr with its server URL and API key. Explore can request an entire show or selected seasons and choose a 4K destination. AniList offers public anime discovery and search. To manage a watchlist, ratings or watched progress, connect your own AniList PIN application in Settings. Register its redirect URL as https://anilist.co/api/v2/oauth/pin, authorize the application, then paste the returned token into RustyFin. Automatic completion sync is opt-in and uses matching catalog IDs. An MDBList key enables ratings on matching movie and series pages. Discord activity sharing uses the desktop client and a Discord application ID you supply. Connect each service on the profile that will use it.
-
-Account tokens and service keys are stored in Windows Credential Manager. New installations store downloads, track choices and preferences under `%LOCALAPPDATA%\RustyFin`. Upgrades reuse the existing `%LOCALAPPDATA%\RustFin` directory and sign-in. Settings exports contain playback and navigation preferences. The [feature comparison](FEATURES.md) records the scope and remaining Plezy features.
-
-## Default controls
-
-| Where | Controls |
-| --- | --- |
-| Browse | Scroll through the library continuously. Arrow keys move between posters. Page Up and Page Down move one screen, and Home and End jump to the ends. When sorting by title, select a letter on the right or type it to jump. On a controller, move right from the last column to enter the alphabet rail, choose a letter with the D-pad, and press A. Enter opens a title. Back returns to its poster. The slash key opens Search. Tab and Shift+Tab move between buttons. |
-| Playback | Space or Enter pauses and resumes. Left and Right seek ten seconds. Up and Down adjust volume. T previews a seek. Left and Right move the preview, Enter seeks, and Escape cancels. M toggles mute, O opens playback options, and the square brackets adjust mpv zoom. F or F11 switches fullscreen. Escape leaves fullscreen or returns to the title. |
-| DualSense on Windows | Connect the controller to Windows over Bluetooth and focus RustyFin. Use the D-pad or left stick to navigate, Cross to select, Circle to go back and L1/R1 to step through controls. Square, Triangle and Options use the X, Y and Start actions below. |
-| XInput controller | D-pad or left stick navigates, A selects, B goes back and shoulders move focus. In Search, A opens the on-screen keyboard, X deletes and Start submits. In Settings, the D-pad moves between controls and B returns focus to the setting you opened. During playback, Y opens settings and X previews a seek. |
-
-On Windows, tilt the right stick up or down to scroll. A larger tilt scrolls faster, and releasing the stick stops it. This works with native DualSense, XInput controllers and other gamepads that expose a mapped right stick through Windows Gaming Input.
-
-On Windows, a controller notification offers a button guide. Choose **Dismiss** to hide it for that controller layout on the current profile. While browsing, press **Create** on DualSense or **View** on Xbox to reopen the guide. You can also compare both layouts in **Settings → Playback → Controls**.
-
-## Check a Dolby Vision setup
-
-Install Dolby Vision Extensions and the decoder required by the source, such as HEVC Video Extensions. Select the playback monitor in Windows **Settings → System → Display → HDR** and enable Dolby Vision mode when offered.
-
-```powershell
-.\target\debug\rustyfin.exe --diagnostics
-.\target\debug\rustyfin.exe --diagnostics "C:\Media\sample.mp4"
-.\target\debug\rustyfin.exe --probe-output "C:\Media\sample.mp4"
-```
-
-Use `--probe-mel FILE` to inspect the native 8.1 descriptor for a Profile 7 MEL source, or `--probe-mel-output FILE` to run the native rendering test for that source.
-
-The first command reports installed renderer profiles and the primary display state. Adding a file checks which profile Windows sees on its selected streams. The output probe runs a short sample through RustyFin's local media source with muted PCM audio. It reports the output channel count, native renderer frame count and display state. HDMI bitstream output is reserved for normal playback. Jellyfin publishes profile 5 and other sample files. [Jellyfin test videos](https://repo.jellyfin.org/test-videos/)
+[Feature comparison](FEATURES.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
