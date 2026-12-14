@@ -675,8 +675,8 @@ impl Library {
                 .px_2()
                 .py_1()
                 .text_color(rgb(TEXT))
-                .child(svg_icon(DOWNLOAD_ICON, 12., TEXT))
-                .child(label(text, 11., TEXT)),
+                .child(svg_icon(DOWNLOAD_ICON, 12., TEXT).flex_none())
+                .child(label(text, 11., TEXT).min_w_0().truncate()),
         )
     }
 

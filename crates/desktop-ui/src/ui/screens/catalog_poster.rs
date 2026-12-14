@@ -354,13 +354,19 @@ impl Library {
         }
         let badge = self.card_availability_badge(item);
         let has_availability = badge.is_some();
+        let breakdown_open = self
+            .formats
+            .expanded
+            .as_ref()
+            .is_some_and(|(_, id)| id == &item.id);
         overlay = overlay.children(badge.map(|badge| {
             let badge = badge
                 .absolute()
                 .right(px(CARD_INSET))
                 .max_w(px(width - 2. * CARD_INSET));
             if available {
-                badge.top(px(CARD_INSET + 25.))
+                // Clear the title and all three detail rows of the expanded format strip.
+                badge.top(px(CARD_INSET + if breakdown_open { 80. } else { 25. }))
             } else {
                 badge.bottom(px(score_bottom))
             }
