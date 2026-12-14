@@ -26,7 +26,11 @@ On desktop, hovering over a Top Pick shows the shared ranking reason when availa
 
 The Appearance page also controls OLED page backgrounds, artwork accents, shelf lighting, title logos, poster badges, reduced motion and playback dock blur. Existing profiles inherit their current appearance. Each switch is saved with the active profile and included in settings backups. Artwork accents use a 4.5:1 contrast floor for active indicators and return to white when no usable featured artwork is available.
 
-**Settings → Appearance** previews OLED Black, Artwork Halo and Artwork Wash using the same artwork. Technical badges stay on the artwork when enabled. In Movies and Shows, ratings sit beside the year. Select a card’s format strip for the reported resolution, range and codec, or **Mixed formats** for a breakdown. The Downloaded library summarises completed local copies and omits unknown properties of transcoded files.
+**Settings → Appearance** previews OLED Black, Artwork Halo and Artwork Wash using the same artwork. **Compare with Off** temporarily removes the light effects from the previews. **Show selected effects** restores them. **Preview motion** plays one cycle when live backdrops are enabled and motion is allowed. The comparison leaves the saved strengths unchanged.
+
+On wide screens, a short Continue Watching row puts the episode title and resume time beside the still. Selecting another season keeps the main resume point and shows the selected season’s opener or next playable episode separately. Missing posters use the title and year after artwork loading finishes.
+
+Technical badges stay on the artwork when enabled. In Movies and Shows, ratings sit beside the year. Select a card’s format strip for the reported resolution, range and codec, or **Mixed formats** for a breakdown. Series group episodes by their actual combinations of resolution, range and codec. The Downloaded library counts completed local copies only. An empty offline library offers **Reconnect** or **Sign in again** and opens Profiles through **Switch server**.
 
 **Gallery Mode** uses movie and series backdrops, posters and optional title logos. It can start manually or after two idle minutes on connected library pages. **Artwork then black** fades out after five minutes. Reduced motion uses direct cuts. The desktop view stores the original page, focus and fullscreen state when the gallery opens, and dismissing it returns to that view.
 

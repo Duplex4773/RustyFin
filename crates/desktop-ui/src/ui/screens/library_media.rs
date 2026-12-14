@@ -312,7 +312,11 @@ impl Library {
                     .px(px(CONTENT_GUTTER))
                     .py_4()
                     .child(page_heading("Downloaded library", 26.))
-                    .child(toolbar),
+                    .when(
+                        self.state.wall.pages.total != Some(0)
+                            || self.state.download_category != DownloadCategory::All,
+                        |d| d.child(toolbar),
+                    ),
             )
             .when_some(
                 self.state.wall.offline_resume.as_ref().filter(|download| {
@@ -351,34 +355,70 @@ impl Library {
                 },
             )
             .child(if self.state.wall.pages.total == Some(0) {
-                let (heading,kind) = match self.state.download_category {
-                    DownloadCategory::All => ("Ready for offline viewing",None),
-                    DownloadCategory::Movies => ("No downloaded movies yet",Some("Movie")),
-                    DownloadCategory::Series => ("No downloaded shows yet",Some("Series")),
-                };
-                let mut actions = div();
-                let mut found = false;
-                if !self.is_offline(None) {
-                    for (format,caption) in [("Movie","Browse movies"),("Series","Browse shows")] {
-                        if kind.is_some_and(|k| k != format) {continue;}
-                        if let Some(lib) = self.libraries.iter().find(|lib|lib.catalog_kind()==Some(format)) {
-                            let query=CatalogQuery { kind:format, library:Some(lib.id.clone()),..Default::default() };
-                            actions = actions.child(pill(caption,caption,None,!found)
-                                .on_click(cx.listener(move |s,_,w,cx|s.navigate(Screen::Library(Tab::Browse,query.clone()),w,cx))));
-                            found=true;
-                        }
-                    }
-                }
-                if !found {actions=actions.child(discover_action(cx));}
-                let message = if self.is_offline(None) {
-                    "Reconnect to Jellyfin to download titles for your next trip."
-                } else {
-                    "Choose Download on a movie or episode. Finished downloads appear here, even when you’re offline."
-                };
-                div().px(px(CONTENT_GUTTER)).child(empty_scene(heading,message,actions))
+                div().px(px(CONTENT_GUTTER)).child(self.empty_downloads(cx))
             } else {
                 self.catalog_wall(&CatalogQuery::default(), w, cx)
             })
+    }
+
+    fn empty_downloads(&self, cx: &Context<Self>) -> Div {
+        let (heading, kind) = match self.state.download_category {
+            DownloadCategory::All => ("No downloads for this profile", None),
+            DownloadCategory::Movies => ("No downloaded movies yet", Some("Movie")),
+            DownloadCategory::Series => ("No downloaded shows yet", Some("Series")),
+        };
+        let mut actions = div();
+        if self.is_offline(None) {
+            let (message, retry) = if self.offline.sign_in_required {
+                (
+                    "Sign in again or choose another server to download titles.",
+                    "Sign in again",
+                )
+            } else {
+                (
+                    "You’re offline. Reconnect or choose another server to download titles.",
+                    "Reconnect",
+                )
+            };
+            actions = actions
+                .child(
+                    pill("retry-downloads", retry, Some(REFRESH), true)
+                        .on_click(cx.listener(|s, _, w, cx| s.retry_offline_connection(w, cx))),
+                )
+                .child(switch_server_action(cx));
+            return empty_scene(heading, message, actions);
+        }
+        let mut found = false;
+        for (format, caption) in [("Movie", "Browse movies"), ("Series", "Browse shows")] {
+            if kind.is_some_and(|k| k != format) {
+                continue;
+            }
+            if let Some(lib) = self
+                .libraries
+                .iter()
+                .find(|lib| lib.catalog_kind() == Some(format))
+            {
+                let query = CatalogQuery {
+                    kind: format,
+                    library: Some(lib.id.clone()),
+                    ..Default::default()
+                };
+                actions = actions.child(pill(caption, caption, None, !found).on_click(
+                    cx.listener(move |s, _, w, cx| {
+                        s.navigate(Screen::Library(Tab::Browse, query.clone()), w, cx)
+                    }),
+                ));
+                found = true;
+            }
+        }
+        if !found {
+            actions = actions.child(discover_action(cx));
+        }
+        empty_scene(
+            heading,
+            "Choose Download on a movie or episode. Finished downloads appear here, even when you’re offline.",
+            actions,
+        )
     }
 
     pub(super) fn downloaded_title(&self, title_item: &Item, cx: &mut Context<Self>) -> Div {

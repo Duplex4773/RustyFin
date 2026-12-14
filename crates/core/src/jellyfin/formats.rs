@@ -1,5 +1,6 @@
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 impl Stream {
     pub fn is_dolby_vision(&self) -> bool {
@@ -74,11 +75,25 @@ pub fn resolution_label(width: u32, height: u32, interlaced: bool) -> Option<Str
     }
 }
 
+/// One reported video stream. Missing fields are never borrowed from another
+/// edition or episode when grouping technical badges.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EpisodeFormat {
+    pub resolution: Option<String>,
+    pub range: Option<String>,
+    pub codec: Option<String>,
+}
+
+type EpisodeGroups = BTreeMap<EpisodeFormat, BTreeSet<(u32, u32)>>;
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Formats {
     fields: [BTreeSet<String>; 3],
     // Only label an entire group with a value when all files report that field.
     partial: [bool; 3],
+    // Card renderers clone summaries every frame. Share the per-series index.
+    episodes: Option<Arc<EpisodeGroups>>,
+    unnumbered: bool,
 }
 
 impl Formats {
@@ -97,10 +112,56 @@ impl Formats {
         Self {
             partial: values.each_ref().map(Option::is_none),
             fields: values.map(|v| v.into_iter().collect()),
+            ..Default::default()
         }
     }
 
+    /// Include one actual rendition in a single series or season. A file
+    /// with no metadata is still a known episode, with an unknown format.
+    pub fn merge_episode(&mut self, item: &Item, file: Self) {
+        if item.kind == "Episode" {
+            if let (Some(season), Some(number)) = (item.parent_index_number, item.index_number)
+                && !file.mixed()
+            {
+                let field = |i: usize| file.fields[i].first().filter(|_| !file.partial[i]).cloned();
+                let key = EpisodeFormat {
+                    resolution: field(0),
+                    range: field(1),
+                    codec: field(2),
+                };
+                Arc::make_mut(self.episodes.get_or_insert_with(Default::default))
+                    .entry(key)
+                    .or_default()
+                    .insert((season, number));
+            } else {
+                self.unnumbered = true;
+            }
+        }
+        self.merge(file);
+    }
+
+    /// Distinct season/episode numbers for each actual format. Alternate
+    /// editions may put a number in more than one group.
+    pub fn episode_formats(&self) -> impl Iterator<Item = (&EpisodeFormat, &BTreeSet<(u32, u32)>)> {
+        self.episodes.iter().flat_map(|groups| groups.iter())
+    }
+
+    pub fn has_unnumbered_episodes(&self) -> bool {
+        self.unnumbered
+    }
+
     pub fn merge(&mut self, other: Self) {
+        self.unnumbered |= other.unnumbered;
+        if let Some(groups) = other.episodes {
+            if let Some(existing) = &mut self.episodes {
+                let existing = Arc::make_mut(existing);
+                for (key, numbers) in Arc::unwrap_or_clone(groups) {
+                    existing.entry(key).or_default().extend(numbers);
+                }
+            } else {
+                self.episodes = Some(groups);
+            }
+        }
         for (i, values) in other.fields.into_iter().enumerate() {
             self.fields[i].extend(values);
             self.partial[i] |= other.partial[i];
@@ -295,7 +356,7 @@ impl Formats {
 }
 
 impl Server {
-    fn preferred_file_formats(&self, item: &Item) -> Result<Formats> {
+    fn collect_file_formats(&self, item: &Item, summary: &mut Formats, series: bool) -> Result<()> {
         let selected = if item.media_sources.as_ref().is_some_and(|s| s.len() > 1) {
             crate::preferences::load::<MediaChoice>(&crate::preferences::item_path(
                 &self.profile_path()?,
@@ -305,23 +366,32 @@ impl Server {
         } else {
             None
         };
+        let mut include = |file| {
+            if series {
+                summary.merge_episode(item, file);
+            } else {
+                summary.merge(file);
+            }
+        };
         if selected.is_none()
             && let Some(editions) = item.media_sources.as_ref().filter(|v| v.len() > 1)
         {
-            let mut summary = Formats::default();
             for edition in editions {
-                summary.merge(item.file_formats(Some(&edition.id)));
+                include(item.file_formats(Some(&edition.id)));
             }
-            return Ok(summary);
+        } else {
+            include(item.file_formats(selected.as_deref()));
         }
-        Ok(item.file_formats(selected.as_deref()))
+        Ok(())
     }
 
     pub fn card_formats(&self, item: &Item) -> Result<Formats> {
-        if !item.format_group() {
-            return self.preferred_file_formats(item);
-        }
         let mut formats = Formats::default();
+        if !item.format_group() {
+            self.collect_file_formats(item, &mut formats, false)?;
+            return Ok(formats);
+        }
+        let series = matches!(item.kind.as_str(), "Series" | "Season");
         let mut offset = 0;
         loop {
             let request = if item.kind == "Playlist" {
@@ -347,7 +417,7 @@ impl Server {
             offset += page.items.len();
             for child in &page.items {
                 if child.playable() {
-                    formats.merge(self.preferred_file_formats(child)?);
+                    self.collect_file_formats(child, &mut formats, series)?;
                 }
             }
             if page.items.is_empty() || offset >= page.total_record_count {
@@ -431,6 +501,54 @@ mod tests {
                 ("Codec", "AV1 / HEVC".into())
             ]
         );
+    }
+
+    #[test]
+    fn episode_formats_preserve_pairs_editions_and_missing_metadata() {
+        let episode = |s, e| {
+            serde_json::from_value::<Item>(json!({
+                "Id":"ep", "Name":"show", "Type":"Episode","ParentIndexNumber":s,"IndexNumber":e
+            }))
+            .unwrap()
+        };
+        let uhd = Formats::from_streams(
+            &[video(json!({"Height":2160,"DvProfile":8,"Codec":"hevc"}))],
+            false,
+        );
+        let hd = Formats::from_streams(
+            &[video(
+                json!({"Height":1080,"VideoRange":"SDR","Codec":"avc"}),
+            )],
+            false,
+        );
+        let mut show = Formats::default();
+        show.merge_episode(&episode(1, 1), hd.clone());
+        show.merge_episode(&episode(1, 1), uhd.clone());
+        show.merge_episode(&episode(2, 1), uhd.clone());
+        show.merge_episode(&episode(2, 2), Formats::default());
+        let mut other = show.clone();
+        other.merge_episode(&episode(2, 3), hd);
+        other.merge_episode(&episode(1, 1), uhd);
+        assert_eq!(show.episode_formats().count(), 3);
+        let numbers = |f: &Formats, range: &str| {
+            f.episode_formats()
+                .find(|(key, _)| key.range.as_deref() == Some(range))
+                .unwrap()
+                .1
+                .clone()
+        };
+        assert_eq!(numbers(&show, "SDR"), BTreeSet::from([(1, 1)]));
+        show.merge(other);
+        assert_eq!(numbers(&show, "SDR"), BTreeSet::from([(1, 1), (2, 3)]));
+        assert_eq!(numbers(&show, "DV"), BTreeSet::from([(1, 1), (2, 1)]));
+        assert!(
+            show.episode_formats()
+                .any(|(f, n)| *f == EpisodeFormat::default() && *n == BTreeSet::from([(2, 2)]))
+        );
+        let mut missing = episode(1, 4);
+        missing.index_number = None;
+        show.merge_episode(&missing, Formats::default());
+        assert!(show.has_unnumbered_episodes());
     }
 
     #[test]

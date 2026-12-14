@@ -27,6 +27,36 @@ pub(super) struct ShelfLayout {
 }
 
 impl ShelfLayout {
+    // A short Continue shelf can use the spare space for an episode title
+    // alongside the still. Long shelves keep the normal landscape stride.
+    pub const WIDE_CONTINUE: f32 = 430.;
+
+    pub fn continue_art_width(width: f32) -> f32 {
+        if width >= Self::WIDE_CONTINUE {
+            (width * 0.49).floor()
+        } else {
+            width
+        }
+    }
+
+    pub fn for_items(kind: ShelfKind, viewport: f32, count: usize) -> Self {
+        let mut layout = Self::new(kind, viewport);
+        if count == 0 {
+            return layout;
+        }
+        let fitting = ((viewport + SHELF_GAP) / count as f32 - SHELF_GAP).floor();
+        if kind == ShelfKind::Continue && count <= 3 && fitting >= Self::WIDE_CONTINUE {
+            layout.width = fitting.min(640.);
+        } else if layout.columns < count && fitting >= layout.width * 0.95 {
+            // Avoid a final page which reveals just a sliver of the last card.
+            layout.width = fitting;
+        }
+        layout.columns = ((layout.viewport + SHELF_GAP) / (layout.width + SHELF_GAP))
+            .floor()
+            .max(1.) as usize;
+        layout
+    }
+
     pub fn new(kind: ShelfKind, viewport: f32) -> Self {
         let viewport = viewport.max(1.);
         let target = if matches!(kind, ShelfKind::Continue | ShelfKind::LiveNow) {
@@ -580,6 +610,27 @@ mod shelf_layout_tests {
 
     fn item(id: &str) -> super::Item {
         serde_json::from_value(serde_json::json!({"Id":id,"Name":id})).unwrap()
+    }
+
+    #[test]
+    fn shelf_snaps_only_small_overflows_and_expands_short_continue_rows() {
+        let viewport = 3742. / 1.25 - 48.;
+        let layout = ShelfLayout::for_items(ShelfKind::RecentTv, viewport, 14);
+        assert_eq!(layout.columns, 14);
+        assert_eq!(layout.reveal(13, px(0.)), px(0.));
+        assert!(ShelfLayout::for_items(ShelfKind::RecentTv, viewport, 15).columns < 15);
+        for count in 1..=3 {
+            let wide = ShelfLayout::for_items(ShelfKind::Continue, viewport, count);
+            assert!(wide.width >= ShelfLayout::WIDE_CONTINUE);
+            assert_eq!(wide.reveal(count - 1, px(0.)), px(0.));
+        }
+        assert!(
+            ShelfLayout::for_items(ShelfKind::Continue, 720., 2).width < ShelfLayout::WIDE_CONTINUE
+        );
+        assert!(
+            ShelfLayout::for_items(ShelfKind::Continue, viewport, 7).width
+                < ShelfLayout::WIDE_CONTINUE
+        );
     }
 
     #[test]

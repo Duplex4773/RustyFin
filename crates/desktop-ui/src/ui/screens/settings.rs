@@ -601,6 +601,120 @@ impl Library {
         ])
     }
 
+    fn preview_motion_enabled(&self, cx: &App) -> bool {
+        !self.prefs.appearance.reduce_motion
+            && scrolling::animations_enabled(cx)
+            && self.prefs.appearance.live_backdrops != ArtworkEffect::Off
+    }
+
+    fn preview_motion(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.preview_motion_enabled(cx) {
+            return;
+        }
+        let Some(overlay) = &mut self.settings_overlay else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        overlay.compare_off = false;
+        overlay.preview_started = Some(start);
+        cx.notify();
+        cx.spawn_in(w, async move |view, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(40))
+                    .await;
+                let running = view.update_in(cx, |s, w, cx| {
+                    let active = w.is_window_active() && s.preview_motion_enabled(cx);
+                    let Some(overlay) = &mut s.settings_overlay else {
+                        return false;
+                    };
+                    if overlay.preview_started != Some(start) {
+                        return false;
+                    }
+                    let running = active
+                        && overlay.page == SettingsPage::Appearance
+                        && start.elapsed().as_secs_f32() < 17.;
+                    if !running {
+                        overlay.preview_started = None;
+                    }
+                    cx.notify();
+                    running
+                });
+                if !running.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn preview_controls(&self, cx: &Context<Self>) -> Option<Div> {
+        let off = self
+            .settings_overlay
+            .as_ref()
+            .is_some_and(|o| o.compare_off);
+        let playing = self
+            .settings_overlay
+            .as_ref()
+            .is_some_and(|o| o.preview_started.is_some());
+        if !off
+            && self.prefs.appearance.adaptive_light == ArtworkEffect::Off
+            && !self.preview_motion_enabled(cx)
+        {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .child(label(
+                    if off {
+                        "Preview · Effects off"
+                    } else {
+                        "Preview"
+                    },
+                    14.,
+                    BODY,
+                ))
+                .child(
+                    self.settings_choice(
+                        cx,
+                        "compare-artwork-effects",
+                        if off {
+                            "Show selected effects"
+                        } else {
+                            "Compare with Off"
+                        },
+                        off,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(overlay) = &mut s.settings_overlay {
+                            overlay.compare_off = !overlay.compare_off;
+                            overlay.preview_started = None;
+                            cx.notify();
+                        }
+                    })),
+                )
+                .when(self.preview_motion_enabled(cx), |d| {
+                    d.child(
+                        self.settings_choice(
+                            cx,
+                            "preview-live-backdrops",
+                            if playing {
+                                "Replay motion"
+                            } else {
+                                "Preview motion"
+                            },
+                            playing,
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| s.preview_motion(w, cx))),
+                    )
+                }),
+        )
+    }
+
     fn background_choice(
         &self,
         index: usize,
@@ -665,10 +779,22 @@ impl Library {
                     linear_color_stop(right, 1.),
                 ))
         };
+        let overlay = self.settings_overlay.as_ref();
+        let mut prefs = self.prefs.appearance;
+        prefs.reduce_motion |= !scrolling::animations_enabled(cx);
+        let light = if overlay.is_some_and(|o| o.compare_off) {
+            None
+        } else {
+            let elapsed = overlay
+                .and_then(|o| o.preview_started)
+                .map(|t| t.elapsed())
+                .unwrap_or_default();
+            self.artwork.glass.preview_light(prefs, elapsed)
+        };
         let preview = div()
             .relative()
             .w_full()
-            .h(px(84.))
+            .h(px(102.))
             .rounded_t(radius)
             .bg(linear_gradient(
                 125.,
@@ -695,6 +821,7 @@ impl Library {
                     }),
                 ))
             })
+            .children(light)
             .child(
                 div()
                     .absolute()
@@ -784,6 +911,7 @@ impl Library {
                             },
                         )),
                 )
+                .children(self.preview_controls(cx))
                 .children(description.map(|text| label(text, 14., BODY)))
                 .when(current != FeaturedBackground::OledBlack, |panel| {
                     let current = self.prefs.home.featured.colour_intensity;
@@ -908,7 +1036,7 @@ impl Library {
                     |a| &mut a.adaptive_light, cx))
                 .child(self.effect_choice(
                     "live-backdrops", "Live backdrops",
-                    if appearance.reduce_motion {
+                    if appearance.reduce_motion || !scrolling::animations_enabled(cx) {
                         "Paused by Reduce motion. Your strength is saved."
                     } else {
                         "Slowly shift light over artwork. Pauses while scrolling, playing video or using another window."
@@ -959,6 +1087,11 @@ impl Library {
                             current == level,
                         )
                         .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(overlay) = &mut s.settings_overlay {
+                                overlay.compare_off = false;
+                                overlay.preview_started = None;
+                                cx.notify();
+                            }
                             if current != level {
                                 s.update_settings(cx, |prefs| {
                                     *field(&mut prefs.appearance) = level

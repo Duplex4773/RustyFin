@@ -526,6 +526,13 @@ impl Library {
                     .rounded_lg()
                     .object_fit(ObjectFit::Cover),
             )
+        } else if item.kind != "Episode"
+            && item
+                .landscape()
+                .as_ref()
+                .is_none_or(|k| self.artwork.failed(k))
+        {
+            art.child(catalog_poster::title_cover(item, width, height))
         } else {
             art.child(icon(VIDEO, 30.).text_color(rgb(MUTED)))
         };

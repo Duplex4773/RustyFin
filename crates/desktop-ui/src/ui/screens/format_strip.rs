@@ -17,6 +17,10 @@ pub(super) fn strip(formats: &Formats, compact: bool) -> Option<Div> {
     } else {
         formats.labels().collect()
     };
+    format_bar(labels, compact)
+}
+
+fn format_bar(labels: Vec<&str>, compact: bool) -> Option<Div> {
     let mut values = labels.into_iter().peekable();
     values.peek()?;
     let mut bar = div()
@@ -51,6 +55,63 @@ pub(super) fn strip(formats: &Formats, compact: bool) -> Option<Div> {
     Some(bar)
 }
 
+fn episode_numbers(numbers: &std::collections::BTreeSet<(u32, u32)>) -> String {
+    let mut ranges = Vec::new();
+    let mut remaining = numbers.iter().copied().peekable();
+    while let Some((season, first)) = remaining.next() {
+        let mut last = first;
+        while remaining
+            .next_if(|&(s, e)| s == season && last.checked_add(1) == Some(e))
+            .is_some()
+        {
+            last += 1;
+        }
+        let mut text = format!("S{season} E{first}");
+        if first != last {
+            text.push_str(&format!("–E{last}"));
+        }
+        ranges.push(text);
+    }
+    ranges.join(", ")
+}
+
+fn episode_rows(formats: &Formats) -> (impl IntoElement, String) {
+    let mut description = Vec::new();
+    let mut rows = div()
+        .id("format-episodes")
+        .max_h(px(242.))
+        .overflow_y_scroll();
+    let mut groups: Vec<_> = formats.episode_formats().collect();
+    groups.sort_by_key(|(_, numbers)| numbers.first().copied());
+    for (group, numbers) in groups {
+        let fields = [
+            group.resolution.as_deref(),
+            group.range.as_deref(),
+            group.codec.as_deref(),
+        ];
+        let values = if fields.iter().all(Option::is_none) {
+            vec!["Not reported"]
+        } else {
+            fields.map(|value| value.unwrap_or("Unknown")).to_vec()
+        };
+        let episodes = episode_numbers(numbers);
+        description.push(format!("{episodes} · {}", values.join(" · ")));
+        rows = rows.child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap_2()
+                .py_2()
+                .border_t_1()
+                .border_color(rgba(REST_EDGE))
+                .children(format_bar(values, true))
+                .child(label(episodes, 12., BODY).min_w_0().flex_1().text_right()),
+        );
+    }
+    (rows, description.join("\n"))
+}
+
 impl Library {
     pub(super) fn card_formats(&self, item: &Item) -> Option<Formats> {
         if !self.prefs.appearance.show_technical_badges {
@@ -80,7 +141,11 @@ impl Library {
             item.name.clone()
         };
         let mixed = formats.mixed();
-        let summary = if mixed {
+        let grouped = (open && mixed && formats.episode_formats().next().is_some())
+            .then(|| episode_rows(&formats));
+        let summary = if let Some((_, description)) = &grouped {
+            description.clone()
+        } else if mixed {
             formats
                 .details()
                 .map(|(field, value)| format!("{field} · {value}"))
@@ -121,19 +186,35 @@ impl Library {
             let mut detail = glass_panel(div())
                 .bg(rgba(0x0c0f15fa))
                 .p_3()
-                .w(px(if mixed { 310. } else { 230. }))
+                .w(px(if grouped.is_some() {
+                    342.
+                } else if mixed {
+                    310.
+                } else {
+                    230.
+                }))
                 .flex()
                 .flex_col()
                 .gap_1()
                 .block_mouse_except_scroll();
-            for (field, value) in formats.details() {
-                detail = detail.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(label(field, 12., BODY).w(px(77.)).flex_none())
-                        .child(title(value, 12.).flex_1().min_w_0()),
-                );
+            if let Some((rows, _)) = grouped {
+                detail = detail
+                    .child(title(item.name.clone(), 15.).line_clamp(2).text_ellipsis())
+                    .child(label("Episode file formats", 12., BODY))
+                    .child(rows)
+                    .when(formats.has_unnumbered_episodes(), |d| {
+                        d.child(label("Some files have no episode number.", 12., META))
+                    });
+            } else {
+                for (field, value) in formats.details() {
+                    detail = detail.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(label(field, 12., BODY).w(px(77.)).flex_none())
+                            .child(title(value, 12.).flex_1().min_w_0()),
+                    );
+                }
             }
             button = button
                 .border_color(rgb(FOCUS))
@@ -171,6 +252,17 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn episode_ranges_keep_gaps_and_seasons_separate() {
+        let episodes = [(2, 1), (1, 1), (1, 2), (1, 4), (1, 5), (1, 6), (0, 3)]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            super::episode_numbers(&episodes),
+            "S0 E3, S1 E1–E2, S1 E4–E6, S2 E1"
+        );
+    }
+
     #[test]
     fn only_known_ranges_have_a_tint() {
         use super::tint;

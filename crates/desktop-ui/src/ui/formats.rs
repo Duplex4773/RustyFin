@@ -36,10 +36,11 @@ impl Library {
                                 .is_none()
                         })
                         .flat_map(|(_, (shelf, scroll))| {
-                            let layout = home::ShelfLayout::new(
+                            let layout = home::ShelfLayout::for_items(
                                 shelf.kind,
                                 f32::from(w.viewport_size().width)
                                     - 2. * crate::ui::theme::CONTENT_GUTTER,
+                                shelf.items.len(),
                             );
                             shelf.items[layout.range(scroll.offset().x, shelf.items.len())].iter()
                         }),

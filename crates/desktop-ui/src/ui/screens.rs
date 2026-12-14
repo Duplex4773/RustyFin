@@ -223,6 +223,11 @@ fn empty_scene(heading: &'static str, message: impl Into<SharedString>, actions:
         )
 }
 
+fn switch_server_action(cx: &Context<Library>) -> impl IntoElement {
+    pill("switch-offline-server", "Switch server", None, false)
+        .on_click(cx.listener(|s, _, w, cx| s.open_settings(SettingsPage::Profiles, w, cx)))
+}
+
 fn discover_action(cx: &Context<Library>) -> impl IntoElement {
     pill("empty-discover", "Explore Discover", None, true)
         .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Discover, w, cx)))
@@ -529,6 +534,20 @@ fn episode_play_label(item: &Item) -> String {
         _ => format!("{action} {}", item.name),
     }
 }
+fn episode_button_text(item: &Item) -> String {
+    if item.parent_index_number.is_some() && item.index_number.is_some() {
+        let label = episode_play_label(item);
+        if item.position() > 0 {
+            return format!("{label} · {}", clock(item.position() as f64 / 10_000_000.));
+        }
+        label
+    } else if item.position() > 0 {
+        resume_at(item)
+    } else {
+        "Play episode".to_owned()
+    }
+}
+
 fn episode_action(item: &Item) -> String {
     let label = episode_play_label(item);
     if item.position() > 0
@@ -860,7 +879,13 @@ impl Library {
             CardLayout::Shelf(kind) => kind.art(item),
             CardLayout::Recommendation { poster } => item.art(poster),
         };
-        let height = (width
+        let wide = continued && width >= home::ShelfLayout::WIDE_CONTINUE;
+        let art_width = if continued {
+            home::ShelfLayout::continue_art_width(width)
+        } else {
+            width
+        };
+        let height = (art_width
             * if continued || live {
                 9. / 16.
             } else if matches!(item.kind.as_str(), "MusicAlbum" | "MusicArtist" | "Audio") {
@@ -880,6 +905,7 @@ impl Library {
             .rounded(px(8.))
             .bg(rgb(SURFACE));
         let preview = self.artwork.preview(key.as_ref());
+        let absent = key.as_ref().is_none_or(|k| self.artwork.failed(k));
         let art = self.artwork.get(key);
         let ready = art.is_some();
         if let Some(art) = art {
@@ -891,8 +917,12 @@ impl Library {
                     .size_full()
                     .object_fit(ObjectFit::Cover),
             );
-        } else if preview.is_none() {
-            picture = picture.child(icon(VIDEO, 23.).text_color(rgb(MUTED)));
+        } else if absent && preview.is_none() {
+            picture = picture.child(if item.kind == "Episode" || live {
+                icon(VIDEO, 23.).text_color(rgb(MUTED))
+            } else {
+                catalog_poster::title_cover(item, art_width, height)
+            });
         }
         if let Some(preview) = preview {
             picture = picture.child(
@@ -908,7 +938,11 @@ impl Library {
             .run_time_ticks
             .filter(|ticks| *ticks > 0 && item.position() > 0)
             .map(|ticks| (item.position() as f32 / ticks as f32).clamp(0., 1.));
-        let format_width = if continued { width - 36. } else { width };
+        let format_width = if continued {
+            art_width - 36.
+        } else {
+            art_width
+        };
         picture = picture
             .child(poster_edge(div().absolute().inset_0(), selected, px(8.)))
             .children(self.card_format_strip(item, id, format_width, cx))
@@ -916,7 +950,7 @@ impl Library {
                 badge
                     .absolute()
                     .left(px(CARD_INSET))
-                    .max_w(px(width - 2. * CARD_INSET))
+                    .max_w(px(art_width - 2. * CARD_INSET))
                     .bottom(px(CARD_INSET + CARD_PROGRESS_HEIGHT))
             }));
         if continued {
@@ -1009,9 +1043,7 @@ impl Library {
                 years
             }
         };
-        let name = title(primary.clone(), CARD_TITLE_SIZE).truncate();
-        let detail =
-            metadata_label(secondary, CARD_META_SIZE, META).line_height(px(CARD_META_LINE));
+
         let quick = (item.playable() && !live && self.can_play_title(item)).then(|| {
             let target = item.clone();
             quick_play_button(
@@ -1024,23 +1056,68 @@ impl Library {
             )
             .into_any_element()
         });
-        div()
+        let art = face_motion::art_card(
+            picture,
+            art_width,
+            height,
+            selected,
+            quick,
+            progress.map(|value| (value, self.cinema_accent())),
+            preview.map_or_else(|| self.cinema_accent(), |p| p.tint),
+        );
+        let card = div()
             .relative()
-            .when(!self.can_play_title(item), |card| card.opacity(0.55))
-            .child(face_motion::art_card(
-                picture,
-                width,
-                height,
-                selected,
-                quick,
-                progress.map(|value| (value, self.cinema_accent())),
-                preview.map_or_else(|| self.cinema_accent(), |p| p.tint),
-            ))
+            .when(!self.can_play_title(item), |d| d.opacity(0.55));
+        if wide {
+            let episode = item.kind == "Episode" && item.series_name.is_some();
+            let action = if item.position() > 0 {
+                resume_at(item)
+            } else {
+                "Play".to_owned()
+            };
+            return card.flex().items_center().gap_3().child(art).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(title(primary.clone(), 17.).line_clamp(2).text_ellipsis())
+                    .when(episode, |d| {
+                        d.child(label(self.episode_display_name(item), 14., BODY).truncate())
+                    })
+                    .when(!secondary.is_empty(), |d| {
+                        d.child(metadata_label(secondary, CARD_META_SIZE, META).truncate())
+                    })
+                    .when(self.can_play_title(item), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_color(self.cinema_accent())
+                                .child(icon(PLAY, 12.))
+                                .child(
+                                    label(action, 13., TEXT)
+                                        .text_color(self.cinema_accent())
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                ),
+                        )
+                    }),
+            );
+        }
+        card.child(art)
             .child(
-                name.line_height(px(CARD_TITLE_LINE))
+                title(primary.clone(), CARD_TITLE_SIZE)
+                    .truncate()
+                    .line_height(px(CARD_TITLE_LINE))
                     .mt(px(CARD_CAPTION_GAP)),
             )
-            .child(detail.truncate())
+            .child(
+                metadata_label(secondary, CARD_META_SIZE, META)
+                    .line_height(px(CARD_META_LINE))
+                    .truncate(),
+            )
     }
 
     fn backdrop(&self, item: &Item) -> Div {
@@ -2164,59 +2241,76 @@ impl Render for Library {
         )
         .children(cover.and_then(|frame| self.cover_handoff(frame)))
         .when(!connecting, |d| d.child(self.top_navigation(w, cx)))
-        .when(!connecting && self.is_offline(None), |d| {
-            let text = if self.offline.sign_in_required {
-                "Jellyfin rejected the saved sign-in · Showing saved content"
-            } else {
-                "Offline · Showing saved content"
-            };
-            d.child(
-                div()
-                    .flex_none()
-                    .px_4()
-                    .py_2()
-                    .bg(rgb(SURFACE))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(label(text, 13., BODY))
-                    .children(accessibility::status(text))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                pill_with_icon(
-                                    "offline-downloads",
-                                    "Downloads",
-                                    Some(svg_icon(DOWNLOAD_ICON, 13., BODY).into_any_element()),
-                                    false,
-                                    "Downloads",
-                                )
-                                .on_click(
-                                    cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)),
+        // Discover and an empty downloaded library already provide recovery inline.
+        .when(
+            !connecting
+                && self.is_offline(None)
+                && !discover
+                && !(matches!(self.state.screen, Screen::Downloads)
+                    && self.state.wall.pages.total == Some(0)),
+            |d| {
+                let text = if self.offline.sign_in_required {
+                    "Jellyfin rejected the saved sign-in · Showing saved content"
+                } else {
+                    "Offline · Showing saved content"
+                };
+                d.child(
+                    div()
+                        .flex_none()
+                        .px_4()
+                        .py_2()
+                        .bg(rgb(SURFACE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(label(text, 13., BODY))
+                        .children(accessibility::status(text))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .when(!matches!(self.state.screen, Screen::Downloads), |d| {
+                                    d.child(
+                                        pill_with_icon(
+                                            "offline-downloads",
+                                            "Downloads",
+                                            Some(
+                                                svg_icon(DOWNLOAD_ICON, 13., BODY)
+                                                    .into_any_element(),
+                                            ),
+                                            false,
+                                            "Downloads",
+                                        )
+                                        .on_click(
+                                            cx.listener(|s, _, w, cx| {
+                                                s.navigate(Screen::Downloads, w, cx)
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    pill(
+                                        "offline-reconnect",
+                                        if self.offline.sign_in_required {
+                                            "Sign in again"
+                                        } else {
+                                            "Reconnect"
+                                        },
+                                        Some(REFRESH),
+                                        false,
+                                    )
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| {
+                                            s.retry_offline_connection(w, cx)
+                                        }),
+                                    ),
                                 ),
-                            )
-                            .child(
-                                pill(
-                                    "offline-reconnect",
-                                    if self.offline.sign_in_required {
-                                        "Sign in again"
-                                    } else {
-                                        "Reconnect"
-                                    },
-                                    Some(REFRESH),
-                                    false,
-                                )
-                                .on_click(
-                                    cx.listener(|s, _, w, cx| s.retry_offline_connection(w, cx)),
-                                ),
-                            ),
-                    ),
-            )
-        })
+                        ),
+                )
+            },
+        )
         .when_some(
             self.player.as_ref().filter(|p| p.audio_only && !connecting),
             |r, p| r.child(self.mini_player(p, cx)),
@@ -2246,6 +2340,22 @@ impl Render for Library {
 mod poster_tests {
     use super::{ArtKind, CATALOG_GAP, CONTENT_GUTTER, CatalogGrid, Item, ShelfKind, poster_years};
     use crate::preferences::PosterSize;
+
+    #[test]
+    fn series_buttons_distinguish_the_resume_point_from_the_selected_opener() {
+        let episode = |season, ticks| -> Item {
+            serde_json::from_value(serde_json::json!({
+                "Id":"ep","Name":"Pilot","Type":"Episode","ParentIndexNumber":season,
+                "IndexNumber":1,"UserData":{"PlaybackPositionTicks":ticks}
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            super::episode_button_text(&episode(1, 80000000)),
+            "Resume S1 E1 · 0:08"
+        );
+        assert_eq!(super::episode_button_text(&episode(2, 0)), "Play S2 E1");
+    }
 
     #[test]
     fn recent_series_use_primary_posters_and_respect_series_status() {

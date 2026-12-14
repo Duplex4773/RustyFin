@@ -387,13 +387,7 @@ impl Library {
             let (time, progress) = episode_timing(ep);
             let episode_title = self.episode_display_name(ep);
             let caption = episode_heading(ep, episode_title);
-            let play_label = if ep.position() > 0 {
-                resume_at(ep)
-            } else if ep.index_number.is_some() && ep.parent_index_number.is_some() {
-                episode_play_label(ep)
-            } else {
-                "Play episode".into()
-            };
+            let play_label = episode_button_text(ep);
             let button = named_pill(
                 "resume-series",
                 play_label.clone(),
@@ -627,17 +621,32 @@ impl Library {
                         .flex()
                         .items_center()
                         .gap_4()
-                        .children(self.detail_catalog_poster(item, 104.).or_else(|| {
-                            self.artwork.get(item.art(ArtKind::Poster)).map(|poster| {
-                                div().flex_none().child(
-                                    img(poster)
-                                        .w(px(104.))
-                                        .h(px(156.))
-                                        .rounded_md()
-                                        .object_fit(ObjectFit::Cover),
-                                )
-                            })
-                        }))
+                        .children(
+                            self.detail_catalog_poster(item, 104.)
+                                .or_else(|| {
+                                    self.artwork.get(item.art(ArtKind::Poster)).map(|poster| {
+                                        div().flex_none().child(
+                                            img(poster)
+                                                .w(px(104.))
+                                                .h(px(156.))
+                                                .rounded_md()
+                                                .object_fit(ObjectFit::Cover),
+                                        )
+                                    })
+                                })
+                                .or_else(|| {
+                                    (matches!(item.kind.as_str(), "Series" | "Movie" | "BoxSet")
+                                        && item
+                                            .art(ArtKind::Poster)
+                                            .as_ref()
+                                            .is_none_or(|k| self.artwork.failed(k)))
+                                    .then(|| {
+                                        catalog_poster::title_cover(item, 104., 156.)
+                                            .w(px(104.))
+                                            .flex_none()
+                                    })
+                                }),
+                        )
                         .child(copy),
                 )
         };

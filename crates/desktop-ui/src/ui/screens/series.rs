@@ -783,7 +783,8 @@ impl Library {
         let panel = div()
             .id("series-spotlight")
             .w_full()
-            .h(px(250.))
+            .min_h(px(250.))
+            .flex_auto()
             .relative()
             .overflow_hidden()
             .flex()
@@ -795,7 +796,12 @@ impl Library {
             .bg(rgb(SPOTLIGHT_CHARCOAL))
             .child(backdrop);
         let Some(episode) = episode else {
-            return div().child(panel);
+            return div()
+                .w(px(width))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(panel);
         };
         let accent = still
             .as_deref()
@@ -803,15 +809,15 @@ impl Library {
             .unwrap_or_else(|| rgb(0xd6d6d6));
         let (time, progress) = detail::episode_timing(episode);
         let target = episode.clone();
-        let action = if episode.position() > 0 {
-            "Resume"
-        } else {
-            "Play episode"
-        };
-        let context = if episode.position() > 0 {
-            "Continue watching"
-        } else {
-            "Next episode"
+        let action = episode_button_text(episode);
+        let context = match (
+            episode.position(),
+            episode.parent_index_number,
+            episode.index_number,
+        ) {
+            (1.., _, _) => "Continue watching".to_owned(),
+            (_, Some(season), Some(1)) if season > 0 => format!("Season {season} opener"),
+            _ => "Next episode".to_owned(),
         };
         let number = match (episode.parent_index_number, episode.index_number) {
             (Some(s), Some(e)) => format!("S{s} · E{e}"),
@@ -823,7 +829,7 @@ impl Library {
             .flatten()
             .collect::<Vec<_>>()
             .join("  ·  ");
-        div().child(
+        div().w(px(width)).flex_none().flex().flex_col().child(
             panel.child(
                 div()
                     .relative()
@@ -832,7 +838,7 @@ impl Library {
                     .items_start()
                     .gap_2()
                     .p(px(if width < 420. { 16. } else { 22. }))
-                    .w(px((width * 0.66).clamp(270., 520.).min(width)))
+                    .w(px((width * 0.73).clamp(350., 780.).min(width)))
                     .child(
                         div()
                             .flex()
@@ -844,15 +850,26 @@ impl Library {
                     .child(
                         title(
                             self.episode_display_name(episode),
-                            if width < 480. { 24. } else { 30. },
+                            (width * 0.034).clamp(20., 30.),
                         )
                         .max_w_full()
                         .line_clamp(2)
                         .text_ellipsis(),
                     )
-                    .when(!metadata.is_empty(), |d| {
-                        d.child(metadata_label(metadata, 13., BODY))
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .when(!metadata.is_empty(), |d| {
+                                d.child(metadata_label(metadata, 13., BODY))
+                            })
+                            .children(
+                                self.card_formats(episode)
+                                    .and_then(|f| format_strip::strip(&f, true)),
+                            ),
+                    )
                     .when_some(progress, |d, progress| {
                         d.child(
                             div()
@@ -877,7 +894,7 @@ impl Library {
                             action,
                             Some(PLAY),
                             PillStyle::Primary,
-                            episode_play_label(episode),
+                            episode_button_text(episode),
                         )
                         .on_click(
                             cx.listener(move |s, _, w, cx| s.play_item(target.clone(), w, cx)),
@@ -1363,20 +1380,6 @@ impl Library {
             .flat_map(|(i, _)| following_episodes(episodes, i, next_page))
             .collect();
         let placeholder = self.busy && page.is_none();
-        let split = width >= 1200. && !following.is_empty();
-        let compact = width < 650.;
-        let gap = 12.;
-        let list_width = if split { (width * 0.53).floor() } else { width };
-        let rail_width = if split {
-            width - list_width - 24.
-        } else {
-            width
-        };
-        let card_width = if compact {
-            rail_width
-        } else {
-            (rail_width - gap * (UPCOMING_EPISODES - 1) as f32) / UPCOMING_EPISODES as f32
-        };
         // The main header already offers this episode. Keep a separate spotlight
         // only for a different season or while the series target is unavailable.
         let other = spotlight.filter(|(_, ep)| {
@@ -1385,6 +1388,38 @@ impl Library {
                 .as_ref()
                 .is_none_or(|target| target.id != ep.id)
         });
+        let show_spotlight = other.is_some() || placeholder;
+        let compact = width < 650.;
+        let gap = 12.;
+        // When another season is selected, give the spotlight the left column
+        // and put the full episode list below. Keep all three upcoming slots.
+        let split = !following.is_empty()
+            && (width >= 1200. || (show_spotlight && following.len() == 1 && width >= 860.));
+        let rail_width = if !split {
+            width
+        } else if show_spotlight {
+            match following.len() {
+                1 => (width * 0.31).min(390.),
+                2 => (width * 0.42).min(620.),
+                _ => (width * 0.49).floor(),
+            }
+        } else {
+            width - (width * 0.53).floor() - 24.
+        };
+        let left = if split {
+            width - rail_width - 24.
+        } else {
+            width
+        };
+        let list_width = if show_spotlight { width } else { left };
+        let slots = if compact {
+            1
+        } else if show_spotlight && split {
+            following.len()
+        } else {
+            UPCOMING_EPISODES
+        };
+        let card_width = (rail_width + gap) / slots as f32 - gap;
         let mut rows = div()
             .id("series-rows")
             .track_scroll(&self.state.series_rows)
@@ -1416,6 +1451,7 @@ impl Library {
                     .child(
                         div()
                             .flex()
+                            .when(show_spotlight && split, |d| d.flex_auto().items_stretch())
                             .gap(px(gap))
                             .when(compact, |d| d.flex_col())
                             .children(following.iter().enumerate().map(|(i, ep)| {
@@ -1424,7 +1460,21 @@ impl Library {
                     )
             });
         let layout = div().w(px(width)).flex().items_start().gap(px(24.));
-        let layout = if split {
+        let layout = if show_spotlight {
+            let banner = self.episode_spotlight(other.map(|(_, ep)| ep), left, cx);
+            let pair = layout
+                .items_stretch()
+                .when(!split, |d| d.flex_col())
+                .child(banner)
+                .children(rail);
+            div()
+                .w(px(width))
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(pair)
+                .child(rows)
+        } else if split {
             layout.child(rows).children(rail)
         } else {
             layout.flex_col().children(rail).child(rows)
@@ -1496,9 +1546,6 @@ impl Library {
                     .child(self.season_selector(item, season, inline, cx))
                     .children(progress),
             )
-            .when(other.is_some() || placeholder, |d| {
-                d.child(self.episode_spotlight(other.map(|(_, ep)| ep), width, cx))
-            })
             .child(layout)
             .child(facts)
             .child(

@@ -36,6 +36,8 @@ Desktop profiles store `AppearancePreferences::adaptive_light` and `live_backdro
 
 Discover Featured returns Movie or Series records. Continuations can promote a series when its parent is available on the same account. Render and open that returned title. Use the separate Continue Watching shelf for episode playback and resume position.
 
+For a series or season, `Server::card_formats` collects `jellyfin::formats::EpisodeFormat` groups during the existing file scan. Each entry in `Formats::episode_formats()` pairs one resolution, range and codec combination with its set of season and episode numbers. A missing field is unknown. Multiple editions can put the same episode in more than one group. Hosts can check `has_unnumbered_episodes()` and use `merge_episode` with one file at a time for offline summaries. The shared desktop UI groups the numbers for display. Other clients can keep using the summary labels without adopting the breakdown.
+
 For a Jellyfin collection, call `Server::collection_lineup` on the owning account. It reads all pages of direct members and sorts by premiere date, with a release-year fallback and undated entries last. Returned items include their account and user data. Each client decides how to display the lineup or build a queue from it.
 
 To check reachability after restoring a profile, use `Server::libraries_with_timeout` on a worker and pass its error to `jellyfin::failure::classify`. A transport failure before an HTTP status is a `Connection` failure, including when the peer closes the socket after accepting the request. Hosts can use that result to open their offline library. Handle `Unauthorized` and `Forbidden` as account or permission errors.

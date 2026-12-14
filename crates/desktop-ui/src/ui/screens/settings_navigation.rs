@@ -18,6 +18,8 @@ struct SettingsLocation {
 
 pub(in crate::ui) struct SettingsOverlay {
     pub(super) page: SettingsPage,
+    pub(super) compare_off: bool,
+    pub(super) preview_started: Option<std::time::Instant>,
     pub(in crate::ui) scroll: ScrollHandle,
     pub(in crate::ui) sidebar_scroll: ScrollHandle,
     pub(super) focus: FocusHandle,
@@ -239,6 +241,8 @@ impl Library {
                 focus,
             });
             overlay.page = page;
+            overlay.compare_off = false;
+            overlay.preview_started = None;
             overlay.focus.focus(w, cx);
         } else {
             let focus = cx.focus_handle();
@@ -246,6 +250,8 @@ impl Library {
             nav.scope(page.sidebar_target().into(), cx).focus(w, cx);
             self.settings_overlay = Some(SettingsOverlay {
                 page,
+                compare_off: false,
+                preview_started: None,
                 scroll: ScrollHandle::new(),
                 sidebar_scroll: ScrollHandle::new(),
                 focus,

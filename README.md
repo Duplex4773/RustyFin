@@ -23,7 +23,7 @@ On Linux, RustyFin prefers direct Wayland presentation on compatible systems whe
 
 On Windows and Linux, sign in at both Jellyfin addresses with the same user to access saved episodes on either connection. For downloads made before address linking, open the library once at the original address after upgrading.
 
-On desktop, **Settings → Appearance** lets you choose the strength of adaptive lighting and live backdrop highlights separately. Both are off by default. [Desktop appearance options](crates/desktop-ui/README.md#discover-and-details-appearance)
+On desktop, **Settings → Appearance** lets you choose the strength of adaptive lighting and live backdrop highlights separately. Both are off by default. Compare the selected effects with Off or preview motion on the sample artwork. [Desktop appearance options](crates/desktop-ui/README.md#discover-and-details-appearance)
 
 Windows and Linux share the [GPUI desktop UI](crates/desktop-ui/README.md). The [Rust core](crates/core/README.md) provides the catalog, Discover feed state, account routing, offline state and playback session rules. The [shared libmpv client](crates/mpv/README.md) handles embedded track selection, render bindings and shader diagnostics. Each host owns its display, audio devices, credentials and playback surface.
 

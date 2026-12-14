@@ -209,6 +209,66 @@ pub(super) fn paint_progress(picture: Bounds<Pixels>, progress: f32, accent: Rgb
     );
 }
 
+// Keep a stable palette per title. Only use this after a miss, never in
+// place of a loading preview, saved cover or spoiler mask.
+fn poster_palette(title: &str) -> (u32, u32) {
+    let colours = [
+        (0x25445c, 0x185153),
+        (0x573529, 0x814327),
+        (0x383359, 0x564061),
+        (0x25463b, 0x21505a),
+        (0x4e273b, 0x733b44),
+    ];
+    let seed = title
+        .bytes()
+        .fold(0u32, |v, b| v.wrapping_mul(31).wrapping_add(b as u32));
+    colours[seed as usize % colours.len()]
+}
+
+pub(super) fn title_cover(item: &Item, width: f32, height: f32) -> Div {
+    let (top, bottom) = poster_palette(&item.name);
+    let size = (width * 0.128).clamp(13., 30.).min(height * 0.145);
+    let lines = if height > width { 4 } else { 2 };
+    div()
+        .w_full()
+        .h(px(height))
+        .overflow_hidden()
+        .rounded(px(8.))
+        .bg(linear_gradient(
+            145.,
+            linear_color_stop(rgb(top), 0.),
+            linear_color_stop(rgb(0x091019), 1.),
+        ))
+        .relative()
+        .child(coat(155., bottom << 8, bottom << 8 | 0xe8, 0.43, 1.).rounded(px(8.)))
+        .child(
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .px(px(width * 0.08))
+                .gap_2()
+                .child(
+                    title(item.name.clone(), size)
+                        .text_center()
+                        .max_w_full()
+                        .line_height(px(size * 1.2))
+                        .line_clamp(lines)
+                        .text_ellipsis(),
+                )
+                .when_some(
+                    item.production_year.filter(|_| height >= 135.),
+                    |d, year| {
+                        d.child(div().w(px(width * 0.18)).h(px(1.)).bg(rgba(0xffffff88)))
+                            .child(metadata_label(year.to_string(), 12., BODY))
+                    },
+                ),
+        )
+}
+
 impl Library {
     pub(super) fn catalog_face(
         &self,
@@ -223,6 +283,7 @@ impl Library {
         let key = item.art(poster);
         let preview = self.artwork.preview(key.as_ref());
         let highlight = preview.map_or(accent, |p| p.tint);
+        let absent = key.as_ref().is_none_or(|k| self.artwork.failed(k));
         let art = self.artwork.get(key);
         let ready = art.is_some();
         let saved_art = (art.is_none() && self.owns_download_scope(item))
@@ -267,13 +328,14 @@ impl Library {
         let playable = item.playable() && available;
         let resume = item.position() > 0;
         let mut overlay = div().absolute().top_0().left_0();
-        if missing && preview.is_none() {
-            overlay = overlay
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(VIDEO, 23.).text_color(rgb(MUTED)));
-        }
+        let fallback =
+            (missing && absent && preview.is_none() && item.kind != "Episode").then(|| {
+                title_cover(item, width, height.into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+            });
+        let has_fallback = fallback.is_some();
         if watched {
             overlay = overlay.child(
                 div()
@@ -356,7 +418,7 @@ impl Library {
                                             0,
                                             false,
                                         );
-                                    } else if !has_saved_art {
+                                    } else if !has_saved_art && !has_fallback {
                                         w.paint_quad(
                                             fill(picture, rgb(SURFACE)).corner_radii(px(8.)),
                                         );
@@ -433,6 +495,7 @@ impl Library {
                                     .object_fit(ObjectFit::Cover),
                             )
                         })
+                        .children(fallback)
                         .child(paint)
                         .when(t > 0., |d| {
                             d.child(face_motion::rim(t, selected, highlight).h(height).shadow(

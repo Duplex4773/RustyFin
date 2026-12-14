@@ -3075,10 +3075,11 @@ impl Library {
                                 (selected + 1).min(max)
                             };
                             let shelf = &self.shelf_scroll[r];
-                            let layout = home::ShelfLayout::new(
+                            let layout = home::ShelfLayout::for_items(
                                 self.shelves[r].kind,
                                 f32::from(window.viewport_size().width)
                                     - 2. * crate::ui::theme::CONTENT_GUTTER,
+                                max + 1,
                             );
                             shelf.set_offset(point(
                                 layout.reveal(self.state.selection, shelf.offset().x),

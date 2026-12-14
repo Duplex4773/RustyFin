@@ -158,7 +158,8 @@ impl Library {
         }
         self.shelves.first().is_some_and(|shelf| {
             let width = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;
-            let columns = home::ShelfLayout::new(shelf.kind, width).columns;
+            let columns =
+                home::ShelfLayout::for_items(shelf.kind, width, shelf.items.len()).columns;
             shelf
                 .items
                 .iter()
@@ -187,10 +188,12 @@ impl Library {
             .gap_1()
             .flex_none()
             .child(self.customise_home_button(cx))
-            .child(
-                self.page_button(artwork_control(glyph_button("Refresh Home", REFRESH)), cx)
-                    .on_click(cx.listener(|s, _, w, cx| s.refresh(w, cx))),
-            )
+            .when(!self.is_offline(None), |d| {
+                d.child(
+                    self.page_button(artwork_control(glyph_button("Refresh Home", REFRESH)), cx)
+                        .on_click(cx.listener(|s, _, w, cx| s.refresh(w, cx))),
+                )
+            })
     }
 
     fn customise_home_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -786,7 +789,7 @@ impl Library {
             } else if offline && self.shelves.is_empty() {
                 "No Discover titles have been saved yet."
             } else if offline {
-                "Showing saved Discover titles."
+                "Offline · Showing saved Discover titles."
             } else if self.shelves.is_empty() {
                 "Couldn't load Home from the connected servers."
             } else {
@@ -821,10 +824,14 @@ impl Library {
                 .when(self.home.loading(), |d| {
                     d.child(label("Retrying…", 14., MUTED))
                 })
-                .child(
-                    pill("home-downloads", "Open Downloads", None, false)
-                        .on_click(cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx))),
-                );
+                .when(offline, |d| d.child(switch_server_action(cx)))
+                .when(!offline || self.downloads.has_ready_titles(), |d| {
+                    d.child(
+                        pill("home-downloads", "Open Downloads", None, false).on_click(
+                            cx.listener(|s, _, w, cx| s.navigate(Screen::Downloads, w, cx)),
+                        ),
+                    )
+                });
             let notice = if self.shelves.is_empty() && self.featured.is_empty() {
                 let heading = if self.offline.sign_in_required {
                     "Sign in to reconnect"
@@ -923,7 +930,8 @@ impl Library {
                 continue;
             }
             let continued = shelf.kind == ShelfKind::Continue;
-            let layout = crate::ui::home::ShelfLayout::new(shelf.kind, available);
+            let layout =
+                crate::ui::home::ShelfLayout::for_items(shelf.kind, available, shelf.items.len());
             let width = layout.width;
             let columns = layout.columns as f32;
             let handle = &self.shelf_scroll[row];
@@ -998,9 +1006,15 @@ impl Library {
                     animate && matches!(item.kind.as_str(), "Movie" | "Series"),
                     |card| {
                         card.relative().child(
-                            self.state
-                                .cover_anchors
-                                .measure(origin, px((width * 1.5).round())),
+                            self.state.cover_anchors.measure(
+                                origin,
+                                px((if continued {
+                                    home::ShelfLayout::continue_art_width(width) * 9. / 16.
+                                } else {
+                                    width * 1.5
+                                })
+                                .round()),
+                            ),
                         )
                     },
                 );

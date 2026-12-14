@@ -76,6 +76,10 @@ impl Downloads {
         self.scan.files.get(key).copied()
     }
 
+    pub fn has_ready_titles(&self) -> bool {
+        !self.scan.titles.is_empty()
+    }
+
     pub fn saved_formats(&self, item: &Item) -> Option<Formats> {
         self.scan.formats.get(&item.id).cloned()
     }
@@ -810,7 +814,7 @@ fn scan_downloads(records: &[Download], profile: &Path) -> DownloadScan {
         scan.formats
             .entry(group.clone())
             .or_default()
-            .merge(copy_formats(record));
+            .merge_episode(&record.item, copy_formats(record));
         if !seen.insert(&record.item.id) {
             continue;
         }
@@ -924,7 +928,9 @@ mod tests {
             record("one", "Episode", Some("series")),
             record("two", "Episode", Some("series")),
         ];
-        for (download, height) in records.iter_mut().zip([2160, 1080]) {
+        for (download, (height, number)) in records.iter_mut().zip([(2160, 1), (1080, 2)]) {
+            download.item.parent_index_number = Some(1);
+            download.item.index_number = Some(number);
             download.source.media_streams = Some(
                 serde_json::from_value(serde_json::json!([{
                     "Type":"Video", "Codec":"hevc", "Height":height, "VideoRange":"HDR10"
@@ -940,7 +946,13 @@ mod tests {
             ["4K", "HDR10", "HEVC"]
         );
         fs::write(records[1].dir(profile).join("original"), [0; 4]).unwrap();
-        assert!(scan_downloads(&records, profile).formats["series"].mixed());
+        let scan = scan_downloads(&records, profile);
+        let series = &scan.formats["series"];
+        assert!(series.mixed());
+        assert_eq!(series.episode_formats().count(), 2);
+        assert!(series.episode_formats().any(
+            |(f, n)| f.resolution.as_deref() == Some("1080p") && n.iter().copied().eq([(1, 2)])
+        ));
     }
 
     #[test]

@@ -385,7 +385,11 @@ impl Library {
                     {
                         continue;
                     }
-                    let layout = super::home::ShelfLayout::new(shelf.kind, available);
+                    let layout = super::home::ShelfLayout::for_items(
+                        shelf.kind,
+                        available,
+                        shelf.items.len(),
+                    );
                     let visible = layout.range(scroll.offset().x, shelf.items.len());
                     plan.extend(
                         shelf.items[visible]

@@ -2,6 +2,13 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.137 - 2026-12-14
+
+- Keep the series resume point visible when browsing another season. Show its opener beside Up next on wide screens, with the episode list below.
+- Give short Continue Watching rows room for title and resume details. Fit the last card when a shelf only just overflows.
+- Use a title and year when a poster is missing. Open **Mixed formats** on a series to see which episodes share each reported format.
+- Compare artwork effects with Off and preview motion in Appearance. Offer Reconnect or Switch server when the offline library is empty.
+
 ## 0.1.136 - 2026-12-14
 
 - Choose **Adaptive light** and **Live backdrops** independently in Appearance. Both start off and offer Subtle, Vivid and Bold strengths. Reduce motion keeps backdrops still.

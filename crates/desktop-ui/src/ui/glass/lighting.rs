@@ -3,6 +3,8 @@ use super::*;
 use crate::preferences::{AppearancePreferences, ArtworkEffect};
 use std::time::Duration;
 
+const LIGHT_SPEED: f32 = 0.37;
+
 pub(super) fn strength(level: ArtworkEffect) -> f32 {
     match level {
         ArtworkEffect::Off => 0.,
@@ -42,7 +44,7 @@ impl Lighting {
         if active && let Some(last) = self.last {
             // Never catch up for time spent minimised, decoding or navigating.
             let dt = now.duration_since(last).as_secs_f32().min(0.08);
-            self.phase = (self.phase + dt * 0.37) % std::f32::consts::TAU;
+            self.phase = (self.phase + dt * LIGHT_SPEED) % std::f32::consts::TAU;
         }
         self.last = active.then_some(now);
     }
@@ -197,6 +199,10 @@ impl EdgeLight {
             size.width.0 as usize,
             size.height.0 as usize,
         );
+        Self::from_frames(rim, highlight)
+    }
+
+    fn from_frames(rim: image::RgbaImage, highlight: Option<image::RgbaImage>) -> Self {
         let texture = |pixels| Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
         Self {
             spill: texture(image::imageops::flip_vertical(&rim)),
@@ -216,13 +222,28 @@ impl EdgeLight {
 
 impl ArtworkGlass {
     pub(in crate::ui) fn edge_light(&self, shelf: bool) -> Option<Div> {
-        let light = &self.lighting;
+        self.light_layer(shelf, &self.lighting, false)
+    }
+
+    /// The sample uses the banner textures with an independent clock. Never
+    /// advance the suspended page or mutate the saved strengths to compare.
+    pub(in crate::ui) fn preview_light(
+        &self,
+        prefs: AppearancePreferences,
+        elapsed: Duration,
+    ) -> Option<Div> {
+        let mut light = Lighting::default();
+        light.tick(prefs, false, Instant::now());
+        light.phase = (elapsed.as_secs_f32() * LIGHT_SPEED).min(std::f32::consts::TAU);
+        self.light_layer(false, &light, true)
+    }
+
+    fn light_layer(&self, shelf: bool, light: &Lighting, preview: bool) -> Option<Div> {
         if light.adaptive == 0. && (shelf || light.live == 0.) {
             return None;
         }
         let mut layer = div().absolute().inset_0().overflow_hidden();
-        for (art, weight) in self.visible_layers() {
-            let Some(edge) = &art.edge else { continue };
+        let paint = |mut layer: Div, edge: &EdgeLight, weight: f32| {
             if light.adaptive > 0. {
                 let rim = if shelf { &edge.spill } else { &edge.rim };
                 layer = layer.child(padded_image(rim.clone()).opacity(weight * light.adaptive));
@@ -245,6 +266,33 @@ impl ArtworkGlass {
                         .opacity(weight * light.live * pulse),
                 );
             }
+            layer
+        };
+        let mut sampled = false;
+        for (art, weight) in self.visible_layers() {
+            if let Some(edge) = &art.edge {
+                layer = paint(layer, edge, weight);
+                sampled = true;
+            }
+        }
+        if preview && !sampled {
+            // Settings also opens from bare pages without a decoded banner.
+            static SAMPLE: OnceLock<EdgeLight> = OnceLock::new();
+            let edge = SAMPLE.get_or_init(|| {
+                let gradient = image::RgbaImage::from_fn(36, 18, |x, y| {
+                    let c = if x < 18 {
+                        [121, 92, 52]
+                    } else {
+                        [80, 128, 215]
+                    };
+                    let a = 1. - (x as f32 - 27.).hypot(y as f32 - 8.) / 42.;
+                    let [b, g, r] = c.map(|v| (v as f32 * a) as u8);
+                    image::Rgba([b, g, r, 255])
+                });
+                let (rim, highlight) = frames(&gradient, 36, 18);
+                EdgeLight::from_frames(rim, highlight)
+            });
+            layer = paint(layer, edge, 1.);
         }
         Some(layer)
     }
