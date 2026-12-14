@@ -226,6 +226,9 @@ impl Library {
                         s.start_catalog_cache(w, cx);
                         if was_offline {
                             s.offline.home_job = None;
+                            // Discard failed summaries and late requests from before
+                            // the outage, just as a manual library refresh would.
+                            s.formats.clear();
                             s.artwork.clear(w, cx);
                             s.state.wall.invalidate();
                             s.reset_home_cache();

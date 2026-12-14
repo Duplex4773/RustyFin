@@ -81,6 +81,11 @@ impl Library {
         };
         let mut requests = Vec::new();
         for item in items {
+            // A failed summary is cached until refresh. Don't request one
+            // from a known offline owner while browsing the saved catalogue.
+            if self.is_offline(Some(item)) {
+                continue;
+            }
             let Some(request) = self.formats.cache.begin(item) else {
                 continue;
             };
