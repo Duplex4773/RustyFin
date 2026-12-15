@@ -1,5 +1,6 @@
 use super::{BridgeError, Client, Profile, Title, TitleKey, action, failure};
 use anyhow::{Context, Result};
+use super::presentation::{BackgroundStyle, LightLevel};
 use rustyfin_core::{
     jellyfin::{
         CredentialStore, Item, Server, ShelfKind,
@@ -415,6 +416,14 @@ pub struct ShelfOption {
 
 #[derive(uniffi::Record)]
 pub struct PhoneSettings {
+    pub background: BackgroundStyle,
+    pub adaptive_light: LightLevel,
+    pub live_backdrops: LightLevel,
+    pub reduce_motion: bool,
+    pub technical_badges: bool,
+    pub show_ratings: bool,
+    pub show_logos: bool,
+    pub collection_spotlight: bool,
     pub rotate_featured: bool,
     pub search_all: bool,
     pub autoplay: bool,
@@ -434,6 +443,14 @@ pub struct PhoneSettings {
 impl From<Preferences> for PhoneSettings {
     fn from(prefs: Preferences) -> Self {
         Self {
+            background: prefs.home.featured.background.into(),
+            adaptive_light: prefs.appearance.adaptive_light.into(),
+            live_backdrops: prefs.appearance.live_backdrops.into(),
+            reduce_motion: prefs.appearance.reduce_motion,
+            technical_badges: prefs.appearance.show_technical_badges,
+            show_ratings: prefs.appearance.show_rating_badges,
+            show_logos: prefs.appearance.show_title_logos,
+            collection_spotlight: prefs.appearance.collection_spotlight,
             rotate_featured: prefs.rotate,
             search_all: prefs.all_servers,
             autoplay: prefs.autoplay,
@@ -472,6 +489,14 @@ impl From<Preferences> for PhoneSettings {
 
 #[derive(uniffi::Enum)]
 pub enum SettingsChange {
+    Background { style: BackgroundStyle },
+    AdaptiveLight { level: LightLevel },
+    LiveBackdrops { level: LightLevel },
+    ReduceMotion { enabled: bool },
+    TechnicalBadges { enabled: bool },
+    ShowRatings { enabled: bool },
+    ShowLogos { enabled: bool },
+    CollectionSpotlight { enabled: bool },
     RotateFeatured { enabled: bool },
     SearchAll { enabled: bool },
     Autoplay { enabled: bool },
@@ -522,6 +547,14 @@ impl Client {
                 let _write = self.preferences_write.lock().unwrap();
                 let mut prefs = load_preferences(&profile)?;
                 match change {
+                    SettingsChange::Background { style } => prefs.home.featured.background = style.into(),
+                    SettingsChange::AdaptiveLight { level } => prefs.appearance.adaptive_light = level.into(),
+                    SettingsChange::LiveBackdrops { level } => prefs.appearance.live_backdrops = level.into(),
+                    SettingsChange::ReduceMotion { enabled } => prefs.appearance.reduce_motion = enabled,
+                    SettingsChange::TechnicalBadges { enabled } => prefs.appearance.show_technical_badges = enabled,
+                    SettingsChange::ShowRatings { enabled } => prefs.appearance.show_rating_badges = enabled,
+                    SettingsChange::ShowLogos { enabled } => prefs.appearance.show_title_logos = enabled,
+                    SettingsChange::CollectionSpotlight { enabled } => prefs.appearance.collection_spotlight = enabled,
                     SettingsChange::RotateFeatured { enabled } => prefs.rotate = enabled,
                     SettingsChange::SearchAll { enabled } => prefs.all_servers = enabled,
                     SettingsChange::Autoplay { enabled } => prefs.autoplay = enabled,

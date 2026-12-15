@@ -2,6 +2,6 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/rustyfin_background" />
     <foreground>
-        <inset android:drawable="@drawable/rustyfin_mark" android:inset="22dp" />
+        <inset android:drawable="@drawable/rustyfin_mark" android:inset="27dp" />
     </foreground>
 </adaptive-icon>

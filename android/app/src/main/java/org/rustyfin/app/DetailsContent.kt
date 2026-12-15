@@ -11,7 +11,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +48,7 @@ internal fun runtimeLabel(seconds: Double): String {
 private fun countLabel(count: Int, singular: String, plural: String): String =
     if (count == 1) "1 $singular" else "$count $plural"
 
-private fun Details.metadata(): List<String> = buildList {
+private fun Details.metadata(model: PhoneModel): List<String> = buildList {
     val collection = title.kind == "BoxSet"
     val series = title.kind == "Series"
     add(when (title.kind) {
@@ -58,7 +57,7 @@ private fun Details.metadata(): List<String> = buildList {
         "MusicVideo" -> "Music video"
         else -> title.kind
     })
-    title.year?.let { add(it.toString()) }
+    title.yearRating(model)?.let(::add)
     officialRating?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
     when {
         series -> {
@@ -84,21 +83,15 @@ private fun Details.metadata(): List<String> = buildList {
 internal fun DetailsHeader(model: PhoneModel, details: Details) {
     val title = details.title
     val art = details.backdrop?.takeUnless { it.maskPreview(details.hideUnwatchedPreviews) }
-    val fallback = Secondary.toArgb()
-    val artwork by produceState<Pair<Bitmap, org.rustyfin.bridge.DetailsPalette?>?>(null, art?.key, details.offline, fallback) {
-        value = null
-        val bitmap = art?.let { model.poster(it, wide = true, localOnly = details.offline) }
-        value = bitmap?.let { it to model.artworkPalette(it, fallback) }
-    }
-    val palette = artwork?.second
     val theme = model.detailBackdropGeneration.takeUnless { details.offline || model.cast.routeSelected }
-    val image = artwork?.first.takeIf { art != null }
+    val image = if (theme == null) rememberArt(model, art, true, details.offline) else null
+    val palette = rememberPalette(model, image)
     val copy = details.downloads.firstOrNull { it.ready } ?: model.downloadedCopy(title)
     val largeText = LocalDensity.current.fontScale >= 1.5f
     val artworkHero = (largeText || title.kind in listOf("Movie", "BoxSet", "Episode", "Series")) && image != null
     val metadata: @Composable () -> Unit = {
         Text(title.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
-        val summary = details.metadata().joinToString(" · ")
+        val summary = details.metadata(model).joinToString(" · ")
         if (palette == null) {
             Text(summary, color = Secondary, style = MaterialTheme.typography.bodyMedium)
         } else {
@@ -118,11 +111,11 @@ internal fun DetailsHeader(model: PhoneModel, details: Details) {
     if (artworkHero || theme != null) {
         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).heightIn(min = 248.dp)) {
             if (theme != null) DetailThemeBackdrop(model, theme, Modifier.matchParentSize())
-            else image?.let { Image(it.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
-            val tint = palette?.let { Color(it.surfaceArgb.toInt()) } ?: Canvas
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-                0f to Color.Transparent, .48f to tint.copy(alpha = .45f), 1f to Canvas.copy(alpha = .98f))))
-            Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 16.dp, top = 68.dp, bottom = 12.dp),
+            else CinemaBackdrop(image, palette, model.destinations.settings, Modifier.matchParentSize(), motionAllowed(model))
+            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .background(Brush.verticalGradient(0f to Color.Transparent, .33f to Color.Black.copy(alpha = .63f),
+                    1f to Canvas.copy(alpha = .94f)))
+                .padding(start = 16.dp, end = 16.dp, top = 94.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) { metadata() }
         }
     } else {
@@ -203,7 +196,8 @@ internal fun SeasonPicker(model: PhoneModel, seasons: List<Title>, current: Titl
                     Poster(model, season, wide = !season.hasArtwork, localOnly = offline,
                         modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f))
                 } else Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(Raised), contentAlignment = Alignment.Center) {
-                    season.indexNumber?.let { Text(it.toString(), style = MaterialTheme.typography.headlineMedium, color = Secondary) }
+                    Text(listOfNotNull(season.name, season.year?.toString()).joinToString(" · "),
+                        Modifier.padding(6.dp), style = MaterialTheme.typography.bodyMedium, color = Secondary)
                 }
                 Text(season.name, Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall)
             }
@@ -234,16 +228,6 @@ internal fun NextEpisode(model: PhoneModel, details: Details, next: Title) {
                     DetailsProgress(next.runtimeSeconds, next.resumeSeconds, next.episodeProgress)
                 else next.runtimeSeconds?.let { Text(runtimeLabel(it), color = Secondary) }
                 LightButton(label, enabled = !model.busy) { model.playSeriesEpisode(next) }
-                if (details.following.isNotEmpty()) {
-                    Text("Following episodes", style = MaterialTheme.typography.labelLarge, color = Secondary)
-                    details.following.forEach { episode ->
-                        TextButton(onClick = { model.open(episode) }, enabled = !model.busy) {
-                            Text(listOfNotNull(episode.episodeNumber(),
-                                episode.name.takeUnless { episode.maskPreview(details.hideUnwatchedPreviews) })
-                                .joinToString(" · ").ifEmpty { "Episode" })
-                        }
-                    }
-                }
             }
         }
     }
@@ -259,7 +243,7 @@ internal fun DetailsProgress(runtime: Double?, position: Double, episodeFraction
         val minutesLeft = kotlin.math.ceil((runtime - position.coerceAtMost(runtime)) / 60).toLong()
         Text("$minutesLeft min left", color = Secondary, style = MaterialTheme.typography.bodySmall)
     }
-    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(4.dp))
+    ProgressLine(progress)
 }
 
 @Composable
@@ -337,9 +321,11 @@ internal fun DetailsChildRow(
     offline: Boolean,
     availability: String?,
     hidePreview: Boolean = false,
+    tint: Color? = null,
 ) {
     Surface(
-        color = Panel, shape = RoundedCornerShape(8.dp), onClick = { model.open(child) },
+        color = tint?.let { androidx.compose.ui.graphics.lerp(Panel, it, .14f) } ?: Panel,
+        shape = RoundedCornerShape(8.dp), onClick = { model.open(child) },
         enabled = !model.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         val stacked = LocalDensity.current.fontScale >= 1.5f
@@ -366,6 +352,13 @@ internal fun DetailsChildRow(
                 child.resumeSeconds.takeIf { it > 0 && !child.watched && child.runtimeSeconds == null }?.let { "${clock(it)} watched" },
             )
             if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), color = Secondary, style = MaterialTheme.typography.bodySmall)
+            if (!hidePreview && child.kind == "Episode") {
+                child.synopsis?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = Secondary,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                FormatBadge(model, child, local = offline)
+            }
             if (!child.watched) DetailsProgress(child.runtimeSeconds, child.resumeSeconds,
                 child.episodeProgress.takeIf { child.kind == "Episode" })
             if (availability != null || download != null) AvailabilityTag(download != null)
@@ -378,5 +371,65 @@ internal fun DetailsChildRow(
             artwork()
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { caption() }
         }
+    }
+}
+
+@Composable
+internal fun SeasonHighlights(model: PhoneModel, details: Details, season: Title?, episodes: List<Title>,
+    local: Boolean, tint: Color?) {
+    val next = details.nextEpisode
+    val index = episodes.indexOfFirst { it.key == next?.key }
+    val opener = episodes.first()
+    val preview = season != null && index < 0 && next != null
+    val start = if (preview) 1 else (index + 1).coerceAtLeast(0)
+    val upcoming = when {
+        index >= 0 && details.following.isNotEmpty() -> details.following.take(3)
+        else -> episodes.drop(start).take(3)
+    }
+    val surface = tint?.let { androidx.compose.ui.graphics.lerp(Panel, it, .22f) } ?: Panel
+    val size = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val watched = episodes.count { it.watched }
+        Text("Season progress · $watched of ${episodes.size} watched", style = MaterialTheme.typography.labelLarge)
+        ProgressLine(episodes.map { if (it.watched) 1f else it.episodeProgress }.average().toFloat())
+        if (preview) {
+            Surface(color = surface, shape = MaterialTheme.shapes.medium) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Season opener", color = Secondary, style = MaterialTheme.typography.labelLarge)
+                    if (!opener.maskPreview(details.hideUnwatchedPreviews)) {
+                        if (opener.hasBackdrop) Poster(model, opener, true, Modifier.fillMaxWidth().aspectRatio(2.6f), localOnly = local)
+                        Text(opener.name, style = MaterialTheme.typography.titleMedium)
+                    }
+                    val copy = model.downloadedCopy(opener)
+                    TextButton(onClick = {
+                        if (local && copy != null) model.playDownload(copy) else model.playSeriesEpisode(opener)
+                    }, enabled = !model.busy && (!local || copy != null)) {
+                        Text("Play ${opener.episodeNumber() ?: "season opener"} instead")
+                    }
+                }
+            }
+        }
+        if (upcoming.isNotEmpty()) {
+            Text("Up next", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            key(season?.key) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(upcoming, key = { it.key.id }) { episode ->
+                        val masked = episode.maskPreview(details.hideUnwatchedPreviews)
+                        Surface(color = surface, shape = MaterialTheme.shapes.medium, enabled = !model.busy,
+                            modifier = Modifier.width((size.dp - 52.dp).coerceAtMost(
+                                if (LocalDensity.current.fontScale > 1.3f) 242.dp else 174.dp)),
+                            onClick = { model.open(episode) }) {
+                            Column(Modifier.heightIn(min = 56.dp)) {
+                                if (!masked && episode.hasBackdrop) Poster(model, episode, true, localOnly = local)
+                                Text(listOfNotNull(episode.episodeNumber(), episode.name.takeUnless { masked })
+                                    .joinToString(" · "), Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text("All episodes", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
     }
 }

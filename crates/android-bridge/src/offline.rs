@@ -59,6 +59,7 @@ pub struct SavedDownload {
     pub pinned: bool,
     pub resume_seconds: f64,
     pub quality: String,
+    pub format: super::presentation::VideoFormat,
     pub codec: Option<DownloadCodec>,
     pub edition: Option<String>,
     pub series_id: Option<String>,
@@ -337,6 +338,7 @@ impl Client {
                     automatic: download.automatic(),
                     pinned: download.pinned(),
                     quality: download.quality.label().into(),
+                    format: super::presentation::saved_format(&download),
                     codec: download.transcode_codec().map(Into::into),
                     edition: download.source.name,
                 })

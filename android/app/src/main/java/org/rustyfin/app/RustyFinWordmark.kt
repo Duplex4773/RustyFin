@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -26,7 +27,7 @@ internal fun RustyFinWordmark(modifier: Modifier = Modifier) {
     }
     val image = brand
     if (image != null) {
-        Image(image.asImageBitmap(), "RustyFin", modifier)
+        Image(image.asImageBitmap(), "RustyFin", modifier, contentScale = ContentScale.Fit)
     } else {
         Text("RustyFin", modifier, color = Color.White, style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold)

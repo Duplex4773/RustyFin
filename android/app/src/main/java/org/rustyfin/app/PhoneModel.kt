@@ -128,7 +128,42 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     @Volatile private var detailTheme: ThemePlayback? = null
     private var detailThemeGeneration = 0
     private var detailThemeHasSong = false
-    private var active = false
+    private var active by mutableStateOf(false)
+    val inForeground get() = active
+    private val cardIo = Dispatchers.IO.limitedParallelism(3)
+    private val summaries = android.util.LruCache<TitleKey, org.rustyfin.bridge.CardSummary>(96)
+    var artworkRevision by mutableStateOf(0)
+        private set
+    private data class ArtKey(val key: TitleKey, val kind: String)
+    private val artwork = object : android.util.LruCache<ArtKey, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: ArtKey, value: Bitmap) = value.allocationByteCount
+    }
+
+    private fun refreshCards() {
+        artworkRevision++
+        summaries.evictAll()
+        artwork.evictAll()
+    }
+
+    suspend fun summary(title: Title, local: Boolean): org.rustyfin.bridge.CardSummary? {
+        val revision = artworkRevision
+        if (!local) summaries.get(title.key)?.let { return it }
+        val result = withContext(cardIo) { client.cardSummary(title.key, local) }
+        if (!local && revision == artworkRevision && result != null) summaries.put(title.key, result)
+        return result
+    }
+
+    fun reconnect() {
+        val origin = libraryProfile?.key ?: return
+        lastConnectionProbe.remove(origin)
+        viewModelScope.launch {
+            refreshLibraryConnection()
+            if (libraryProfile?.key == origin && libraryOffline) {
+                error = if (libraryNeedsSignIn) "Sign in again to reconnect." else "Still offline. Check your connection and try again."
+            }
+        }
+    }
+
     private var hasAudioFocus = false
     private val audio = app.getSystemService(AudioManager::class.java)
     private val audioFocus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -146,6 +181,13 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     private var pairing: Job? = null
     private var pairingAttempt = 0uL
     private val detailParents = ArrayDeque<Details>()
+    // Selection belongs to an open Details entry. Keep it while another title is
+    // on top and while the Activity is replaced, but discard it when leaving.
+    private val selectedChildren = androidx.compose.runtime.mutableStateMapOf<TitleKey, String>()
+    fun selectedChild(parent: TitleKey) = selectedChildren[parent]
+    fun selectChild(parent: TitleKey, child: Title) {
+        if (child.key.origin == parent.origin) selectedChildren[parent] = child.key.id
+    }
     val detailDepth: Int get() = detailParents.size
     private var libraryGeneration = 0
     private var openedFrom: GridAnchor? = null
@@ -383,6 +425,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         val changed = libraryProfile?.key != owner.key
         libraryProfile = owner
         if (changed) {
+            refreshCards()
             connectionGeneration++
             lastConnectionProbe.remove(owner.key)
             libraryGeneration++
@@ -391,6 +434,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             destinations.profileChanged()
         } else {
             destinations.invalidateHome()
+            if (destinations.settings == null) destinations.loadSettings()
         }
         downloadLibrary = DownloadLibrarySnapshot(emptyList(), emptyList())
         openedFrom = null
@@ -426,6 +470,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             profile = null
             profiles = emptyList()
             libraryProfile = null
+            refreshCards()
             destinations.reset()
             destination = BrowserDestination.HOME
             tab = HomeTab.DISCOVER
@@ -441,6 +486,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             titles = emptyList()
             total = 0
             detailParents.clear()
+            selectedChildren.clear()
         }
     }
 
@@ -514,6 +560,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
 
     fun loadLibrary(more: Boolean = false, retry: Boolean = false) {
         if (profile == null || more && (loadingLibrary || titles.size >= total)) return
+        if (retry) refreshCards()
         val generation = ++libraryGeneration
         val chosen = library
         val origin = libraryProfile?.key
@@ -549,9 +596,18 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         }
     }
 
-    suspend fun poster(title: Title, wide: Boolean = false, localOnly: Boolean = false): Bitmap? = withContext(Dispatchers.IO) {
-        if (!title.hasArtwork && !(wide && title.hasBackdrop)) return@withContext null
-        client.artwork(title.key, wide && title.hasBackdrop, localOnly)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    suspend fun poster(title: Title, wide: Boolean = false, localOnly: Boolean = false, logo: Boolean = false): Bitmap? {
+        val backdrop = wide && title.hasBackdrop
+        if (if (logo) !title.hasLogo else !title.hasArtwork && !backdrop) return null
+        val key = ArtKey(title.key, when { logo -> "logo"; backdrop -> "backdrop"; else -> "poster" })
+        artwork.get(key)?.let { return it }
+        val revision = artworkRevision
+        val image = withContext(Dispatchers.IO) {
+            val bytes = if (logo) client.logo(title.key, localOnly) else client.artwork(title.key, backdrop, localOnly)
+            bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        }
+        if (image != null && revision == artworkRevision) artwork.put(key, image)
+        return image
     }
 
     suspend fun artworkPalette(image: Bitmap, fallbackArgb: Int): org.rustyfin.bridge.DetailsPalette? =
@@ -636,6 +692,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     fun closeDetails() {
+        details?.let { selectedChildren.remove(it.title.key) }
         val previous = detailParents.removeLastOrNull()
         if (previous == null) details = null else showDetails(previous)
     }
@@ -1248,11 +1305,13 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
         sleepDeadline = 0L
         mediaSession.isActive = false
         abandonPlaybackFocus()
+        refreshCards()
         playingTitle = null
         pendingSeek = null
         status = null
         details = null
         detailParents.clear()
+        selectedChildren.clear()
         restoreGrid = openedFrom
         busy = true
         viewModelScope.launch {
@@ -1305,6 +1364,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
             withContext(io) { client.queueDownload(title.key, choice, rendition) }
             details = null
             detailParents.clear()
+            selectedChildren.clear()
             openDownloads()
             startQueuedDownloads()
         }
@@ -1374,6 +1434,7 @@ internal class PhoneModel(private val app: Application) : AndroidViewModel(app) 
     }
 
     private fun markOffline(origin: String, offline: Boolean) {
+        if (offline != (origin in offlineAccounts)) refreshCards()
         checkedConnections.add(origin)
         offlineAccounts = if (offline) offlineAccounts + origin else offlineAccounts - origin
     }

@@ -125,6 +125,40 @@ fn save_copy(profile: &Path, item: serde_json::Value, quality: DownloadQuality, 
 }
 
 #[test]
+fn appearance_and_collection_layout_stay_with_the_browsed_profile() {
+    use destinations::SettingsChange;
+    use presentation::{BackgroundStyle, LightLevel};
+
+    let root = tempfile::tempdir().unwrap();
+    let record = |user| serde_json::to_vec(&json!({
+        "server": "http://127.0.0.1:9", "device": "fixture", "user": user, "token": "fixture",
+    })).unwrap();
+    let (client, first) = restore(root.path(), &record("east"));
+    let before = client.phone_settings(first.key.clone()).unwrap();
+    for change in [
+        SettingsChange::Background { style: BackgroundStyle::ArtworkWash },
+        SettingsChange::AdaptiveLight { level: LightLevel::Vivid },
+        SettingsChange::LiveBackdrops { level: LightLevel::Bold },
+        SettingsChange::CollectionSpotlight { enabled: true },
+        SettingsChange::ReduceMotion { enabled: true },
+    ] {
+        client.update_phone_settings(first.key.clone(), change).unwrap();
+    }
+    let (again, profile) = restore(root.path(), &record("east"));
+    let current = again.phone_settings(profile.key).unwrap();
+    assert!(matches!(current.background, BackgroundStyle::ArtworkWash));
+    assert!(matches!(current.adaptive_light, LightLevel::Vivid));
+    assert!(matches!(current.live_backdrops, LightLevel::Bold));
+    assert!(current.collection_spotlight && current.reduce_motion);
+    assert_eq!(current.rustyfin_recommendations, before.rustyfin_recommendations);
+    let (other, second) = restore(root.path(), &record("west"));
+    let fresh = other.phone_settings(second.key).unwrap();
+    assert!(matches!(fresh.adaptive_light, LightLevel::Off));
+    assert!(matches!(fresh.live_backdrops, LightLevel::Off));
+    assert!(!fresh.collection_spotlight);
+}
+
+#[test]
 fn portable_settings_keep_receiving_device_values() {
     use rustyfin_core::preferences::Preferences;
     let root = tempfile::tempdir().unwrap();

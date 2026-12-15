@@ -25,6 +25,7 @@ use std::{
 };
 
 mod artwork;
+mod presentation;
 mod cast;
 mod catalog_cache;
 mod destinations;
@@ -124,6 +125,11 @@ pub struct Title {
     pub runtime_seconds: Option<f64>,
     pub index_number: Option<u32>,
     pub season_number: Option<u32>,
+    pub rating: Option<f64>,
+    pub release_date: Option<String>,
+    pub synopsis: Option<String>,
+    pub has_logo: bool,
+    pub format: presentation::VideoFormat,
     pub has_artwork: bool,
     pub has_backdrop: bool,
     pub favourite: bool,
@@ -134,6 +140,8 @@ pub struct Title {
 
 impl From<Item> for Title {
     fn from(item: Item) -> Self {
+        let format = presentation::item_format(&item);
+        let has_logo = item.art(ArtKind::Logo).is_some();
         let has_artwork = item.art(ArtKind::Poster).is_some();
         let has_backdrop = browse_landscape(&item).is_some();
         let resume_seconds = seconds_from_ticks(item.position());
@@ -146,7 +154,14 @@ impl From<Item> for Title {
                 origin: item.origin.unwrap_or_default(),
                 id: item.id,
             },
-            name: item.name,
+            rating: item.community_rating.filter(|n| n.is_finite() && *n > 0.),
+            release_date: item.premiere_date.as_deref().and_then(|date| date.get(..10))
+                .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+                .map(|day| day.to_string()),
+            synopsis: item.overview,
+            has_logo,
+            format,
+            name: if item.name.trim().is_empty() { "Untitled".into() } else { item.name },
             kind: item.kind,
             year: item.production_year,
             runtime_seconds: item.run_time_ticks.filter(|ticks| *ticks > 0).map(seconds_from_ticks),
@@ -302,7 +317,8 @@ pub struct Edition {
     pub name: String,
     pub native_hdr: Option<NativeHdrFormat>,
     pub tracks: Vec<Track>,
-    pub video_labels: Vec<String>,
+    pub format: presentation::VideoFormat,
+    pub base_layer: Option<String>,
 }
 
 fn native_hdr_stream(source: &rustyfin_core::jellyfin::Source) -> Option<(&Stream, NativeHdrFormat)> {
@@ -511,6 +527,7 @@ impl ClientState {
         if let Some(origin) = &item.origin {
             for (kind, art) in [
                 (ArtKind::Poster, item.art(ArtKind::Poster)),
+                (ArtKind::Logo, item.art(ArtKind::Logo)),
                 (ArtKind::Backdrop, browse_landscape(&item)),
             ] {
                 if let Some(art) = art {
@@ -950,13 +967,8 @@ impl Client {
             .map(|source| Edition {
                 id: source.id.clone(),
                 native_hdr: native_hdr_format(source),
-                video_labels: source.media_streams.iter().flatten().find(|s| s.kind == "Video")
-                    .map(|s| [
-                        s.height.map(|height| format!("{height}{}", if s.is_interlaced == Some(true) { "i" } else { "p" })),
-                        s.codec.as_ref().map(|codec| codec.to_uppercase()),
-                        s.video_range_type.clone().filter(|range| !range.eq_ignore_ascii_case("unknown")),
-                        dolby_base_label(source).map(str::to_owned),
-                    ].into_iter().flatten().collect()).unwrap_or_default(),
+                format: item.file_formats(Some(&source.id)).into(),
+                base_layer: dolby_base_label(source).map(str::to_owned),
                 name: source
                     .name
                     .clone()

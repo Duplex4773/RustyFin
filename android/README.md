@@ -30,7 +30,9 @@ Discover shows featured artwork and shelves from the shared Home feeds, includin
 
 Enable **Use RustyFin recommendations** under **Settings → Customize Home** to use the shared ranking engine. Discover cards show a recommendation reason when the engine supplies one.
 
-Series Details offers the episode to resume or play next. Collections display films in release order. **Start collection** or **Continue collection** plays unwatched films in order and resumes any saved position.
+In **Settings → Appearance**, preview OLED Black, Artwork Halo and Artwork Wash. Adaptive light and Live backdrops start off for each profile. Reduce motion and Android’s animation setting stop background motion and automatic Featured rotation. Tap a format badge to see the reported streams and episode groups. Saved conversions show their quality and codec without inheriting source HDR labels.
+
+Tap a Continue Watching card for Details or use its Resume button for playback. **Continue offline** shows partially watched movies and episodes with a complete local file. Series Details keeps the real Resume episode while previewing a different season. Switch a collection between **Release timeline** and **Film spotlight**. Play the selected film independently of the collection queue. Collections display films in release order. **Start collection** or **Continue collection** plays unwatched films in order and resumes any saved position.
 
 Profile settings include autoplay, subtitle size, poster density, Discover shelves and search scope. **External services** validates Seerr, AniList and MDBList connections and saves their credentials with Android Keystore encryption. **Export settings** and **Import settings** use Android's document picker and the version 1 RustyFin preferences format. Account and service credentials stay in the device's private storage.
 
@@ -79,7 +81,7 @@ The APK's `versionName` comes from the shared `VERSION` file. Add `-Hotfix 1` fo
 
 In the standard app, open **Settings → App updates → Check for updates**. The [shared updater API](../crates/core/README.md#github-releases-updater) selects the newest stable `android-v<version>` release with a matching APK, including Android hotfix releases. Select **Download and install** to download and verify the package in private storage. If Android asks for permission to install apps from RustyFin, use the system settings link, then return to the update. **Open Android installer** shows the system confirmation. An in-place update requires the same application ID and signing certificate as the installed copy and a higher version code. Android preserves the app's files and account data during the upgrade.
 
-The Android bridge pins rustyfin-core and rustyfin-mpv together at shared 0.1.134 revision 9f5595c17a43a748aa9e0827b26c6c0a8fa8bcf1. The lockfile resolves rustyfin-recommendations through the same source. Android owns its decoder, audio focus and video output. [Cross-platform workflow](../CONTRIBUTING.md)
+The Android bridge pins rustyfin-core and rustyfin-mpv together at shared 0.1.139 revision c4978f243647b7221db5805d1eece59a35549944. The lockfile resolves rustyfin-recommendations through the same source. Android owns its decoder, audio focus and video output. [Cross-platform workflow](../CONTRIBUTING.md)
 
 When updating the bridge to a newer shared revision, advance both pins together. The [Rust integration guide](../crates/core/README.md#shared-policies) lists the APIs that can be adopted by flow. Keep Surface lifecycle, audio focus and secure storage in Android. Verify embedded track switching and episode transitions on a phone or emulator after adopting playback changes.
 

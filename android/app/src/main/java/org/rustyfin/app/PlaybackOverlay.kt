@@ -190,7 +190,7 @@ internal fun PlaybackOverlay(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // Keep the picture and header fade edge-to-edge while placing controls outside the cutout.
-        val cutout = if (fullscreen) WindowInsets.displayCutout else WindowInsets(0, 0, 0, 0)
+        val cutout = if (fullscreen) WindowInsets.safeDrawing.union(WindowInsets.mandatorySystemGestures) else WindowInsets(0, 0, 0, 0)
         val density = LocalDensity.current
         val direction = LocalLayoutDirection.current
         val safeWidth = with(density) {

@@ -20,7 +20,7 @@ private enum class DownloadCategory(val label: String) {
     ALL("All"), MOVIES("Movies"), SHOWS("Shows"),
 }
 
-private fun SavedDownload.description() = listOfNotNull(
+internal fun SavedDownload.description() = listOfNotNull(
     episode?.let { "S${season ?: 1} E$it" },
     edition?.takeUnless { it == quality },
     quality,
@@ -70,15 +70,39 @@ internal fun DownloadScreen(model: PhoneModel) {
                         label = { Text(if (option == DownloadCategory.ALL) "All (${model.downloadLibrary.groups.size})" else option.label) })
                 }
             }
-            val active = model.transferActivity?.key?.let { key -> model.savedDownloads.firstOrNull { it.key == key } }
+            val active = model.transferActivity?.key?.let { key -> byKey[key]?.takeUnless { it.ready } }
+            val continuing = groups.flatMap { it.copies }.mapNotNull { byKey[it] }.filter {
+                it.ready && it.destinationAvailable && !it.damaged && !it.title.watched &&
+                    it.title.kind in listOf("Movie", "Episode") && it.resumeSeconds > 0 &&
+                    (it.title.runtimeSeconds?.let { duration -> it.resumeSeconds < duration } != false)
+            }.distinctBy { it.title.key }
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (continuing.isNotEmpty()) item("continue") {
+                    Text("Continue offline", style = MaterialTheme.typography.titleLarge)
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(continuing, key = { it.key.storageKey }) { copy ->
+                            Surface(color = Panel, shape = MaterialTheme.shapes.medium, modifier = Modifier.width(
+                                (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - 60.dp).coerceAtMost(360.dp))) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(listOfNotNull(copy.seriesName, copy.title.name).joinToString(" · "),
+                                        style = MaterialTheme.typography.titleMedium)
+                                    Text(copy.description(), color = Secondary, style = MaterialTheme.typography.bodySmall)
+                                    FormatBadge(model, copy.title, saved = copy)
+                                    DetailsProgress(copy.title.runtimeSeconds, copy.resumeSeconds)
+                                    LightButton(copy.playLabel(), enabled = !model.busy) { model.playDownload(copy) }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (active != null) item("in-progress") {
-                    Text("In progress", style = MaterialTheme.typography.titleLarge)
+                    Text("Active transfer", style = MaterialTheme.typography.titleLarge)
                     DownloadRow(model, active) { remove = active }
                 }
                 item("available") {
                     Text(if (groups.isEmpty()) "No saved downloads" else "Available offline",
                         style = MaterialTheme.typography.titleLarge)
+                    if (groups.isEmpty()) RecoveryActions(model)
                 }
                 items(groups, key = { it.id }) { savedGroup ->
                     val first = savedGroup.copies.firstNotNullOfOrNull { byKey[it] } ?: return@items
@@ -113,7 +137,10 @@ internal fun DownloadScreen(model: PhoneModel) {
                         }
                     }
                 }
-                if (rows.isEmpty()) Text("No download activity", Modifier.padding(16.dp), color = Secondary)
+                if (rows.isEmpty()) {
+                    Text("No download activity", Modifier.padding(16.dp), color = Secondary)
+                    RecoveryActions(model)
+                }
             }
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
@@ -146,10 +173,12 @@ private fun DownloadRow(model: PhoneModel, download: SavedDownload, onRemove: ()
     Column(Modifier.fillMaxWidth().background(Panel, MaterialTheme.shapes.medium).padding(14.dp)) {
         Text(download.title.name, style = MaterialTheme.typography.titleSmall)
         Text(download.description(), style = MaterialTheme.typography.labelMedium, color = Secondary)
+        if (download.ready) FormatBadge(model, download.title, saved = download)
         when {
             !download.destinationAvailable -> Text("Storage unavailable", color = Warning)
             download.damaged -> Text("File incomplete", color = MaterialTheme.colorScheme.error)
-            transfer != null -> {
+            !download.ready && model.libraryOffline && !download.paused -> Text("Waiting for connection", color = Secondary)
+            transfer != null && !download.ready && !model.libraryOffline && !download.paused -> {
                 val total = transfer.total
                 if (total == null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))

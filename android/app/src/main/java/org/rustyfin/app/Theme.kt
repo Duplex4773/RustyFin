@@ -67,7 +67,7 @@ internal fun posterColumns(preferred: org.rustyfin.bridge.GridSize?): Int = post
 internal fun posterColumns(preferred: Int): Int {
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val width = LocalConfiguration.current.screenWidthDp - 32
-    return (width / (86 * scale + 8)).toInt().coerceIn(1, preferred)
+    return (width / (100 * scale + 8)).toInt().coerceIn(1, preferred)
 }
 
 internal val RustyFinColorScheme = darkColorScheme(

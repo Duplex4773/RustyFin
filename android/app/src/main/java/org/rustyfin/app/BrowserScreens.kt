@@ -1,6 +1,7 @@
 package org.rustyfin.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +31,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -77,12 +80,15 @@ internal fun BrowserHome(model: PhoneModel, body: @Composable (Modifier) -> Unit
         }
     }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        BrowserHeader(model)
-        body(Modifier.weight(1f).fillMaxWidth())
+    val discover = model.tab == HomeTab.DISCOVER && !model.libraryOffline
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) {
+        if (!discover) BrowserHeader(model)
+        body(Modifier.weight(1f).fillMaxWidth().then(if (discover) Modifier else
+            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))))
         if (largeText) {
             PrimaryScrollableTabRow(
                 selectedTabIndex = if (more) HomeTab.entries.size else model.tab.ordinal,
+                modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
                 containerColor = Panel, edgePadding = 8.dp,
             ) {
                 for (tab in HomeTab.entries) Tab(selected = model.tab == tab, onClick = { select(tab) },
@@ -90,7 +96,8 @@ internal fun BrowserHome(model: PhoneModel, body: @Composable (Modifier) -> Unit
                 Tab(selected = more, onClick = { more = true }, text = { Text("More") },
                     icon = { Icon(Icons.Outlined.MoreVert, null) })
             }
-        } else NavigationBar(containerColor = Panel, windowInsets = WindowInsets(0), modifier = Modifier.height(navHeight)) {
+        } else NavigationBar(containerColor = Panel, windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+            modifier = Modifier.height(navHeight)) {
             for (tab in HomeTab.entries) {
                 NavigationBarItem(
                     selected = model.tab == tab,
@@ -114,6 +121,7 @@ internal fun BrowserHome(model: PhoneModel, body: @Composable (Modifier) -> Unit
                 "Downloaded library" to model::openDownloadedLibrary,
                 "Download activity" to model::openDownloads,
                 "Settings" to model::openSettings,
+                "Add account" to { model.addAccount(true) },
             ).forEach { (name, action) ->
                 ListItem(
                     headlineContent = { Text(name) },
@@ -137,11 +145,18 @@ private fun HomeTabIcon(tab: HomeTab) {
 }
 
 @Composable
-private fun BrowserHeader(model: PhoneModel) {
-    Column(Modifier.fillMaxWidth().background(Canvas)) {
+private fun BrowserHeader(model: PhoneModel, overlay: Boolean = false) {
+    val compact = LocalConfiguration.current.screenWidthDp < 355
+    val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
+    val header = if (overlay) Modifier.background(Brush.verticalGradient(listOf(
+        Color.Black.copy(alpha = .88f), Color.Black.copy(alpha = .60f), Color.Black.copy(alpha = .25f)))) else Modifier.background(Canvas)
+    Column(Modifier.fillMaxWidth().then(header).windowInsetsPadding(
+        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))) {
         Row(Modifier.fillMaxWidth().heightIn(min = 55.dp).padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            RustyFinWordmark(Modifier.width(124.dp).height(34.dp))
+            if (compact) androidx.compose.foundation.Image(painterResource(R.drawable.rustyfin_mark),
+                "RustyFin", Modifier.size(36.dp))
+            else RustyFinWordmark(Modifier.width(116.dp).aspectRatio(4f))
             Spacer(Modifier.weight(1f))
             CastRouteButton(model.cast)
             IconButton(onClick = model::openSearch) { Icon(Icons.Outlined.Search, "Search") }
@@ -152,7 +167,7 @@ private fun BrowserHeader(model: PhoneModel) {
             }
             IconButton(onClick = model::openSettings) { Icon(Icons.Outlined.Settings, "Settings") }
         }
-        FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+        if (!landscape || model.profiles.size > 1) FlowRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Active account · ${model.profile?.name.orEmpty()}", Modifier.align(Alignment.CenterVertically),
                 color = Secondary, style = MaterialTheme.typography.labelMedium, maxLines = 1,
@@ -202,7 +217,10 @@ internal fun OfflineLibraryBanner(model: PhoneModel) {
 @Composable
 internal fun DiscoverScreen(model: PhoneModel) {
     if (model.libraryOffline) {
-        OfflineLibraryBanner(model)
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+            OfflineLibraryBanner(model)
+            RecoveryActions(model)
+        }
         return
     }
     val state = model.destinations
@@ -211,102 +229,120 @@ internal fun DiscoverScreen(model: PhoneModel) {
     val featured = snapshot?.featured.orEmpty()
     if (rows.isEmpty() && featured.isEmpty()) {
         val failed = snapshot?.partial == true || state.discoverError != null
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+            BrowserHeader(model)
             if (state.discoverLoading) CircularProgressIndicator()
             else Notice(if (failed) "Discover is unavailable" else "Nothing to show on Discover", "Refresh Discover") {
                 state.loadDiscover(force = true)
             }
+            RecoveryActions(model, browse = true)
         }
         return
     }
-    LazyColumn(
-        Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(28.dp),
-    ) {
-        // Keep the first visible key stable while shelves and Featured arrive independently.
-        if (featured.isNotEmpty() || state.discoverLoading) item("featured") {
-            if (featured.isNotEmpty()) {
-                FeaturedCarousel(model, featured)
-            } else {
-                Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(32.dp))
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (featured.isEmpty()) item("bar") { BrowserHeader(model) }
+            // Keep the first visible key stable while shelves and Featured arrive independently.
+            if (featured.isNotEmpty() || state.discoverLoading) item("featured") {
+                if (featured.isNotEmpty()) {
+                    FeaturedCarousel(model, featured)
+                } else {
+                    Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(32.dp))
+                    }
                 }
             }
-        }
-        if (snapshot?.partial == true || state.discoverError != null) item("partial") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Some shelves are unavailable", Modifier.weight(1f), color = Secondary)
-                TextButton(onClick = { state.loadDiscover(force = true) }) { Text("Retry Discover") }
+            if (snapshot?.partial == true || state.discoverError != null) item("partial") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Some shelves are unavailable", Modifier.weight(1f), color = Secondary)
+                    TextButton(onClick = { state.loadDiscover(force = true) }) { Text("Retry Discover") }
+                }
+            }
+            items(rows, key = { it.id.toInt() }) { row -> HomeShelf(model, row) }
+            if (state.discoverLoading) item("loading") {
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
             }
         }
-        items(rows, key = { it.id.toInt() }) { row -> HomeShelf(model, row) }
-        if (state.discoverLoading) item("loading") {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-        }
+        Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
+            .background(Color.Black.copy(alpha = .68f)))
     }
 }
 
 @Composable
 private fun FeaturedCarousel(model: PhoneModel, cards: List<HomeCard>) {
     val pager = rememberPagerState { cards.size }
-    val rotate = model.destinations.settings?.rotateFeatured == true
+    var visible by remember { mutableStateOf(false) }
+    val motion = visible && motionAllowed(model)
+    val rotate = model.destinations.settings?.rotateFeatured == true && motion
     LaunchedEffect(rotate, cards.map { it.title.key }, pager.currentPage, pager.isScrollInProgress) {
         if (rotate && cards.size > 1 && !pager.isScrollInProgress) {
             delay(9_000)
             pager.animateScrollToPage((pager.currentPage + 1) % cards.size)
         }
     }
+    val config = LocalConfiguration.current
+    val short = config.screenHeightDp < 680 || LocalDensity.current.fontScale > 1.3f
+    val heroHeight = (config.screenHeightDp * .56f).dp.coerceIn(285.dp, 515.dp)
     Column {
-        HorizontalPager(state = pager, key = { cards[it].title.stableKey() }) { index ->
-            val card = cards[index]
-            Box(Modifier.fillMaxWidth().heightIn(min = 400.dp)) {
-                Poster(model, card.title, true, Modifier.matchParentSize())
-                Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-                    0f to Canvas.copy(alpha = 0.10f), 0.38f to Canvas.copy(alpha = 0.30f),
-                    0.76f to Canvas.copy(alpha = 0.93f), 1f to Canvas,
-                )))
-                if (model.downloadedCopy(card.title) != null) {
-                    AvailabilityTag(true, Modifier.align(Alignment.TopEnd).padding(16.dp))
-                }
-                Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    card.reason?.let { Text(it, color = Secondary, style = MaterialTheme.typography.labelLarge) }
-                    Text(card.title.name, color = Color.White, style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(listOfNotNull(if (card.title.kind == "Series") "TV Show" else card.title.kind,
-                        card.title.year?.toString(), model.cardAccount(card.title)).joinToString(" · "), color = Secondary,
-                        style = MaterialTheme.typography.labelLarge)
-                    card.overview?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, color = Color.White)
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val resume = card.resumeSeconds > 0 && card.title.canResume()
-                        Button(
-                            onClick = { if (resume) model.resumeFromDiscover(card.title) else model.open(card.title) },
-                            enabled = !model.busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Canvas),
-                        ) {
-                            Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (resume) "Resume" else if (card.title.kind == "Series") "View show" else "View title")
+        Box(Modifier.onGloballyPositioned { visible = it.boundsInWindow().height > 0f }) {
+            HorizontalPager(state = pager, key = { cards[it].title.stableKey() }) { index ->
+                val card = cards[index]
+                val art = rememberArt(model, card.title, true, false)
+                val palette = rememberPalette(model, art)
+                Box(Modifier.fillMaxWidth().heightIn(min = heroHeight)) {
+                    CinemaBackdrop(art, palette, model.destinations.settings, Modifier.matchParentSize(),
+                        motion && pager.settledPage == index && !pager.isScrollInProgress)
+                    val compact = config.screenWidthDp > config.screenHeightDp && model.profiles.size == 1
+                    Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(top = if (compact) 44.dp else if (LocalDensity.current.fontScale > 1.3f) 136.dp else 108.dp)
+                        .background(Brush.verticalGradient(0f to Color.Transparent, .22f to Color.Black.copy(alpha = .58f),
+                            1f to Color.Black.copy(alpha = .75f)))
+                        .padding(start = 18.dp, end = 18.dp, top = 40.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (model.downloadedCopy(card.title) != null) AvailabilityTag(true)
+                        card.reason?.let { Text(it, color = Secondary, style = MaterialTheme.typography.labelLarge) }
+                        Text(card.title.name, color = Color.White, style = if (short) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(listOfNotNull(if (card.title.kind == "Series") "TV Show" else card.title.kind,
+                            card.title.yearRating(model), model.cardAccount(card.title)).joinToString(" · "), color = Secondary,
+                            style = MaterialTheme.typography.labelLarge)
+                        if (!short) card.overview?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Color.White)
                         }
-                        var menu by remember { mutableStateOf(false) }
-                        Box {
-                            FilledTonalIconButton(onClick = { menu = true }) {
-                                Icon(Icons.Outlined.MoreVert, "Featured actions")
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val resume = card.resumeSeconds > 0 && card.title.canResume()
+                            Button(
+                                onClick = { if (resume) model.resumeFromDiscover(card.title) else model.open(card.title) },
+                                enabled = !model.busy, modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Canvas),
+                            ) {
+                                Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (resume) "Resume" else if (card.title.kind == "Series") "View show" else "View title")
                             }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; model.open(card.title) })
-                                DropdownMenuItem(
-                                    text = { Text(if (card.title.favourite) "Remove favourite" else "Favourite") },
-                                    onClick = { menu = false; model.favourite(card.title) },
-                                )
+                            var menu by remember { mutableStateOf(false) }
+                            Box {
+                                FilledTonalIconButton(onClick = { menu = true }) {
+                                    Icon(Icons.Outlined.MoreVert, "Featured actions")
+                                }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text("Details") }, onClick = { menu = false; model.open(card.title) })
+                                    DropdownMenuItem(
+                                        text = { Text(if (card.title.favourite) "Remove favourite" else "Favourite") },
+                                        onClick = { menu = false; model.favourite(card.title) },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+            BrowserHeader(model, overlay = true)
         }
         if (cards.size > 1) {
             Row(Modifier.fillMaxWidth().padding(top = 5.dp), horizontalArrangement = Arrangement.Center) {
@@ -322,7 +358,15 @@ private fun FeaturedCarousel(model: PhoneModel, cards: List<HomeCard>) {
 
 @Composable
 private fun HomeShelf(model: PhoneModel, row: HomeRow) {
-    Column {
+    val accent = if (model.destinations.settings?.adaptiveLight != org.rustyfin.bridge.LightLevel.OFF &&
+        model.destinations.settings != null && row.landscape) {
+        val lead = row.cards.firstOrNull()?.title
+        rememberPalette(model, rememberArt(model, lead, true, false))?.surfaceArgb?.let { Color(it.toInt()) }
+    } else null
+    Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+        .background(Brush.verticalGradient(listOf((accent ?: Selected).copy(alpha = if (accent != null) .24f else .12f),
+            Color.Transparent)))) {
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Selected.copy(alpha = .55f))
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(row.name, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -334,7 +378,7 @@ private fun HomeShelf(model: PhoneModel, row: HomeRow) {
             items(row.cards, key = { it.title.stableKey() }) { card ->
                 val width = LocalConfiguration.current.screenWidthDp.dp
                 ShelfTile(model, card, row.landscape,
-                    Modifier.width(if (row.landscape) (width - 48.dp).coerceAtMost(400.dp) else (width * .34f).coerceIn(112.dp, 174.dp)))
+                    Modifier.width(if (row.landscape) (width - 48.dp).coerceAtMost(400.dp) else (width * .38f).coerceIn(128.dp, 178.dp)))
             }
         }
     }
@@ -342,44 +386,67 @@ private fun HomeShelf(model: PhoneModel, row: HomeRow) {
 
 @Composable
 private fun ShelfTile(model: PhoneModel, card: HomeCard, landscape: Boolean, modifier: Modifier = Modifier) {
-    val action = modifier.clip(MaterialTheme.shapes.medium).clickable(enabled = !model.busy, role = Role.Button) {
-        if (landscape && card.title.canResume()) model.resumeFromDiscover(card.title) else model.open(card.title)
-    }
-    val caption = if (landscape && card.resumeSeconds > 0) card.remainingSeconds?.let {
-        if (it >= 60) "${(it / 60).toInt()} min left" else "${it.toInt()} s left"
-    } else card.title.year?.toString()
-    val copy: @Composable () -> Unit = {
-        val episode = landscape && card.title.kind == "Episode"
-        val seriesName = card.seriesName?.trim()?.takeIf { episode && it.isNotEmpty() }
-        Text(seriesName ?: card.title.name, style = MaterialTheme.typography.titleMedium,
-            maxLines = 3, overflow = TextOverflow.Ellipsis)
-        if (episode) {
-            val episodeLabel = listOfNotNull(card.title.episodeNumber(),
-                card.title.name.takeIf { seriesName != null && it.isNotBlank() }).joinToString(" · ")
-            if (episodeLabel.isNotEmpty()) Text(episodeLabel, style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        val metadata = listOfNotNull(caption, model.cardAccount(card.title)).joinToString(" · ")
-        if (metadata.isNotEmpty()) Text(metadata, style = MaterialTheme.typography.bodySmall, color = Secondary)
-        card.reason?.let { Text(it, color = Muted, style = MaterialTheme.typography.labelSmall) }
-        if (model.downloadedCopy(card.title) != null) AvailabilityTag(true)
-    }
-    val art: @Composable () -> Unit = {
+    val title = card.title
+    val saved = model.downloadedCopy(title)
+    val action = modifier.clip(MaterialTheme.shapes.medium)
+        .clickable(enabled = !model.busy, role = Role.Button, onClickLabel = "Details") { model.open(title) }
+    val episode = landscape && title.kind == "Episode"
+    val series = card.seriesName?.takeIf { episode && it.isNotBlank() }
+    Column(action.then(if (landscape) Modifier.background(Panel) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Box {
-            Poster(model, card.title, landscape)
-            if (landscape && card.progress > 0) LinearProgressIndicator(progress = { card.progress },
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp))
+            Poster(model, title, landscape, if (landscape) Modifier.fillMaxWidth().aspectRatio(2.4f)
+                else Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+            FormatBadge(model, title)
+            if (landscape && card.progress > 0) ProgressLine(card.progress, Modifier.align(Alignment.BottomCenter))
+        }
+        Column(Modifier.padding(horizontal = if (landscape) 12.dp else 2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(series ?: title.name, style = MaterialTheme.typography.titleMedium,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (episode) Text(listOfNotNull(title.episodeNumber(), title.name.takeIf { series != null })
+                .joinToString(" · "), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val metadata = listOfNotNull(title.yearRating(model), model.cardAccount(title)).joinToString(" · ")
+            if (metadata.isNotEmpty()) Text(metadata, style = MaterialTheme.typography.bodySmall, color = Secondary)
+            card.reason?.let { Text(it, color = Secondary, style = MaterialTheme.typography.labelSmall) }
+            if (saved != null) AvailabilityTag(true)
+            if (landscape && title.canResume()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { model.resumeFromDiscover(title) }, enabled = !model.busy) {
+                        Icon(Icons.Outlined.PlayArrow, null)
+                        Text(if (card.resumeSeconds > 0) "Resume at ${clock(card.resumeSeconds)}" else "Play")
+                    }
+                    card.remainingSeconds?.let {
+                        Text("${runtimeLabel(it)} left", Modifier.align(Alignment.CenterVertically),
+                            color = Secondary, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
         }
     }
-    if (landscape && LocalDensity.current.fontScale <= 1.5f) {
-        Row(action.background(Panel).padding(10.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.width(120.dp)) { art() }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { copy() }
+}
+
+@Composable
+internal fun RecoveryActions(model: PhoneModel, browse: Boolean = false) {
+    FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if ((browse || model.downloadsVisible) && !model.libraryOffline) {
+            TextButton(onClick = { model.selectLibrary(BrowseLibrary.MOVIES) }) { Text("Browse movies") }
+            TextButton(onClick = { model.selectLibrary(BrowseLibrary.SHOWS) }) { Text("Browse shows") }
         }
-    } else Column(action, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        art()
-        copy()
+        if (model.libraryOffline || !browse) {
+            if (model.libraryNeedsSignIn) TextButton(onClick = model::reauthenticateLibrary) { Text("Sign in again") }
+            else TextButton(onClick = model::reconnect) { Text("Reconnect") }
+        }
+        if (!model.downloadsVisible) TextButton(onClick = model::openDownloadedLibrary) { Text("Downloaded library") }
+        var switch by remember { mutableStateOf(false) }
+        Box {
+            TextButton(onClick = { switch = true }) { Text("Switch server") }
+            DropdownMenu(expanded = switch, onDismissRequest = { switch = false }) {
+                for (profile in model.profiles) DropdownMenuItem(text = { Text(profile.name) },
+                    onClick = { switch = false; model.browse(profile) })
+                DropdownMenuItem(text = { Text("Add account") }, onClick = { switch = false; model.addAccount(true) })
+            }
+        }
     }
 }
 
@@ -450,6 +517,9 @@ internal fun SearchScreen(model: PhoneModel) {
         }
         if (state.searchPending) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (state.query.isBlank()) {
+            if (state.searchHistory.isEmpty()) Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                RecoveryActions(model, browse = true)
+            }
             if (state.searchHistory.isNotEmpty()) {
                 Text("Recent searches", Modifier.padding(16.dp), fontWeight = FontWeight.Bold)
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp),
@@ -465,7 +535,7 @@ internal fun SearchScreen(model: PhoneModel) {
         if (state.searchResults.isEmpty() && !state.searchPending) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (state.searchErrors > 0) Notice("Search is unavailable", "Retry search") { state.runSearch(false) }
-                else Text("No results", color = Secondary)
+                else Notice("No results", "Clear search") { state.changeQuery("") }
             }
             return
         }
@@ -536,7 +606,7 @@ internal fun LibraryQueryBar(model: PhoneModel) {
         }
         QueryMenu("Sort", mapOf(LibrarySort.TITLE to "Title", LibrarySort.RECENTLY_ADDED to "Recently added",
             LibrarySort.RELEASE_YEAR to "Release year")) { model.chooseLibraryQuery(sort = it) }
-        if (settings != null) {
+        if (settings != null && model.tab != HomeTab.COLLECTIONS) {
             QueryMenu("${posterColumns(settings.gridSize)}× Grid", mapOf(GridSize.SMALL to "Small posters", GridSize.MEDIUM to "Medium posters",
                 GridSize.LARGE to "Large posters")) { model.destinations.save(SettingsChange.PosterGrid(it)) }
         }

@@ -75,7 +75,7 @@ internal fun DownloadCodec.label() = when (this) {
 }
 
 private enum class SettingsPage(val title: String) {
-    MAIN("Settings"), PLAYBACK("Video playback"), HOME("Customize Home"),
+    MAIN("Settings"), APPEARANCE("Appearance"), PLAYBACK("Video playback"), HOME("Customize Home"),
     PROFILES("Profiles"), SERVICES("External services"), DOWNLOADS("Download destination");
 }
 
@@ -135,6 +135,9 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
                             }
                             SettingsLink("Customize Home", "Featured titles, recommendations and shelves") {
                                 page = SettingsPage.HOME
+                            }
+                            SettingsLink("Appearance", "Artwork, light, motion and badges") {
+                                page = SettingsPage.APPEARANCE
                             }
                             if (prefs != null) GridSetting(prefs, destination)
                         }
@@ -204,6 +207,7 @@ internal fun SettingsScreen(model: PhoneModel, appUpdates: AppUpdateModel) {
                         }
                         CodecCompatibility()
                     }
+                    SettingsPage.APPEARANCE -> if (prefs != null) AppearanceSettings(model, prefs)
                     SettingsPage.HOME -> if (prefs != null) HomeSettings(prefs, destination)
                     SettingsPage.DOWNLOADS -> if (prefs != null) {
                         DownloadDestinationSettings(prefs, destination)
