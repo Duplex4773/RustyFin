@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
@@ -125,6 +126,7 @@ internal fun PlaybackOverlay(
     var showUnlock by rememberSaveable { mutableStateOf(false) }
     var pane by rememberSaveable { mutableStateOf<PlayerPane?>(null) }
     var fromSettings by rememberSaveable { mutableStateOf(false) }
+    var headerHeight by remember { mutableIntStateOf(0) }
     var transportHeight by remember { mutableIntStateOf(0) }
     var seekCue by remember(title.key) { mutableIntStateOf(0) }
     var pictureScrub by remember(title.key) { mutableStateOf<PictureScrub?>(null) }
@@ -319,6 +321,7 @@ internal fun PlaybackOverlay(
                             0.75f to PlayerColors.title,
                             1f to Color.Transparent,
                         ))
+                        .onSizeChanged { headerHeight = it.height }
                         .windowInsetsPadding(titleInsets)
                         .padding(start = 8.dp, top = 4.dp, end = titleEndPadding),
                     verticalAlignment = Alignment.CenterVertically,
@@ -348,15 +351,20 @@ internal fun PlaybackOverlay(
                         PlayerAction(Icons.Outlined.KeyboardArrowDown, "Hide controls") { controls = false }
                     }
                 }
+                // Center prompts in the free space between the measured title and clocks.
+                // In portrait the transport is already outside the picture.
+                val prompt = Modifier.align(Alignment.CenterEnd)
+                    .windowInsetsPadding(cutout.only(WindowInsetsSides.Horizontal))
+                    .offset { IntOffset(0, if (fullscreen) (headerHeight - transportHeight) / 2 else 0) }
+                    .padding(horizontal = 16.dp)
                 val introEnd = status?.introEnd
                 if (introEnd != null && seekable && pane == null && pictureScrub == null && timelinePreview == null) {
-                    FilledTonalButton(onClick = { model.seek(introEnd) },
-                        modifier = Modifier.align(Alignment.CenterEnd).windowInsetsPadding(cutout).padding(16.dp)) {
+                    FilledTonalButton(onClick = { model.seek(introEnd) }, modifier = prompt) {
                         Text("Skip intro")
                     }
                 } else if (status?.offerNext == true && pane == null) {
                     Row(
-                        Modifier.align(Alignment.CenterEnd).windowInsetsPadding(cutout).padding(16.dp),
+                        modifier = prompt,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilledTonalButton(onClick = model::watchCredits) { Text("Watch credits") }
