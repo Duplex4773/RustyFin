@@ -34,6 +34,8 @@ The [external consumer test](tests/client_handoff.rs) is a complete local exampl
 
 Desktop profiles store `AppearancePreferences::adaptive_light` and `live_backdrops` independently. Missing fields default to `ArtworkEffect::Off`. Hosts own the artwork sampling, rendering and reduced motion behaviour. Neither setting changes requests or recommendation ranking.
 
+The desktop background uses three more fields in `AppearancePreferences`. Missing `background_light`, `background_intensity` and `background_motion` default to `BackgroundLight::Waterline`, `ArtworkEffect::Vivid` and `BackgroundMotion::Slow`. Hosts should skip drawing at Off intensity and freeze motion when Still, Reduce motion or the system motion preference requires it. Keep the saved speed when motion is suppressed.
+
 Discover Featured returns Movie or Series records. Continuations can promote a series when its parent is available on the same account. Render and open that returned title. Use the separate Continue Watching shelf for episode playback and resume position.
 
 For a series or season, `Server::card_formats` collects `jellyfin::formats::EpisodeFormat` groups during the existing file scan. Each entry in `Formats::episode_formats()` pairs one resolution, range and codec combination with its set of season and episode numbers. A missing field is unknown. Multiple editions can put the same episode in more than one group. Hosts can check `has_unnumbered_episodes()` and use `merge_episode` with one file at a time for offline summaries. The shared desktop UI groups the numbers for display. Other clients can keep using the summary labels without adopting the breakdown.

@@ -1,6 +1,7 @@
 //! Appearance samples use decoded library artwork. Nothing in the selector changes
 //! Discover's selection, playback state, network requests or carousel clock.
 use super::*;
+use crate::preferences::{BackgroundLight, BackgroundMotion};
 use std::sync::{Arc, OnceLock};
 
 const BLUR_CONTROL: &str = "settings-backdrop-blur";
@@ -259,6 +260,7 @@ impl Library {
 
     fn preview_samples(
         &self,
+        overlay: &SettingsOverlay,
         samples: &[Sample<'_>],
         selected: usize,
         width: f32,
@@ -273,27 +275,52 @@ impl Library {
         } else {
             rgb(BG)
         };
-        let panel = div().w_full().rounded_b(radius).bg(fill).when(
-            self.prefs.appearance.ambient_shelf_lighting,
-            |d| {
-                d.bg(linear_gradient(
-                    170.,
-                    linear_color_stop(fill.blend(Rgba { a: 0.24, ..accent }), 0.),
-                    linear_color_stop(fill, 1.),
-                ))
-            },
-        );
+        let mut appearance = self.prefs.appearance;
+        appearance.reduce_motion |= !scrolling::animations_enabled(cx);
+        let panel =
+            div()
+                .w_full()
+                .rounded_b(radius)
+                .bg(if overlay.compare_off { rgb(0) } else { fill })
+                .when(
+                    !overlay.compare_off && appearance.ambient_shelf_lighting,
+                    |d| {
+                        d.bg(linear_gradient(
+                            170.,
+                            linear_color_stop(fill.blend(Rgba { a: 0.09, ..accent }), 0.),
+                            linear_color_stop(fill, 1.),
+                        ))
+                    },
+                )
+                .when(atmosphere::enabled(appearance), |d| {
+                    let elapsed = overlay
+                        .preview_started
+                        .map_or(0., |t| t.elapsed().as_secs_f32());
+                    d.child(div().relative().w_full().h(px(72.)).when(
+                        !overlay.compare_off,
+                        |strip| {
+                            strip.children(overlay.preview_glass.borrow().background_light(
+                                appearance,
+                                px(0.),
+                                Some(elapsed),
+                            ))
+                        },
+                    ))
+                });
         if samples.is_empty() {
-            return panel.p_3().child(label(
-                "A colour sample is shown until library artwork is available.",
-                13.,
-                BODY,
-            ));
+            return panel.child(
+                label(
+                    "A colour sample is shown until library artwork is available.",
+                    13.,
+                    BODY,
+                )
+                .p_3(),
+            );
         }
         let start = selected
             .saturating_sub(1)
             .min(samples.len().saturating_sub(4));
-        let mut row = panel.p_3().flex().gap_2();
+        let mut row = div().w_full().p_3().flex().gap_2();
         let slot = ((width - 48.) / 4.).floor();
         for (i, sample) in samples.iter().enumerate().skip(start).take(4) {
             let item = sample.item;
@@ -347,7 +374,7 @@ impl Library {
                     .on_click(cx.listener(move |s, _, w, cx| s.choose_sample(key.clone(), w, cx))),
             );
         }
-        row
+        panel.child(row)
     }
 
     fn live_preview(
@@ -407,7 +434,7 @@ impl Library {
                 div()
                     .w_full()
                     .child(hero)
-                    .child(self.preview_samples(&samples, selected, width, cx)),
+                    .child(self.preview_samples(overlay, &samples, selected, width, cx)),
             );
         if let Some(sample) = sample {
             let step = |name, glyph, i: usize| {
@@ -568,17 +595,71 @@ impl Library {
         field: fn(&mut AppearancePreferences) -> &mut ArtworkEffect,
         compact: bool,
     ) -> Div {
+        let control = self
+            .appearance_options(cx, id, name, STRENGTHS, field)
+            .w(px(252.));
+        control_row(name, compact).child(control)
+    }
+
+    fn appearance_options<T: Copy + Eq + 'static>(
+        &self,
+        cx: &Context<Self>,
+        id: &'static str,
+        name: &'static str,
+        options: &[(T, &'static str)],
+        field: fn(&mut AppearancePreferences) -> &mut T,
+    ) -> Div {
         let mut appearance = self.prefs.appearance;
         let current = *field(&mut appearance);
-        let control = segments()
-            .w(px(238.))
-            .children(STRENGTHS.iter().enumerate().map(|(i, &(level, text))| {
-                self.preview_segment(cx, (id, i), text, name, current == level)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.preview_edit(w, cx, |prefs| *field(&mut prefs.appearance) = level);
-                    }))
-            }));
-        control_row(name, compact).child(control)
+        segments().children(options.iter().enumerate().map(|(i, &(level, text))| {
+            self.preview_segment(cx, (id, i), text, name, current == level)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    s.preview_edit(w, cx, |prefs| *field(&mut prefs.appearance) = level);
+                }))
+        }))
+    }
+
+    fn background_controls(&self, cx: &Context<Self>, compact: bool) -> Div {
+        let styles = [
+            (BackgroundLight::Waterline, "Waterline"),
+            (BackgroundLight::Aurora, "Aurora"),
+            (BackgroundLight::Beacon, "Beacon"),
+            (BackgroundLight::Eclipse, "Eclipse"),
+        ];
+        let speeds = [
+            (BackgroundMotion::Still, "Still"),
+            (BackgroundMotion::Slow, "Slow"),
+            (BackgroundMotion::Normal, "Normal"),
+            (BackgroundMotion::Fast, "Fast"),
+        ];
+        let options =
+            self.appearance_options(cx, "background-light", "Background light", &styles, |p| {
+                &mut p.background_light
+            });
+        let motion =
+            self.appearance_options(cx, "background-motion", "Background motion", &speeds, |p| {
+                &mut p.background_motion
+            });
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(section_heading("Background light", 18.).mb_2())
+            .child(options.w_full())
+            .child(
+                label("Colour behind the artwork and shelves.", 13., BODY)
+                    .mt_2()
+                    .mb_2(),
+            )
+            .child(self.effect_choice(
+                cx,
+                "background-intensity",
+                "Intensity",
+                |a| &mut a.background_intensity,
+                compact,
+            ))
+            .child(control_row("Motion", compact).child(motion.w(px(268.))))
+            .mb_4()
     }
 
     fn preview_controls(&self, overlay: &SettingsOverlay, width: f32, cx: &Context<Self>) -> Div {
@@ -609,6 +690,7 @@ impl Library {
             .flex()
             .flex_col()
             .min_w_0()
+            .child(self.background_controls(cx, compact))
             .child(section_heading("Featured background", 18.).mb_2())
             .child(options)
             .child(label(description, 13., BODY).mt_2().mb_2());
@@ -658,12 +740,14 @@ impl Library {
                 compact,
             ))
             .when(
-                self.prefs.appearance.live_backdrops != ArtworkEffect::Off
+                (self.prefs.appearance.live_backdrops != ArtworkEffect::Off
+                    || (atmosphere::enabled(self.prefs.appearance)
+                        && self.prefs.appearance.background_motion != BackgroundMotion::Still))
                     && !self.preview_motion_enabled(cx),
                 |d| {
                     d.child(
                         label(
-                            "Paused by Reduce motion. Your strength is saved.",
+                            "Paused by Reduce motion. Your choices are saved.",
                             13.,
                             BODY,
                         )

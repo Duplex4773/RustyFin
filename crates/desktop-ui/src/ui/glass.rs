@@ -11,6 +11,7 @@ use std::{
     time::Instant,
 };
 
+pub(super) mod atmosphere;
 mod lighting;
 
 const NEUTRAL: u32 = SURFACE;

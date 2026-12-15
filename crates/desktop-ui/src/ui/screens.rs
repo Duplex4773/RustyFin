@@ -57,7 +57,7 @@ pub(super) use player_chrome::PREVIEW_WIDTH;
 pub(super) use player_chrome::PollRedraw;
 mod player_menu;
 use super::artwork::background;
-use super::glass::ArtworkSurface;
+use super::glass::{ArtworkSurface, atmosphere};
 use super::theme::*;
 use super::*;
 use crate::{jellyfin::ArtKind, preferences::PosterSize};
@@ -2241,10 +2241,22 @@ impl Render for Library {
                     && self.featured.get(self.hero).is_some());
         let cover = (!connecting).then(|| self.cover_frame(w)).flatten();
         let root = root.when(connecting, |d| d.child(connection::backdrop(motion)));
+        let light_top = if discover && hero {
+            (discover::marquee_size(w).height + self.state.scroll.offset().y).max(px(0.))
+        } else {
+            px(0.)
+        };
         root.when(
             !connecting && !oled_surfaces && (!discover || self.featured.get(self.hero).is_none()),
             |d| d.child(self.artwork.glass.ambient()),
         )
+        .when(!connecting, |d| {
+            d.children(
+                self.artwork
+                    .glass
+                    .background_light(self.prefs.appearance, light_top, None),
+            )
+        })
         .when(connecting && titlebar::visible(w), |d| {
             d.child(titlebar::sign_in_strip(w, cx))
         })

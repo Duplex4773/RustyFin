@@ -34,7 +34,9 @@ The Appearance page also controls OLED page backgrounds, artwork accents, shelf 
 
 The Settings gear opens **Appearance** over a blurred view of the current page. The tabs keep Playback categories grouped and put Settings backup under Profiles. **Backdrop blur** controls the Settings overlay independently of player dock blur. Drag the slider or focus it and use Left and Right. Existing profiles start at 7 px.
 
-**Live preview** uses artwork already loaded in the library. Select a thumbnail or either arrow to change the sample without advancing Discover. **Compare** shows OLED Black with the light effects off. **Show changes** restores the selected look. Comparing leaves the profile untouched. **Preview motion** plays one cycle when live backdrops are enabled and motion is allowed.
+**Settings → Appearance → Background light** puts Waterline, Aurora, Beacon or Eclipse behind the desktop shelves. Profiles start with Waterline, Vivid intensity and Slow motion. Choose Subtle, Vivid or Bold for the light, or Off to remove it. Motion offers Still, Slow, Normal and Fast. Still keeps the colour. Reduce motion and system animation preferences take priority over the saved speed. OLED dark surfaces keep unlit areas black. The effect stays out of video, Gallery Mode and sign-in.
+
+**Live preview** uses artwork already loaded in the library. Select a thumbnail or either arrow to change the sample without advancing Discover. **Compare** shows OLED Black with the light effects off. **Show changes** restores the selected look. Comparing leaves the profile untouched. **Preview motion** runs a 17-second sample of enabled motion effects when motion is allowed.
 
 On wide screens, a short Continue Watching row puts the episode title and resume time beside the still. Selecting another season keeps the main resume point and shows the selected season’s opener or next playable episode separately. Missing posters use the title and year after artwork loading finishes.
 

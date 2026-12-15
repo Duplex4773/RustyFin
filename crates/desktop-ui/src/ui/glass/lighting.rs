@@ -19,6 +19,7 @@ pub(in crate::ui) struct Lighting {
     adaptive: f32,
     live: f32,
     phase: f32,
+    pub(super) background_phase: f32,
     last: Option<Instant>,
     last_scroll: Option<Instant>,
     redraw_pending: bool,
@@ -36,15 +37,19 @@ impl Lighting {
         } else {
             strength(prefs.live_backdrops)
         };
+        let speed = atmosphere::speed(prefs);
         let active = running
-            && self.live > 0.
+            && (self.live > 0. || speed > 0.)
             && self
                 .last_scroll
                 .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(180));
         if active && let Some(last) = self.last {
             // Never catch up for time spent minimised, decoding or navigating.
             let dt = now.duration_since(last).as_secs_f32().min(0.08);
-            self.phase = (self.phase + dt * LIGHT_SPEED) % std::f32::consts::TAU;
+            if self.live > 0. {
+                self.phase = (self.phase + dt * LIGHT_SPEED) % std::f32::consts::TAU;
+            }
+            self.background_phase = (self.background_phase + dt * speed) % std::f32::consts::TAU;
         }
         self.last = active.then_some(now);
     }
@@ -60,42 +65,43 @@ impl crate::ui::Library {
         let glass = &mut self.artwork.glass;
         let mut prefs = self.prefs.appearance;
         prefs.reduce_motion |= !crate::ui::scrolling::animations_enabled(cx);
-        if image.is_none()
-            || matches!(glass.source.1, ArtworkSurface::Ambient)
-            || (prefs.adaptive_light == ArtworkEffect::Off
-                && prefs.live_backdrops == ArtworkEffect::Off)
-        {
-            glass.lighting.last = None;
-            glass.lighting.live = 0.;
-            glass.lighting.adaptive = 0.;
-            return;
+        if image.is_none() || matches!(glass.source.1, ArtworkSurface::Ambient) {
+            prefs.live_backdrops = ArtworkEffect::Off;
+            prefs.adaptive_light = ArtworkEffect::Off;
         }
         let running = w.is_window_active()
+            && self.server.is_some()
+            && self.adding_connection.is_none()
             && self.player.is_none()
             && self.settings_overlay.is_none()
             && self.state.organizer.is_none()
             && self.gallery.session.is_none()
-            && self.popup_menu.is_none()
-            && self.state.page_scroll().offset().y > px(-40.);
+            && self.popup_menu.is_none();
+        let near_hero = self.state.page_scroll().offset().y > px(-40.);
         let light = &mut glass.lighting;
         if self.state.shelf_motion.is_some() || self.state.wheel_motion.is_some() {
             light.scrolling();
         }
-        light.tick(prefs, running, Instant::now());
+        let animate_background = atmosphere::speed(prefs) > 0.;
+        light.tick(
+            prefs,
+            running && (near_hero || animate_background),
+            Instant::now(),
+        );
         if let (Some(layer), Some(image)) = (&mut glass.layers, image)
             && (light.live > 0. || light.adaptive > 0.)
         {
             layer.edge.get_or_insert_with(|| EdgeLight::sample(image));
         }
-        if running
+        let animate_highlight = near_hero
             && light.live > 0.
-            && !light.redraw_pending
             && glass
                 .layers
                 .as_ref()
                 .and_then(|l| l.edge.as_ref())
-                .is_some_and(|edge| edge.highlight.is_some())
-        {
+                .is_some_and(|edge| edge.highlight.is_some());
+        // Use one capped redraw for both effects, even when no art is loaded.
+        if running && !light.redraw_pending && (animate_background || animate_highlight) {
             light.redraw_pending = true;
             cx.spawn_in(w, async move |view, cx| {
                 cx.background_executor()
@@ -306,6 +312,25 @@ mod tests {
         assert!(spot.is_some());
         let (dark, spot) = frames(&[0, 0, 0, 255], 1, 1);
         assert!(spot.is_none() && dark.pixels().all(|p| p[3] == 0));
+    }
+    #[test]
+    fn background_clock_pauses_during_scroll_and_reduced_motion() {
+        let mut clock = Lighting::default();
+        let mut prefs = AppearancePreferences::default();
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        clock.tick(prefs, true, t);
+        clock.tick(prefs, true, at(40));
+        let phase = clock.background_phase;
+        assert!(phase > 0.);
+        clock.last_scroll = Some(at(41));
+        clock.tick(prefs, true, at(100));
+        clock.tick(prefs, true, at(500));
+        assert_eq!(clock.background_phase, phase);
+        prefs.reduce_motion = true;
+        clock.tick(prefs, true, at(540));
+        assert_eq!(clock.background_phase, phase);
+        assert!(clock.last.is_none());
     }
     #[test]
     fn live_light_pauses_without_replaying_elapsed_time() {

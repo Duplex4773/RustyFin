@@ -17,7 +17,7 @@ fn wash_start(shelves: &[Shelf], row: usize) -> f32 {
     }
 }
 
-fn marquee_size(w: &Window) -> Size<Pixels> {
+pub(super) fn marquee_size(w: &Window) -> Size<Pixels> {
     let width = w.viewport_size().width;
     // Keep a complete Continue Watching row reachable even on shorter windows.
     let viewport = w.viewport_size().height;
@@ -865,13 +865,14 @@ impl Library {
             self.state.continue_reflow = None;
         }
         self.state.settings_nav.begin_layout();
+        let lit = atmosphere::enabled(self.prefs.appearance);
         let mut scroll = div()
             .id("discover-scroll")
             .track_scroll(&self.state.scroll)
             .overflow_y_scroll()
             .size_full()
             .pb(px(32.))
-            .when(self.featured.get(self.hero).is_some(), |d| {
+            .when(!lit && self.featured.get(self.hero).is_some(), |d| {
                 d.bg(rgb(if self.prefs.appearance.oled_surfaces {
                     0
                 } else {
@@ -1199,8 +1200,26 @@ impl Library {
                     .relative()
                     .px(px(CONTENT_GUTTER))
                     .pt(px(if row == 0 { 12. } else { 18. }));
+            // Keep the light continuous across the join between Continue Watching
+            // and the neighbouring shelf. The original opaque shelf still fades
+            // to black at each join when background light is off.
+            let start = wash_start(&self.shelves, row);
+            if self.prefs.appearance.ambient_shelf_lighting && start < 1. && (lit || !continued) {
+                section = section.child(
+                    self.artwork
+                        .glass
+                        .wash(start, wash_start(&self.shelves, row + 1))
+                        .when(lit, |d| {
+                            d.opacity(if self.prefs.appearance.oled_surfaces {
+                                0.12
+                            } else {
+                                0.26
+                            })
+                        }),
+                );
+            }
             if continued {
-                section = section.bg(rgb(0)).pt(px(17.)).pb(px(12.));
+                section = section.when(!lit, |d| d.bg(rgb(0))).pt(px(17.)).pb(px(12.));
                 let image = self
                     .prefs
                     .appearance
@@ -1239,23 +1258,16 @@ impl Library {
                             linear_color_stop(rgba(0xffffff38), 0.),
                             linear_color_stop(rgba(0xffffff00), 1.),
                         )));
-                let start = wash_start(&self.shelves, row);
-                if self.prefs.appearance.ambient_shelf_lighting && start < 1. {
-                    section = section.child(
-                        self.artwork
-                            .glass
-                            .wash(start, wash_start(&self.shelves, row + 1)),
-                    );
-                }
                 // Bring the neighbouring page wash down to the shelf's OLED black
                 // at the shared edge, including when the shelves are reordered.
-                if row > 0 && self.shelves[row - 1].kind == ShelfKind::Continue {
+                if !lit && row > 0 && self.shelves[row - 1].kind == ShelfKind::Continue {
                     section = section.child(coat(180., 0x000000ff, 0, 0., 0.24));
                 }
-                if self
-                    .shelves
-                    .get(row + 1)
-                    .is_some_and(|next| next.kind == ShelfKind::Continue)
+                if !lit
+                    && self
+                        .shelves
+                        .get(row + 1)
+                        .is_some_and(|next| next.kind == ShelfKind::Continue)
                 {
                     section = section.child(coat(180., 0, 0x000000ff, 0.76, 1.));
                 }

@@ -652,7 +652,8 @@ impl Library {
     fn preview_motion_enabled(&self, cx: &App) -> bool {
         !self.prefs.appearance.reduce_motion
             && scrolling::animations_enabled(cx)
-            && self.prefs.appearance.live_backdrops != ArtworkEffect::Off
+            && (self.prefs.appearance.live_backdrops != ArtworkEffect::Off
+                || atmosphere::speed(self.prefs.appearance) > 0.)
     }
 
     pub(super) fn preview_motion(&mut self, w: &mut Window, cx: &mut Context<Self>) {

@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.144 - 2026-12-15
+
+- Choose Waterline, Aurora, Beacon or Eclipse behind desktop artwork and shelves. Preview the intensity and motion in Appearance, freeze the light with Reduce motion or turn it off.
+
 ## 0.1.143 - 2026-12-15
 
 - Preview appearance changes on library artwork in Settings, compare with effects off and adjust the blur behind the overlay.

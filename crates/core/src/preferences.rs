@@ -208,9 +208,30 @@ pub enum ArtworkEffect {
     Bold,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackgroundLight {
+    #[default]
+    Waterline,
+    Aurora,
+    Beacon,
+    Eclipse,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackgroundMotion {
+    Still,
+    #[default]
+    Slow,
+    Normal,
+    Fast,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearancePreferences {
+    pub background_light: BackgroundLight,
+    pub background_intensity: ArtworkEffect,
+    pub background_motion: BackgroundMotion,
     /// Blur radius in logical pixels behind the desktop Settings overlay.
     pub settings_blur: u8,
     pub adaptive_light: ArtworkEffect,
@@ -233,6 +254,9 @@ pub struct AppearancePreferences {
 impl Default for AppearancePreferences {
     fn default() -> Self {
         Self {
+            background_light: BackgroundLight::default(),
+            background_intensity: ArtworkEffect::Vivid,
+            background_motion: BackgroundMotion::default(),
             settings_blur: 7,
             adaptive_light: ArtworkEffect::Off,
             live_backdrops: ArtworkEffect::Off,
