@@ -9,28 +9,28 @@ include!(concat!(env!("OUT_DIR"), "/desktop_icon_paths.rs"));
 
 pub struct NavigationIcons;
 
-pub fn play_fin(width: f32, height: f32) -> Img {
+pub fn wordmark(width: f32, height: f32) -> Img {
     img(move |window: &mut Window, cx: &mut App| {
         // Fit the 4:1 wordmark to its slot, including after a move between displays.
         let pixels = (height.min(width / 4.) * window.scale_factor()).round() as usize;
-        Some(Ok(play_fin_image(pixels, &cx.svg_renderer())))
+        Some(Ok(wordmark_image(pixels, &cx.svg_renderer())))
     })
     .w(px(width))
     .h(px(height))
     .flex_none()
 }
 
-fn play_fin_image(pixels: usize, renderer: &SvgRenderer) -> Arc<RenderImage> {
+fn wordmark_image(pixels: usize, renderer: &SvgRenderer) -> Arc<RenderImage> {
     // GPUI supersamples each scale. Only allocate textures for sizes we actually use.
     static SIZES: [OnceLock<Arc<RenderImage>>; 256] = [const { OnceLock::new() }; 256];
     let height = pixels.clamp(1, SIZES.len());
     Arc::clone(SIZES[height - 1].get_or_init(|| {
         renderer
             .render_single_frame(
-                include_bytes!("../../../assets/brand/play-fin.svg"),
+                include_bytes!("../../../assets/brand/waterline.svg"),
                 height as f32 / 360.,
             )
-            .expect("valid embedded Play Fin wordmark")
+            .expect("valid embedded Waterline wordmark")
     }))
 }
 
@@ -274,28 +274,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn play_fin_preserves_colour_transparency_and_smooth_type_at_display_scales() {
+    fn waterline_preserves_both_colours_the_gap_and_smooth_type_at_display_scales() {
         let renderer = SvgRenderer::new(Arc::new(NavigationIcons));
         for height in [20, 24, 30, 39, 48, 49, 80] {
-            let image = play_fin_image(height, &renderer);
+            let image = wordmark_image(height, &renderer);
             let size = image.size(0);
             let width = size.width.0 as usize;
             assert_eq!(size.height.0 as usize, height * 2);
             assert_eq!(width, height * 8);
             let bytes = image.as_bytes(0).unwrap();
             assert_eq!(bytes[3], 0);
-            let mut orange = false;
-            let mut white = false;
+            let mut ivory = false;
             let mut edge = false;
-            for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
-                if i % width < width / 4 {
-                    orange |= p[2] > 200 && p[0] < 90 && p[3] == 255;
-                } else {
-                    white |= *p == [255; 4];
-                    edge |= (1..255).contains(&p[3]);
-                }
+            let rows = bytes.as_chunks::<4>().0.chunks_exact(width);
+            // Follow a vertical slice from the fin to the wave in GPUI's BGRA texture.
+            let mut column = rows.clone().map(|row| row[width / 8]);
+            assert!(
+                column.any(|p| p == [0x3d, 0x70, 0xff, 255]),
+                "fin at {height}px"
+            );
+            assert!(column.any(|p| p[3] < 32), "gap at {height}px");
+            assert!(
+                column.any(|p| p == [0xb5, 0xc9, 0x3a, 255]),
+                "wave at {height}px"
+            );
+            for p in rows.flat_map(|row| &row[width / 3..]) {
+                ivory |= *p == [0xe4, 0xf4, 0xff, 255];
+                edge |= (1..255).contains(&p[3]);
             }
-            assert!(orange && white && edge, "wordmark at {height}px");
+            assert!(ivory && edge, "wordmark at {height}px");
         }
     }
 

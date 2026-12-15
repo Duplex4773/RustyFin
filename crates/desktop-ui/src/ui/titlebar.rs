@@ -162,7 +162,7 @@ fn strip_layout(w: &Window, cx: &Context<super::Library>, show_brand: bool) -> D
                 .items_center()
                 .pl(px(14.))
                 .when(show_brand, |d| {
-                    d.child(crate::navigation_icons::play_fin(78., 20.))
+                    d.child(crate::navigation_icons::wordmark(78., 20.))
                 }),
         )
         .child(buttons(w, cx))

@@ -202,7 +202,7 @@ impl Library {
                     .flex()
                     .justify_center()
                     .pb(px(size.scale(4.)))
-                    .child(crate::navigation_icons::play_fin(
+                    .child(crate::navigation_icons::wordmark(
                         size.scale(158.),
                         size.scale(39.),
                     )),
