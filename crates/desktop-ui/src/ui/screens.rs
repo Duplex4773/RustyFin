@@ -213,7 +213,7 @@ fn empty_scene(heading: &'static str, message: impl Into<SharedString>, actions:
                 .items_start()
                 .gap_2()
                 .p_6()
-                .child(crate::navigation_icons::waterline(112., 28.))
+                .child(crate::navigation_icons::play_fin(112., 28.))
                 .child(accessibility::heading(
                     title(heading, 23.),
                     heading.into(),

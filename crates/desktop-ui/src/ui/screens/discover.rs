@@ -53,7 +53,7 @@ pub(super) fn startup_screen(motion: bool) -> Div {
         .items_center()
         .justify_center()
         .gap_3()
-        .child(crate::navigation_icons::waterline(160., 40.))
+        .child(crate::navigation_icons::play_fin(160., 40.))
         .child(if motion {
             mark.with_animation(
                 "discover-startup-pulse",

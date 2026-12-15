@@ -2,6 +2,10 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.139 - 2026-12-15
+
+- Introduce the Play Fin wordmark and matching Windows and Android icons. The desktop app renders the lettering at each display's scale to keep small logos sharp.
+
 ## 0.1.138 - 2026-12-14
 
 - Browse Collections as box sets with layered artwork, technical badges and watch progress.

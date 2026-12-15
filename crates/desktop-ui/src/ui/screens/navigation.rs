@@ -270,7 +270,7 @@ impl Library {
         };
         let brand_width = nav_size.scale(BRAND_WIDTH);
         let home = nav_button("nav-home".into(), brand_width, false, style).child(
-            crate::navigation_icons::waterline(nav_size.scale(96.), nav_size.scale(24.)),
+            crate::navigation_icons::play_fin(nav_size.scale(96.), nav_size.scale(24.)),
         );
         let mut tabs = vec![
             Link::new(

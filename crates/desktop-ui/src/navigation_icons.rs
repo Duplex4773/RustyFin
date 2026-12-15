@@ -1,23 +1,37 @@
-use gpui::{AssetSource, Image, ImageFormat, Img, SharedString, Styled, img, px};
+use gpui::{
+    App, AssetSource, Img, RenderImage, SharedString, Styled, SvgRenderer, Window, img, px,
+};
 use std::borrow::Cow;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 
 // Scalable outlines from the bundled Fluent subset, indexed by its existing code points.
 include!(concat!(env!("OUT_DIR"), "/desktop_icon_paths.rs"));
 
 pub struct NavigationIcons;
 
-pub fn waterline(width: f32, height: f32) -> Img {
-    static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            include_bytes!("../../../assets/brand/waterline.png").to_vec(),
-        ))
-    });
-    img(Arc::clone(&LOGO))
-        .w(px(width))
-        .h(px(height))
-        .flex_none()
+pub fn play_fin(width: f32, height: f32) -> Img {
+    img(move |window: &mut Window, cx: &mut App| {
+        // Fit the 4:1 wordmark to its slot, including after a move between displays.
+        let pixels = (height.min(width / 4.) * window.scale_factor()).round() as usize;
+        Some(Ok(play_fin_image(pixels, &cx.svg_renderer())))
+    })
+    .w(px(width))
+    .h(px(height))
+    .flex_none()
+}
+
+fn play_fin_image(pixels: usize, renderer: &SvgRenderer) -> Arc<RenderImage> {
+    // GPUI supersamples each scale. Only allocate textures for sizes we actually use.
+    static SIZES: [OnceLock<Arc<RenderImage>>; 256] = [const { OnceLock::new() }; 256];
+    let height = pixels.clamp(1, SIZES.len());
+    Arc::clone(SIZES[height - 1].get_or_init(|| {
+        renderer
+            .render_single_frame(
+                include_bytes!("../../../assets/brand/play-fin.svg"),
+                height as f32 / 360.,
+            )
+            .expect("valid embedded Play Fin wordmark")
+    }))
 }
 
 // GPUI tints each monochrome silhouette with its row's current text color.
@@ -258,7 +272,32 @@ impl AssetSource for NavigationIcons {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::SvgRenderer;
+
+    #[test]
+    fn play_fin_preserves_colour_transparency_and_smooth_type_at_display_scales() {
+        let renderer = SvgRenderer::new(Arc::new(NavigationIcons));
+        for height in [20, 24, 30, 39, 48, 49, 80] {
+            let image = play_fin_image(height, &renderer);
+            let size = image.size(0);
+            let width = size.width.0 as usize;
+            assert_eq!(size.height.0 as usize, height * 2);
+            assert_eq!(width, height * 8);
+            let bytes = image.as_bytes(0).unwrap();
+            assert_eq!(bytes[3], 0);
+            let mut orange = false;
+            let mut white = false;
+            let mut edge = false;
+            for (i, p) in bytes.chunks_exact(4).enumerate() {
+                if i % width < width / 4 {
+                    orange |= p[2] > 200 && p[0] < 90 && p[3] == 255;
+                } else {
+                    white |= p == [255; 4];
+                    edge |= (1..255).contains(&p[3]);
+                }
+            }
+            assert!(orange && white && edge, "wordmark at {height}px");
+        }
+    }
 
     #[test]
     fn fluent_masks_keep_transparent_margins_and_smooth_edges_at_display_scales() {

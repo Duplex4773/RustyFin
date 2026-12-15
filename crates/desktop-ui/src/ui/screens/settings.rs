@@ -827,7 +827,7 @@ impl Library {
                     .absolute()
                     .bottom_2()
                     .left_2()
-                    .child(crate::navigation_icons::waterline(87., 22.)),
+                    .child(crate::navigation_icons::play_fin(87., 22.)),
             );
         let button = div()
             .id(("featured-background", index))
