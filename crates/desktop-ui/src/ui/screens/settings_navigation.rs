@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsRegion {
     Content,
-    Sidebar,
+    Tabs,
     Header,
 }
 
@@ -21,7 +21,9 @@ pub(in crate::ui) struct SettingsOverlay {
     pub(super) compare_off: bool,
     pub(super) preview_started: Option<std::time::Instant>,
     pub(in crate::ui) scroll: ScrollHandle,
-    pub(in crate::ui) sidebar_scroll: ScrollHandle,
+    pub(super) preview_glass: RefCell<crate::ui::glass::ArtworkGlass>,
+    pub(super) preview_item: Option<(Option<String>, String)>,
+    pub(super) blur_drag: Option<u8>,
     pub(super) focus: FocusHandle,
     pub(super) nav: SettingsNavigation,
     launcher: FocusHandle,
@@ -30,20 +32,6 @@ pub(in crate::ui) struct SettingsOverlay {
 }
 
 impl SettingsOverlay {
-    #[cfg(any(windows, target_os = "linux"))]
-    pub(in crate::ui) fn controller_scroll_handle(&self, w: &Window, cx: &App) -> ScrollHandle {
-        let focused = w.focused(cx);
-        if self.sidebar_scroll.max_offset().y > px(0.)
-            && self.nav.painted.borrow().iter().any(|(handle, _, region)| {
-                *region == SettingsRegion::Sidebar && Some(handle) == focused.as_ref()
-            })
-        {
-            self.sidebar_scroll.clone()
-        } else {
-            self.scroll.clone()
-        }
-    }
-
     pub(super) fn has_parent(&self) -> bool {
         !self.history.is_empty()
     }
@@ -51,7 +39,6 @@ impl SettingsOverlay {
     pub(super) fn reveal_focused(&self) -> impl IntoElement + use<> {
         let last_focus = self.last_focus.clone();
         let targets = self.nav.painted.clone();
-        let sidebar = self.sidebar_scroll.clone();
         let content = self.scroll.clone();
         canvas(
             move |_, w, cx| {
@@ -67,9 +54,8 @@ impl SettingsOverlay {
                     return;
                 };
                 let scroll = match region {
-                    SettingsRegion::Sidebar => &sidebar,
                     SettingsRegion::Content => &content,
-                    SettingsRegion::Header => return,
+                    SettingsRegion::Tabs | SettingsRegion::Header => return,
                 };
                 let offset = scroll.offset();
                 let next = visible_offset(scroll, *bounds, px(8.));
@@ -208,10 +194,10 @@ impl Library {
                     .borrow()
                     .iter()
                     .any(|(candidate, _, region)| {
-                        *region == SettingsRegion::Sidebar && *candidate == handle
+                        *region == SettingsRegion::Tabs && *candidate == handle
                     })
                 {
-                    overlay.nav.scope(overlay.page.sidebar_target().into(), cx)
+                    overlay.nav.scope(overlay.page.tab_target().into(), cx)
                 } else {
                     handle
                 }
@@ -222,25 +208,31 @@ impl Library {
                 focus,
             });
             overlay.page = page;
+            overlay.blur_drag = None;
             overlay.compare_off = false;
             overlay.preview_started = None;
             overlay.focus.focus(w, cx);
         } else {
             let focus = cx.focus_handle();
             let nav = SettingsNavigation::default();
-            nav.scope(page.sidebar_target().into(), cx).focus(w, cx);
+            nav.scope(page.tab_target().into(), cx).focus(w, cx);
             self.settings_overlay = Some(SettingsOverlay {
                 page,
                 compare_off: false,
                 preview_started: None,
                 scroll: ScrollHandle::new(),
-                sidebar_scroll: ScrollHandle::new(),
+                preview_glass: Default::default(),
+                preview_item: None,
+                blur_drag: None,
                 focus,
                 nav,
                 launcher: active.unwrap_or_else(|| self.focus.clone()),
                 history: Vec::new(),
                 last_focus: Default::default(),
             });
+        }
+        if page == SettingsPage::Appearance {
+            self.preview_motion(w, cx);
         }
         if matches!(page, SettingsPage::Display | SettingsPage::VideoQuality)
             && crate::player::PLAYBACK_CAPS.display_controls
@@ -258,8 +250,18 @@ impl Library {
         cx.notify();
     }
 
+    pub(in crate::ui) fn take_settings(
+        &mut self,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Option<SettingsOverlay> {
+        let mut overlay = self.settings_overlay.take()?;
+        overlay.preview_glass.get_mut().clear(w, cx);
+        Some(overlay)
+    }
+
     pub(in crate::ui) fn close_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(overlay) = self.settings_overlay.take() {
+        if let Some(overlay) = self.take_settings(w, cx) {
             self.rebind = None;
             self.popup_menu = None;
             self.state.wheel_motion = None;
@@ -273,6 +275,9 @@ impl Library {
             && let Some(previous) = overlay.history.pop()
         {
             overlay.page = previous.page;
+            overlay.compare_off = false;
+            overlay.preview_started = None;
+            overlay.blur_drag = None;
             overlay.scroll = previous.scroll;
             self.rebind = None;
             self.state.wheel_motion = None;
@@ -312,6 +317,7 @@ impl Library {
         match key {
             "escape" => self.close_settings(w, cx),
             "backspace" if !typing => self.back_settings(w, cx),
+            _ if !typing && self.settings_blur_key(key, w, cx) => {}
             _ if !typing && self.settings_key(key, w, cx) => {}
             _ => return,
         }
@@ -342,13 +348,13 @@ impl Library {
         }
     }
 
-    pub(super) fn sidebar_button(
+    pub(super) fn tab_button(
         &self,
         overlay: &SettingsOverlay,
         button: Stateful<Div>,
         cx: &App,
     ) -> Stateful<Div> {
-        overlay.nav.button(button, SettingsRegion::Sidebar, cx)
+        overlay.nav.button(button, SettingsRegion::Tabs, cx)
     }
 
     pub(super) fn settings_header_button(
@@ -462,8 +468,15 @@ impl Library {
                 })
                 .or(painted.first()),
             None => painted.first(),
-            Some((_, from, _)) => painted
+            Some((_, from, region)) => painted
                 .iter()
+                // Scrolled rows can sit behind the fixed header in layout coordinates.
+                // Only enter content through the visible part of its viewport.
+                .filter(|(_, bounds, candidate)| {
+                    *region == SettingsRegion::Content
+                        || *candidate != SettingsRegion::Content
+                        || (key == "down" && bounds.bottom() > scroll.bounds().top())
+                })
                 .filter_map(|target| {
                     distance(key, *from, target.1).map(|distance| (distance, target))
                 })

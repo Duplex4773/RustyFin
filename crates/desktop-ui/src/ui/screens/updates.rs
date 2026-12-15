@@ -112,7 +112,7 @@ impl Library {
                     .on_click(move |_, _, cx| cx.open_url(release.as_deref().unwrap_or(RELEASES))),
             );
         self.settings_section(
-            "App updates",
+            "Windows release",
             group().child(
                 div()
                     .px(px(13.))

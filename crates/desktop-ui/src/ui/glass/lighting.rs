@@ -222,23 +222,29 @@ impl EdgeLight {
 
 impl ArtworkGlass {
     pub(in crate::ui) fn edge_light(&self, shelf: bool) -> Option<Div> {
-        self.light_layer(shelf, &self.lighting, false)
+        self.light_layer(shelf, &self.lighting)
     }
 
     /// The sample uses the banner textures with an independent clock. Never
     /// advance the suspended page or mutate the saved strengths to compare.
     pub(in crate::ui) fn preview_light(
-        &self,
+        &mut self,
+        image: &RenderImage,
         prefs: AppearancePreferences,
         elapsed: Duration,
     ) -> Option<Div> {
         let mut light = Lighting::default();
         light.tick(prefs, false, Instant::now());
+        if (light.live > 0. || light.adaptive > 0.)
+            && let Some(layer) = &mut self.layers
+        {
+            layer.edge.get_or_insert_with(|| EdgeLight::sample(image));
+        }
         light.phase = (elapsed.as_secs_f32() * LIGHT_SPEED).min(std::f32::consts::TAU);
-        self.light_layer(false, &light, true)
+        self.light_layer(false, &light)
     }
 
-    fn light_layer(&self, shelf: bool, light: &Lighting, preview: bool) -> Option<Div> {
+    fn light_layer(&self, shelf: bool, light: &Lighting) -> Option<Div> {
         if light.adaptive == 0. && (shelf || light.live == 0.) {
             return None;
         }
@@ -268,31 +274,10 @@ impl ArtworkGlass {
             }
             layer
         };
-        let mut sampled = false;
         for (art, weight) in self.visible_layers() {
             if let Some(edge) = &art.edge {
                 layer = paint(layer, edge, weight);
-                sampled = true;
             }
-        }
-        if preview && !sampled {
-            // Settings also opens from bare pages without a decoded banner.
-            static SAMPLE: OnceLock<EdgeLight> = OnceLock::new();
-            let edge = SAMPLE.get_or_init(|| {
-                let gradient = image::RgbaImage::from_fn(36, 18, |x, y| {
-                    let c = if x < 18 {
-                        [121, 92, 52]
-                    } else {
-                        [80, 128, 215]
-                    };
-                    let a = 1. - (x as f32 - 27.).hypot(y as f32 - 8.) / 42.;
-                    let [b, g, r] = c.map(|v| (v as f32 * a) as u8);
-                    image::Rgba([b, g, r, 255])
-                });
-                let (rim, highlight) = frames(&gradient, 36, 18);
-                EdgeLight::from_frames(rim, highlight)
-            });
-            layer = paint(layer, edge, 1.);
         }
         Some(layer)
     }

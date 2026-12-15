@@ -238,6 +238,8 @@ mod tests {
             serde_json::from_str(r#"{"appearance":{"reduce_motion":true}}"#).unwrap();
         assert_eq!(profile.appearance.adaptive_light, ArtworkEffect::Off);
         assert_eq!(profile.appearance.live_backdrops, ArtworkEffect::Off);
+        assert_eq!(profile.appearance.settings_blur, 7);
+        profile.appearance.settings_blur = 12;
         profile.appearance.adaptive_light = ArtworkEffect::Subtle;
         profile.appearance.live_backdrops = ArtworkEffect::Bold;
         let json = serde_json::to_string(&profile).unwrap();
@@ -352,6 +354,7 @@ mod tests {
         assert!(!legacy.poster_gallery);
         let settings = DesktopSettings {
             appearance: AppearancePreferences {
+                settings_blur: 15,
                 adaptive_light: preferences::ArtworkEffect::Vivid,
                 live_backdrops: preferences::ArtworkEffect::Subtle,
                 oled_surfaces: true,

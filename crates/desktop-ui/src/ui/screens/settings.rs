@@ -1,4 +1,29 @@
 use super::*;
+mod live_preview;
+pub(in crate::ui) const MAX_SETTINGS_BLUR: u8 = 18;
+const SETTINGS_WIDTH: f32 = 1120.;
+const DEFAULT_ACCENT: u32 = 0xffb47c;
+const MAIN_TABS: &[(SettingsPage, &str, &str)] = &[
+    (SettingsPage::Appearance, "Appearance", "nav/appearance"),
+    (SettingsPage::Home, "Discover", "nav/home"),
+    (SettingsPage::VideoQuality, "Playback", "nav/shows"),
+    (SettingsPage::Downloads, "Downloads", DOWNLOAD_ICON),
+    (SettingsPage::Profiles, "Profiles", "nav/profiles"),
+    (SettingsPage::Services, "Services", "nav/services"),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    (SettingsPage::Updates, "App updates", "nav/updates"),
+];
+
+fn tab_columns(width: Pixels, count: usize) -> usize {
+    if width >= px(106. * count as f32 + 26.) {
+        count
+    } else if width >= px(440.) {
+        count.div_ceil(2)
+    } else {
+        3
+    }
+}
+
 use crate::preferences::{
     AppearancePreferences, ArtworkColourIntensity, ArtworkEffect, FeaturedBackground, GalleryMode,
 };
@@ -60,7 +85,7 @@ impl SettingsPage {
         }
     }
 
-    pub(super) fn sidebar_target(self) -> (&'static str, usize) {
+    pub(super) fn tab_target(self) -> (&'static str, usize) {
         match self {
             Self::Codecs => ("settings-sub", Self::VideoQuality as usize),
             Self::VideoQuality
@@ -76,10 +101,7 @@ impl SettingsPage {
 }
 
 const SETTINGS_RADIUS: f32 = 18.;
-// The one-pixel panel border insets the surfaces painted by its children.
-const SETTINGS_INNER_RADIUS: f32 = SETTINGS_RADIUS - 1.;
-const SETTINGS_GLASS_OPACITY: f32 = 0.72;
-const SETTINGS_SIDEBAR: u32 = (BG << 8) | 0xb8;
+const SETTINGS_GLASS_OPACITY: f32 = 0.80;
 const PLAYBACK_PAGES: &[SettingsPage] = &[
     SettingsPage::VideoQuality,
     SettingsPage::Playback,
@@ -88,6 +110,14 @@ const PLAYBACK_PAGES: &[SettingsPage] = &[
     SettingsPage::Shortcuts,
     SettingsPage::Display,
 ];
+
+fn subpages(page: SettingsPage) -> &'static [SettingsPage] {
+    match page {
+        SettingsPage::VideoQuality => PLAYBACK_PAGES,
+        SettingsPage::Profiles => &[SettingsPage::Profiles, SettingsPage::Backup],
+        _ => &[],
+    }
+}
 
 fn settings_card() -> Div {
     div()
@@ -276,10 +306,28 @@ impl From<Div> for SettingAdornment {
 }
 
 impl Library {
+    fn settings_colours(
+        &self,
+        overlay: &SettingsOverlay,
+    ) -> Option<crate::ui::glass::ArtworkColours> {
+        if overlay.page == SettingsPage::Appearance
+            && let Some(colours) = overlay.preview_glass.borrow().surface_colours()
+        {
+            return Some(colours);
+        }
+        self.artwork.glass.surface_colours()
+    }
+
     pub(super) fn settings_artwork_accent(&self) -> Option<Rgba> {
-        self.settings_overlay.as_ref()?;
+        let overlay = self.settings_overlay.as_ref()?;
+        if overlay.page == SettingsPage::Appearance {
+            return Some(
+                self.settings_colours(overlay)
+                    .map_or_else(|| rgb(DEFAULT_ACCENT), |c| c.accent),
+            );
+        }
         self.season_colour()
-            .or_else(|| self.artwork.glass.surface_colours().map(|c| c.accent))
+            .or_else(|| self.settings_colours(overlay).map(|c| c.accent))
     }
 
     pub(super) fn settings_row(
@@ -607,7 +655,7 @@ impl Library {
             && self.prefs.appearance.live_backdrops != ArtworkEffect::Off
     }
 
-    fn preview_motion(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn preview_motion(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.preview_motion_enabled(cx) {
             return;
         }
@@ -646,461 +694,6 @@ impl Library {
             }
         })
         .detach();
-    }
-
-    fn preview_controls(&self, cx: &Context<Self>) -> Option<Div> {
-        let off = self
-            .settings_overlay
-            .as_ref()
-            .is_some_and(|o| o.compare_off);
-        let playing = self
-            .settings_overlay
-            .as_ref()
-            .is_some_and(|o| o.preview_started.is_some());
-        if !off
-            && self.prefs.appearance.adaptive_light == ArtworkEffect::Off
-            && !self.preview_motion_enabled(cx)
-        {
-            return None;
-        }
-        Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .items_center()
-                .child(label(
-                    if off {
-                        "Preview · Effects off"
-                    } else {
-                        "Preview"
-                    },
-                    14.,
-                    BODY,
-                ))
-                .child(
-                    self.settings_choice(
-                        cx,
-                        "compare-artwork-effects",
-                        if off {
-                            "Show selected effects"
-                        } else {
-                            "Compare with Off"
-                        },
-                        off,
-                    )
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if let Some(overlay) = &mut s.settings_overlay {
-                            overlay.compare_off = !overlay.compare_off;
-                            overlay.preview_started = None;
-                            cx.notify();
-                        }
-                    })),
-                )
-                .when(self.preview_motion_enabled(cx), |d| {
-                    d.child(
-                        self.settings_choice(
-                            cx,
-                            "preview-live-backdrops",
-                            if playing {
-                                "Replay motion"
-                            } else {
-                                "Preview motion"
-                            },
-                            playing,
-                        )
-                        .on_click(cx.listener(|s, _, w, cx| s.preview_motion(w, cx))),
-                    )
-                }),
-        )
-    }
-
-    fn background_choice(
-        &self,
-        index: usize,
-        mode: FeaturedBackground,
-        name: &'static str,
-        cx: &App,
-    ) -> Stateful<Div> {
-        let active = self.prefs.home.featured.background == mode;
-        let accent = self.cinema_accent();
-        let frame = self
-            .artwork
-            .marquee_layers()
-            .last()
-            .map(|(image, _)| image)
-            .or_else(|| match &self.state.screen {
-                Screen::Detail(item, _) => self.artwork.get(crate::ui::artwork::background(item)),
-                _ => None,
-            });
-        let (dominant, secondary) = self
-            .artwork
-            .glass
-            .surface_colours()
-            .map(|colours| (colours.dominant, colours.secondary))
-            .unwrap_or((rgb(0x345c79), rgb(0xd78050)));
-        let strength = match self.prefs.home.featured.colour_intensity {
-            ArtworkColourIntensity::Subtle => 0.42,
-            ArtworkColourIntensity::Vivid => 0.68,
-            ArtworkColourIntensity::Bold => 0.92,
-        };
-        let ink = |tint| {
-            rgb(0).blend(Rgba {
-                a: strength,
-                ..tint
-            })
-        };
-        let (edge, centre) = match mode {
-            FeaturedBackground::OledBlack => (rgb(0), rgba(0)),
-            FeaturedBackground::ArtworkHalo => (
-                rgb(0),
-                Rgba {
-                    a: 0.48,
-                    ..ink(dominant)
-                },
-            ),
-            FeaturedBackground::ArtworkWash => (
-                ink(dominant),
-                Rgba {
-                    a: 0.45,
-                    ..ink(secondary)
-                },
-            ),
-        };
-        let radius = px(8.);
-        let layer = |angle, left, right| {
-            div()
-                .absolute()
-                .inset_0()
-                .rounded_t(radius)
-                .bg(linear_gradient(
-                    angle,
-                    linear_color_stop(left, 0.),
-                    linear_color_stop(right, 1.),
-                ))
-        };
-        let overlay = self.settings_overlay.as_ref();
-        let mut prefs = self.prefs.appearance;
-        prefs.reduce_motion |= !scrolling::animations_enabled(cx);
-        let light = if overlay.is_some_and(|o| o.compare_off) {
-            None
-        } else {
-            let elapsed = overlay
-                .and_then(|o| o.preview_started)
-                .map(|t| t.elapsed())
-                .unwrap_or_default();
-            self.artwork.glass.preview_light(prefs, elapsed)
-        };
-        let preview = div()
-            .relative()
-            .w_full()
-            .h(px(102.))
-            .rounded_t(radius)
-            .bg(linear_gradient(
-                125.,
-                linear_color_stop(dominant, 0.),
-                linear_color_stop(secondary, 1.),
-            ))
-            .children(frame.map(|image| {
-                img(image)
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .rounded_t(radius)
-            }))
-            .child(layer(90., edge, centre))
-            .when(mode != FeaturedBackground::ArtworkWash, |d| {
-                d.child(layer(
-                    180.,
-                    rgba(0),
-                    rgba(if mode == FeaturedBackground::OledBlack {
-                        0x000000ff
-                    } else {
-                        0x000000a0
-                    }),
-                ))
-            })
-            .children(light)
-            .child(
-                div()
-                    .absolute()
-                    .bottom_2()
-                    .left_2()
-                    .child(crate::navigation_icons::wordmark(87., 22.)),
-            );
-        let button = div()
-            .id(("featured-background", index))
-            .flex_1()
-            .min_w(px(154.))
-            .rounded(px(10.))
-            .border_2()
-            .border_color(if active { accent } else { rgba(REST_EDGE) })
-            .bg(if active {
-                Rgba { a: 0.14, ..accent }
-            } else {
-                rgba(0x080a1066)
-            })
-            .cursor_pointer()
-            .hover(|d| d.bg(rgb(ACTIVE)))
-            .child(preview)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_2()
-                    .py_2()
-                    .child(label(name, 13., TEXT).font_weight(FontWeight::SEMIBOLD))
-                    .when(active, |d| {
-                        d.child(icon("\u{e73e}", 13.).text_color(accent))
-                    }),
-            );
-        self.settings_button(accessibility::button(button, name, None, active), cx)
-    }
-
-    fn appearance_settings(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.prefs.home.featured.background;
-        let choices = [
-            (
-                FeaturedBackground::OledBlack,
-                "OLED Black",
-                "Fade the artwork into pure black.",
-            ),
-            (
-                FeaturedBackground::ArtworkHalo,
-                "Artwork Halo",
-                "Blend colour around the artwork and keep the outer edges black.",
-            ),
-            (
-                FeaturedBackground::ArtworkWash,
-                "Artwork Wash",
-                "Blend two artwork colours across the full banner.",
-            ),
-        ];
-        let description = choices
-            .iter()
-            .find_map(|&(mode, _, description)| (current == mode).then_some(description));
-        let background = group().child(
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(section_heading("Featured background", 18.))
-                .child(label(
-                    "Used on Discover and on movie, TV show and collection pages.",
-                    14.,
-                    BODY,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(choices.into_iter().enumerate().map(
-                            |(index, (mode, name, _))| {
-                                self.background_choice(index, mode, name, cx)
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        if s.prefs.home.featured.background != mode {
-                                            s.update_settings(cx, |settings| {
-                                                settings.home.featured.background = mode
-                                            });
-                                        }
-                                    }))
-                            },
-                        )),
-                )
-                .children(self.preview_controls(cx))
-                .children(description.map(|text| label(text, 14., BODY)))
-                .when(current != FeaturedBackground::OledBlack, |panel| {
-                    let current = self.prefs.home.featured.colour_intensity;
-                    panel
-                        .child(section_heading("Artwork colour intensity", 15.))
-                        .child(
-                            div().flex().flex_wrap().gap_2().children(
-                                [
-                                    (ArtworkColourIntensity::Subtle, "Subtle"),
-                                    (ArtworkColourIntensity::Vivid, "Vivid"),
-                                    (ArtworkColourIntensity::Bold, "Bold"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(
-                                    |(index, (intensity, name))| {
-                                        self.settings_choice(
-                                            cx,
-                                            ("artwork-intensity", index),
-                                            name,
-                                            current == intensity,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |s, _, _, cx| {
-                                                if s.prefs.home.featured.colour_intensity
-                                                    != intensity
-                                                {
-                                                    s.update_settings(cx, |settings| {
-                                                        settings.home.featured.colour_intensity =
-                                                            intensity;
-                                                    });
-                                                }
-                                            }),
-                                        )
-                                    },
-                                ),
-                            ),
-                        )
-                }),
-        );
-        let mut appearance = self.prefs.appearance;
-        let mut row =
-            |id, name, description, field: fn(&mut AppearancePreferences) -> &mut bool| {
-                self.settings_row(
-                    cx,
-                    id,
-                    "\u{e790}",
-                    name,
-                    description,
-                    toggle(*field(&mut appearance)),
-                )
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.update_settings(cx, |settings| {
-                        let value = field(&mut settings.appearance);
-                        *value = !*value;
-                    });
-                }))
-            };
-        let artwork = rows([
-            row(
-                "oled-surfaces",
-                "OLED dark surfaces",
-                "Use pure black behind desktop pages and keep cards and menus distinct",
-                |p| &mut p.oled_surfaces,
-            ),
-            row(
-                "artwork-accents",
-                "Use artwork accent colours",
-                "Tint the active tab and carousel indicator using the featured artwork",
-                |p| &mut p.artwork_accent_colours,
-            ),
-            row(
-                "artwork-glass-navigation",
-                "Artwork glass navigation",
-                "Blend the centred tabs and toolbar with the featured artwork",
-                |p| &mut p.artwork_glass_navigation,
-            ),
-            row(
-                "ambient-shelf-lighting",
-                "Show ambient shelf lighting",
-                "Show artwork lighting behind Discover shelves and collection covers",
-                |p| &mut p.ambient_shelf_lighting,
-            ),
-            row(
-                "show-title-logos",
-                "Use artwork title logos",
-                "Show supplied title logos where available",
-                |p| &mut p.show_title_logos,
-            ),
-            row(
-                "show-technical-badges",
-                "Show technical badges",
-                "Show resolution, dynamic range and codec on artwork cards",
-                |p| &mut p.show_technical_badges,
-            ),
-            row(
-                "show-rating-badges",
-                "Show rating badges",
-                "Show score badges on posters",
-                |p| &mut p.show_rating_badges,
-            ),
-        ]);
-        let motion = rows([
-            row(
-                "reduce-motion",
-                "Reduce motion",
-                "Use immediate transitions and pause automatic featured rotation",
-                |p| &mut p.reduce_motion,
-            ),
-            row(
-                "blur-player-dock",
-                "Blur the player dock",
-                "Soften the picture behind the playback controls when supported",
-                |p| &mut p.blur_player_dock,
-            ),
-        ]);
-        let effects = group().child(
-            div().p_3().flex().flex_col().gap_3()
-                .child(self.effect_choice(
-                    "adaptive-light", "Adaptive light",
-                    "Carry colours from the edges of the artwork into the banner and shelf below.",
-                    |a| &mut a.adaptive_light, cx))
-                .child(self.effect_choice(
-                    "live-backdrops", "Live backdrops",
-                    if appearance.reduce_motion || !scrolling::animations_enabled(cx) {
-                        "Paused by Reduce motion. Your strength is saved."
-                    } else {
-                        "Slowly shift light over artwork. Pauses while scrolling, playing video or using another window."
-                    },
-                    |a| &mut a.live_backdrops, cx))
-        );
-        section_stack()
-            .child(background)
-            .child(effects)
-            .child(self.gallery_settings(cx))
-            .child(self.settings_section("Artwork and surfaces", artwork, cx))
-            .child(self.settings_section("Motion and player", motion, cx))
-            .child(self.settings_section("Details theme media", self.detail_theme_settings(cx), cx))
-    }
-
-    fn effect_choice(
-        &self,
-        id: &'static str,
-        title: &'static str,
-        description: &'static str,
-        field: fn(&mut AppearancePreferences) -> &mut ArtworkEffect,
-        cx: &Context<Self>,
-    ) -> Div {
-        let mut appearance = self.prefs.appearance;
-        let current = *field(&mut appearance);
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(section_heading(title, 16.))
-            .child(label(description, 14., BODY))
-            .child(
-                div().flex().flex_wrap().gap_2().mt_1().children(
-                    [
-                        (ArtworkEffect::Off, "Off"),
-                        (ArtworkEffect::Subtle, "Subtle"),
-                        (ArtworkEffect::Vivid, "Vivid"),
-                        (ArtworkEffect::Bold, "Bold"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (level, name))| {
-                        self.named_settings_choice(
-                            cx,
-                            (id, i),
-                            name,
-                            format!("{title}, {name}"),
-                            current == level,
-                        )
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if let Some(overlay) = &mut s.settings_overlay {
-                                overlay.compare_off = false;
-                                overlay.preview_started = None;
-                                cx.notify();
-                            }
-                            if current != level {
-                                s.update_settings(cx, |prefs| {
-                                    *field(&mut prefs.appearance) = level
-                                });
-                            }
-                        }))
-                    }),
-                ),
-            )
     }
 
     fn gallery_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -1248,317 +841,172 @@ impl Library {
         list
     }
 
-    fn settings_sidebar(
-        &self,
-        overlay: &SettingsOverlay,
-        width: Pixels,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn settings_tabs(&self, overlay: &SettingsOverlay, width: Pixels, cx: &Context<Self>) -> Div {
         use SettingsPage::*;
-        type SidebarEntry = (SettingsPage, &'static str, &'static str);
-        let groups: &[(&str, &[SidebarEntry])] = &[
-            (
-                "Interface",
-                &[
-                    (Appearance, "Appearance", "nav/settings"),
-                    (Home, "Discover", "nav/home"),
-                ],
-            ),
-            (
-                "Media",
-                &[
-                    (VideoQuality, "Playback", "nav/shows"),
-                    (Downloads, "Downloads", DOWNLOAD_ICON),
-                ],
-            ),
-            (
-                "Connections",
-                &[
-                    (Profiles, "Profiles", "nav/profiles"),
-                    (Services, "Services", "nav/libraries"),
-                ],
-            ),
-            #[cfg(all(windows, target_arch = "x86_64"))]
-            ("Application", &[(Updates, "App updates", "nav/settings")]),
-        ];
-        let list =
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .children(groups.iter().map(|(heading, entries)| {
-                    let mut group = div().flex().flex_col().gap_1().child(
-                        label(*heading, 12., META)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .ml(px(9.))
-                            .mb(px(2.)),
-                    );
-                    for &(page, name, glyph) in *entries {
-                        let children = match page {
-                            VideoQuality => PLAYBACK_PAGES,
-                            Profiles => &[Backup],
-                            _ => &[],
-                        };
-                        let selected = overlay.page.category() == page;
-                        let expanded = (!children.is_empty()).then_some(selected);
-                        group = group.child(self.settings_sidebar_link(
-                            overlay,
-                            page,
-                            name,
-                            Some(glyph),
-                            selected,
-                            expanded,
-                            cx,
-                        ));
-                        if expanded == Some(true) {
-                            group = group.child(
-                                div()
-                                    .ml(px(15.))
-                                    .pl(px(7.))
-                                    .border_l_1()
-                                    .border_color(rgba(REST_EDGE))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .children(
-                                        children
-                                            .iter()
-                                            .copied()
-                                            .filter(|&child| {
-                                                child != Display
-                                                    || crate::player::PLAYBACK_CAPS.display_controls
-                                            })
-                                            .map(|child| {
-                                                let name = match child {
-                                                    Shortcuts => "Controls",
-                                                    Streaming => "Streaming",
-                                                    _ => child.title(),
-                                                };
-                                                let selected = child == overlay.page
-                                                    || (child == VideoQuality
-                                                        && overlay.page == Codecs);
-                                                self.settings_sidebar_link(
-                                                    overlay, child, name, None, selected, None, cx,
-                                                )
-                                            }),
-                                    ),
-                            );
-                        }
-                    }
-                    group
-                }));
-        div()
-            .relative()
-            .w(width)
-            .min_h_0()
+        let active = overlay.page.category();
+        let accent = self
+            .settings_artwork_accent()
+            .unwrap_or_else(|| rgb(DEFAULT_ACCENT));
+        let compact = width < px(885.);
+        let columns = tab_columns(width, MAIN_TABS.len());
+        let mut strip = div()
             .flex_none()
-            .border_r_1()
+            .w_full()
+            .flex()
+            .flex_col()
+            .border_b_1()
             .border_color(rgba(REST_EDGE))
-            .rounded_bl(px(SETTINGS_INNER_RADIUS))
-            .bg(rgba(SETTINGS_SIDEBAR))
-            .child(
-                div()
-                    .id("settings-sidebar")
-                    .size_full()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&overlay.sidebar_scroll)
-                    .pl(px(12.))
-                    .pr(px(14.))
-                    .pt(px(15.))
-                    .pb(px(24.))
-                    .child(list),
-            )
-            .child(settings_scrollbar(
-                "settings-sidebar-scrollbar",
-                &overlay.sidebar_scroll,
-                self.settings_artwork_accent().unwrap_or_else(|| rgb(BODY)),
-            ))
+            .px_3();
+        for tabs in MAIN_TABS.chunks(columns) {
+            let row = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .children(tabs.iter().map(|&(page, name, glyph)| {
+                    let selected = page == active;
+                    let colour = if selected { accent } else { rgb(BODY) };
+                    let button = div()
+                        .id(("settings-main", page as usize))
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(if compact { 36. } else { 46. }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(transparent_black())
+                        .hover(|d| d.bg(rgba(HOVER_FILL)))
+                        .active(|d| d.bg(rgba(PRESS_FILL)))
+                        .focus_visible(|d| d.border_color(rgb(FOCUS)))
+                        .cursor_pointer()
+                        .when(!compact, |d| {
+                            d.child(svg_icon(glyph, 16., BODY).text_color(colour))
+                        })
+                        .child(
+                            label(name, if compact { 13. } else { 14. }, BODY)
+                                .font_weight(if selected {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(colour)
+                                .truncate(),
+                        )
+                        .when(selected, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_1()
+                                    .right_1()
+                                    .h(px(2.))
+                                    .rounded_full()
+                                    .bg(accent),
+                            )
+                        });
+                    self.tab_button(
+                        overlay,
+                        accessibility::button(button, name, None, selected),
+                        cx,
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.select_settings_tab(page, w, cx)))
+                }));
+            strip = strip.child(row);
+        }
+        let children = subpages(active);
+        if !children.is_empty() {
+            let row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .py_2()
+                .border_t_1()
+                .border_color(rgba(REST_EDGE))
+                .children(
+                    children
+                        .iter()
+                        .copied()
+                        .filter(|page| {
+                            *page != Display || crate::player::PLAYBACK_CAPS.display_controls
+                        })
+                        .map(|page| {
+                            let selected = overlay.page == page
+                                || (page == VideoQuality && overlay.page == Codecs);
+                            let name = match page {
+                                Streaming => "Streaming",
+                                Profiles => "Accounts",
+                                _ => page.title(),
+                            };
+                            let button = div()
+                                .id(("settings-sub", page as usize))
+                                .h(px(32.))
+                                .px_3()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(transparent_black())
+                                .when(selected, |d| {
+                                    d.bg(Rgba { a: 0.15, ..accent })
+                                        .border_color(Rgba { a: 0.35, ..accent })
+                                })
+                                .hover(|d| d.bg(rgba(MICRO_FILL)))
+                                .active(|d| d.bg(rgba(PRESS_FILL)))
+                                .focus_visible(|d| d.border_color(rgb(FOCUS)))
+                                .child(
+                                    label(name, 13., BODY)
+                                        .text_color(if selected { accent } else { rgb(BODY) })
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                );
+                            self.tab_button(
+                                overlay,
+                                accessibility::button(button, name, None, selected),
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.select_settings_tab(page, w, cx)),
+                            )
+                        }),
+                );
+            strip = strip.child(row);
+        }
+        strip
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn settings_sidebar_link(
-        &self,
-        overlay: &SettingsOverlay,
-        page: SettingsPage,
-        name: &'static str,
-        glyph: Option<&'static str>,
-        selected: bool,
-        expanded: Option<bool>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let id = (
-            if glyph.is_some() {
-                "settings-main"
-            } else {
-                "settings-sub"
-            },
-            page as usize,
-        );
-        let accent = self.settings_artwork_accent().unwrap_or_else(|| rgb(BODY));
-        let (fill, hover) = match (selected, expanded.is_some()) {
-            (true, false) => (Rgba { a: 0.15, ..accent }, Rgba { a: 0.22, ..accent }),
-            (true, true) => (rgba(0xffffff10), rgba(0xffffff1d)),
-            (false, _) => (transparent_black().into(), rgba(MICRO_FILL)),
-        };
-        let button = div()
-            .id(id)
-            .focusable()
-            .tab_stop(true)
-            .w_full()
-            .min_h(px(if glyph.is_some() { 36. } else { 30. }))
-            .px_2()
-            .py_1()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .rounded_md()
-            .border_1()
-            .border_color(transparent_black())
-            .cursor_pointer()
-            .bg(fill)
-            .hover(move |d| d.bg(hover))
-            .active(|d| d.bg(rgba(GLASS_FILL)))
-            .focus_visible(|d| {
-                d.border_color(rgb(FOCUS))
-                    .shadow(vec![illumination(rgb(FOCUS), 1.)])
-            })
-            .when(selected && glyph.is_none(), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(7.))
-                        .bottom(px(7.))
-                        .w(px(2.))
-                        .rounded_full()
-                        .bg(accent),
-                )
-            })
-            .when_some(glyph, |d, glyph| {
-                d.child(svg_icon(glyph, 16., BODY).text_color(if selected {
-                    accent
-                } else {
-                    rgb(BODY)
-                }))
-            })
-            .child(
-                label(
-                    name,
-                    if glyph.is_some() { 14. } else { 13. },
-                    if selected { TEXT } else { BODY },
-                )
-                .flex_1()
-                .min_w_0()
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                }),
-            )
-            .when_some(expanded, |d, expanded| {
-                d.child(
-                    icon(if expanded { "\u{e70d}" } else { NEXT }, 10.)
-                        .text_color(rgb(META))
-                        .flex_none(),
-                )
-            });
-        self.sidebar_button(
-            overlay,
-            accessibility::button(button, name, None, selected),
-            cx,
-        )
-        .on_click(cx.listener(move |s, _, w, cx| {
-            s.open_settings(page, w, cx);
-            if let Some(overlay) = &s.settings_overlay {
-                overlay
-                    .nav
-                    .scope(page.sidebar_target().into(), cx)
-                    .focus(w, cx);
-            }
-        }))
+    fn select_settings_tab(&mut self, page: SettingsPage, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(page, w, cx);
+        if let Some(overlay) = &self.settings_overlay {
+            overlay.nav.scope(page.tab_target().into(), cx).focus(w, cx);
+        }
     }
 
     pub(super) fn settings_panel(
         &self,
         overlay: &SettingsOverlay,
-        w: &Window,
+        w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         overlay.nav.begin_layout();
         let page = overlay.page;
         let viewport = w.viewport_size();
-        let (dominant, ink, accent) = self.artwork.glass.surface_colours().map_or_else(
-            || (rgb(SURFACE), rgb(BG), rgb(BODY)),
-            |colours| {
-                (
-                    colours.dominant,
-                    rgb(BG).blend(Rgba {
-                        a: 0.38,
-                        ..colours.secondary
-                    }),
-                    colours.accent,
-                )
-            },
-        );
-        let accent = self.season_colour().unwrap_or(accent);
-        let side = if viewport.width >= px(720.) {
-            (viewport.width * 0.075).min(px(80.))
+        let side = if viewport.width >= px(960.) {
+            (viewport.width * 0.055).min(px(80.))
         } else {
             px(12.)
         };
-        let margin = (viewport.height * 0.07).clamp(px(12.), px(46.));
+        let margin = (viewport.height * 0.055).clamp(px(10.), px(46.));
         let available = viewport.height - titlebar::height(w) - 2. * margin;
-        let header = div()
-            .rounded_t(px(SETTINGS_INNER_RADIUS))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .pl(px(if viewport.width >= px(720.) { 24. } else { 16. }))
-            .pr(px(14.))
-            .py(px(8.))
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(
-                    Rgba {
-                        a: 0.90,
-                        ..dominant
-                    },
-                    0.,
-                ),
-                linear_color_stop(Rgba { a: 0.90, ..ink }, 0.82),
-            ))
-            .border_b_1()
-            .border_color(rgba(REST_EDGE))
-            .when(overlay.has_parent(), |d| {
-                d.child(
-                    self.settings_header_button(overlay, "Back in Settings", BACK, cx)
-                        .on_click(cx.listener(|s, _, w, cx| s.back_settings(w, cx))),
-                )
-            })
-            .child(page_heading("Settings", 22.))
-            .child(div().flex_1())
-            .when(viewport.width >= px(480.), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .text_color(rgb(BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(format!("RustyFin {}", crate::app_version())),
-                )
-            })
-            .child(
-                self.settings_header_button(overlay, "Close Settings", "\u{e711}", cx)
-                    .on_click(cx.listener(|s, _, w, cx| s.close_settings(w, cx))),
-            );
-        let panel_width = (viewport.width - 2. * side).min(px(1120.));
-        let sidebar_width = (panel_width * 0.22).clamp(px(184.), px(212.));
-        let padding = px(if panel_width >= px(820.) { 24. } else { 14. });
+        let panel_width = (viewport.width - 2. * side).min(px(SETTINGS_WIDTH));
+        let padding = px(if panel_width >= px(820.) { 28. } else { 16. });
+        let inner = panel_width - 2. * padding - px(2.);
         let card = |form: Div| settings_card().p_2().child(form);
         let body = match page {
-            SettingsPage::Appearance => self.appearance_settings(cx),
+            SettingsPage::Appearance => self.appearance_settings(overlay, inner, w, cx),
             SettingsPage::Profiles => self.profile_settings(cx),
             SettingsPage::Shortcuts => self.shortcuts_settings(cx),
             SettingsPage::Home => self.home_settings(cx),
@@ -1577,6 +1025,97 @@ impl Library {
                 .child(card(self.anime_settings(true, cx)))
                 .child(card(self.other_services(cx))),
         };
+        let colours = self.settings_colours(overlay);
+        let accent = self
+            .settings_artwork_accent()
+            .unwrap_or_else(|| rgb(DEFAULT_ACCENT));
+        let dominant = colours.map_or(rgb(SURFACE), |c| {
+            rgb(SURFACE).blend(Rgba {
+                a: 0.46,
+                ..c.dominant
+            })
+        });
+        let ink = colours.map_or(rgb(BG), |c| {
+            rgb(BG).blend(Rgba {
+                a: 0.19,
+                ..c.secondary
+            })
+        });
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .pl_5()
+            .pr_3()
+            .pt_2()
+            .pb_1()
+            .when(overlay.has_parent(), |d| {
+                d.child(
+                    self.settings_header_button(overlay, "Back in Settings", BACK, cx)
+                        .on_click(cx.listener(|s, _, w, cx| s.back_settings(w, cx))),
+                )
+            })
+            .when(!overlay.has_parent(), |d| {
+                // Show only the fin from the same supersampled Waterline asset as Discover.
+                d.child(
+                    div()
+                        .w(px(29.))
+                        .h(px(24.))
+                        .overflow_hidden()
+                        .child(crate::navigation_icons::wordmark(96., 24.)),
+                )
+            })
+            .child(page_heading("Settings", 22.))
+            .child(div().flex_1())
+            .when(viewport.width >= px(480.), |d| {
+                d.child(
+                    label(format!("RustyFin {}", crate::app_version()), 14., BODY)
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM),
+                )
+            })
+            .child(
+                self.settings_header_button(overlay, "Close Settings", "\u{e711}", cx)
+                    .on_click(cx.listener(|s, _, w, cx| s.close_settings(w, cx))),
+            );
+        let content = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .mb(px(10.))
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .size_full()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&overlay.scroll)
+                    .px(padding)
+                    .pt(px(20.))
+                    .pb(px(26.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .when(page != SettingsPage::Appearance, |d| {
+                                d.child(page_heading(page.title(), 26.).mb_4())
+                            })
+                            .child(reveal_panel(
+                                body,
+                                ("settings-page", page as usize),
+                                point(px(8.), px(0.)),
+                                cx,
+                            )),
+                    ),
+            )
+            .child(settings_scrollbar(
+                "settings-content-scrollbar",
+                &overlay.scroll,
+                accent,
+            ));
         div()
             .id("settings-overlay")
             .absolute()
@@ -1588,7 +1127,7 @@ impl Library {
                     .id("settings-backdrop")
                     .absolute()
                     .inset_0()
-                    .backdrop_blur(px(4.))
+                    .backdrop_blur(px(self.settings_blur(overlay) as f32))
                     .bg(rgba(0x00000062))
                     .on_click(cx.listener(|s, _, w, cx| s.close_settings(w, cx))),
             )
@@ -1609,7 +1148,7 @@ impl Library {
                             .aria_label(page.title())
                             .occlude()
                             .w_full()
-                            .max_w(px(1120.))
+                            .max_w(px(SETTINGS_WIDTH))
                             .h(available.clamp(px(0.), px(800.)))
                             .flex()
                             .flex_col()
@@ -1637,63 +1176,8 @@ impl Library {
                             .shadow(vec![panel_shadow()])
                             .focus_trap("settings-focus", &overlay.focus)
                             .child(header)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(self.settings_sidebar(overlay, sidebar_width, cx))
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .min_h_0()
-                                            .child(
-                                                div()
-                                                    .id("settings-scroll")
-                                                    .size_full()
-                                                    .min_h_0()
-                                                    .overflow_y_scroll()
-                                                    .track_scroll(&overlay.scroll)
-                                                    .px(padding)
-                                                    .pt(px(20.))
-                                                    .pb(px(30.))
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .when(
-                                                                page.category()
-                                                                    == SettingsPage::VideoQuality,
-                                                                |d| {
-                                                                    d.child(
-                                                                        label(
-                                                                            "Playback", 13., BODY,
-                                                                        )
-                                                                        .text_color(accent),
-                                                                    )
-                                                                },
-                                                            )
-                                                            .child(
-                                                                page_heading(page.title(), 27.)
-                                                                    .mb_4(),
-                                                            )
-                                                            .child(reveal_panel(
-                                                                body,
-                                                                ("settings-page", page as usize),
-                                                                point(px(8.), px(0.)),
-                                                                cx,
-                                                            )),
-                                                    ),
-                                            )
-                                            .child(settings_scrollbar(
-                                                "settings-content-scrollbar",
-                                                &overlay.scroll,
-                                                accent,
-                                            )),
-                                    ),
-                            )
+                            .child(self.settings_tabs(overlay, panel_width, cx))
+                            .child(content)
                             .child(overlay.reveal_focused())
                             .children(self.action_notice(cx)),
                     ),
@@ -1710,5 +1194,60 @@ impl Library {
                 .child(titlebar::buttons(w, cx))
                 .when(!w.is_maximized(), |d| d.child(titlebar::top_resize_edge()))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAIN_TABS, SettingsPage::*, subpages, tab_columns};
+    use gpui::px;
+
+    #[test]
+    fn settings_routes_keep_their_tab_and_focus_target() {
+        for page in [
+            Appearance,
+            Home,
+            Playback,
+            VideoQuality,
+            Tracks,
+            Streaming,
+            Shortcuts,
+            Display,
+            Codecs,
+            Downloads,
+            Profiles,
+            Backup,
+            Services,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Updates,
+        ] {
+            let parent = page.category();
+            assert_eq!(
+                MAIN_TABS.iter().filter(|tab| tab.0 == parent).count(),
+                1,
+                "{}",
+                page.title()
+            );
+            let (kind, target) = page.tab_target();
+            if parent == page && kind == "settings-main" {
+                assert_eq!(target, page as usize);
+            } else {
+                assert_eq!(kind, "settings-sub");
+                let section = if page == Codecs { VideoQuality } else { page };
+                assert_eq!(target, section as usize);
+                assert!(subpages(parent).contains(&section));
+            }
+        }
+    }
+
+    #[test]
+    fn tabs_have_room_for_their_labels_at_desktop_and_compact_widths() {
+        for count in [6, 7] {
+            assert_eq!(tab_columns(px(1120.), count), count);
+            for width in [398., 480., 652., 744., 805., 880., 1120.] {
+                let columns = tab_columns(px(width), count);
+                assert!((width - 26.) / columns as f32 >= 100.);
+            }
+        }
     }
 }

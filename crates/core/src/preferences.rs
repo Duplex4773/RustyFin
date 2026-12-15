@@ -211,6 +211,8 @@ pub enum ArtworkEffect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearancePreferences {
+    /// Blur radius in logical pixels behind the desktop Settings overlay.
+    pub settings_blur: u8,
     pub adaptive_light: ArtworkEffect,
     pub live_backdrops: ArtworkEffect,
     pub oled_surfaces: bool,
@@ -231,6 +233,7 @@ pub struct AppearancePreferences {
 impl Default for AppearancePreferences {
     fn default() -> Self {
         Self {
+            settings_blur: 7,
             adaptive_light: ArtworkEffect::Off,
             live_backdrops: ArtworkEffect::Off,
             oled_surfaces: false,
@@ -788,6 +791,7 @@ mod backup_tests {
             ..Default::default()
         };
         source.mpv.shader = Shader::Custom("old shader".into());
+        source.appearance.settings_blur = 13;
         source.mpv.custom_shaders.push("old shader".into());
 
         let old = serde_json::to_vec(&Backup {
@@ -816,6 +820,7 @@ mod backup_tests {
             assert_eq!(settings.download_destination, current.download_destination);
             assert_eq!(settings.mpv.custom_shaders, current.mpv.custom_shaders);
             assert_eq!(settings.subtitle_size, 48);
+            assert_eq!(settings.appearance.settings_blur, 13);
             assert!(!settings.autoplay);
         }
     }

@@ -90,6 +90,7 @@ enum Target {
     Input(Entity<InputState>),
     Seek(f64),
     Volume,
+    SettingsBlur,
     ShowPlaybackControls,
 }
 
@@ -256,6 +257,13 @@ impl Accessibility {
                                         if let Some(seconds) = slider_value(data) {
                                             let _ = view.update(cx, |s, cx| {
                                                 s.seek_to(seconds.clamp(0., duration), cx)
+                                            });
+                                        }
+                                    }
+                                    (Target::SettingsBlur, data) => {
+                                        if let Some(value) = slider_value(data) {
+                                            let _ = view.update(cx, |s, cx| {
+                                                s.set_settings_blur(value.round() as u8, cx);
                                             });
                                         }
                                     }
@@ -750,6 +758,22 @@ pub(super) fn timeline(
 
 pub(super) fn volume(control: Stateful<Div>, value: f64, focus: &FocusHandle) -> Stateful<Div> {
     slider(control, "Volume", 100., value * 100., focus, Target::Volume)
+}
+
+pub(super) fn settings_blur(
+    control: Stateful<Div>,
+    value: u8,
+    maximum: u8,
+    focus: &FocusHandle,
+) -> Stateful<Div> {
+    slider(
+        control,
+        "Backdrop blur",
+        maximum.into(),
+        value.into(),
+        focus,
+        Target::SettingsBlur,
+    )
 }
 
 fn slider(

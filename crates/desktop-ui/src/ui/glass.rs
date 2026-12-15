@@ -546,6 +546,19 @@ impl ArtworkGlass {
             .child(ambient_dither())
     }
 
+    /// Use the exact Discover colour mask, fitted inside the preview's rounded frame.
+    pub(super) fn preview_background(&self, radius: gpui::Pixels) -> Option<gpui::Img> {
+        let mask = self.layers.as_ref()?.featured_background.clone()?;
+        Some(
+            img(mask)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Fill)
+                .rounded_t(radius),
+        )
+    }
+
     pub fn hero_light(&self) -> Div {
         div()
             .absolute()

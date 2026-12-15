@@ -548,7 +548,7 @@ impl Library {
             .child(self.download_activity_trigger(accessibility::keyboard_focus(button, cx), cx));
         for (page, glyph, label) in [
             (
-                SettingsPage::VideoQuality,
+                SettingsPage::Appearance,
                 "nav/settings",
                 "Settings".to_owned(),
             ),

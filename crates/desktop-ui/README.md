@@ -32,7 +32,9 @@ On desktop, hovering over a Top Pick shows the shared ranking reason when availa
 
 The Appearance page also controls OLED page backgrounds, artwork accents, shelf lighting, title logos, poster badges, reduced motion and playback dock blur. Existing profiles inherit their current appearance. Each switch is saved with the active profile and included in settings backups. Artwork accents use a 4.5:1 contrast floor for active indicators and return to white when no usable featured artwork is available.
 
-**Settings → Appearance** previews OLED Black, Artwork Halo and Artwork Wash using the same artwork. **Compare with Off** temporarily removes the light effects from the previews. **Show selected effects** restores them. **Preview motion** plays one cycle when live backdrops are enabled and motion is allowed. The comparison leaves the saved strengths unchanged.
+The Settings gear opens **Appearance** over a blurred view of the current page. The tabs keep Playback categories grouped and put Settings backup under Profiles. **Backdrop blur** controls the Settings overlay independently of player dock blur. Drag the slider or focus it and use Left and Right. Existing profiles start at 7 px.
+
+**Live preview** uses artwork already loaded in the library. Select a thumbnail or either arrow to change the sample without advancing Discover. **Compare** shows OLED Black with the light effects off. **Show changes** restores the selected look. Comparing leaves the profile untouched. **Preview motion** plays one cycle when live backdrops are enabled and motion is allowed.
 
 On wide screens, a short Continue Watching row puts the episode title and resume time beside the still. Selecting another season keeps the main resume point and shows the selected season’s opener or next playable episode separately. Missing posters use the title and year after artwork loading finishes.
 

@@ -2,6 +2,11 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.143 - 2026-12-15
+
+- Preview appearance changes on library artwork in Settings, compare with effects off and adjust the blur behind the overlay.
+- Reach each Settings category from the top tabs, with grouped playback controls and profile backups.
+
 ## 0.1.142 - 2026-12-15
 
 - Adapt Discover to each backdrop and add illustrated featured controls.

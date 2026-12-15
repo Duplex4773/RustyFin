@@ -9,7 +9,6 @@ const SHELF_DURATION: Duration = Duration::from_millis(165);
 enum Surface {
     Page,
     Settings,
-    SettingsSidebar,
     Shelf(ShelfKind),
     PlayerMenu(PlayerMenu),
     Lyrics,
@@ -285,14 +284,9 @@ impl Library {
             return;
         }
         self.gallery.input();
-        let Some((surface, mut handle)) = self.primary_scroll_surface() else {
+        let Some((_, handle)) = self.primary_scroll_surface() else {
             return;
         };
-        if surface == Surface::Settings
-            && let Some(overlay) = &self.settings_overlay
-        {
-            handle = overlay.controller_scroll_handle(w, cx);
-        }
         let offset = handle.offset();
         let next = (offset.y + px(delta)).clamp(-handle.max_offset().y, px(0.));
         if next != offset.y {
@@ -307,21 +301,12 @@ impl Library {
         w: &Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let Some(primary) = self.primary_scroll_surface() else {
+        let Some((surface, handle)) = self.primary_scroll_surface() else {
             self.state.wheel_motion = None;
             return None;
         };
-        let sidebar = self
-            .settings_overlay
-            .as_ref()
-            .filter(|_| self.adding_connection.is_none() && primary.0 == Surface::Settings)
-            .map(|overlay| (Surface::SettingsSidebar, overlay.sidebar_scroll.clone()));
-        let surfaces = [Some(primary), sidebar];
         if let Some(mut motion) = self.state.wheel_motion.take()
-            && let Some((_, handle)) = surfaces
-                .iter()
-                .flatten()
-                .find(|(surface, _)| *surface == motion.surface)
+            && motion.surface == surface
             && motion.position == handle.offset().y
         {
             let moving = motion.advance(
@@ -341,33 +326,22 @@ impl Library {
             canvas(
                 |_, _, _| (),
                 move |_, _, w, _| {
-                    let mut before = [px(0.); 2];
-                    // The root is painted before the scroll containers. Observe the offset
-                    // around GPUI's wheel dispatch so its hit testing selects the recipient,
-                    // including when a popup or the alphabet rail owns the gesture.
+                    let mut before = px(0.);
+                    // Observe GPUI's dispatch so a popup or the alphabet rail can own the gesture.
                     w.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
-                            for (index, (_, handle)) in surfaces.iter().flatten().enumerate() {
-                                before[index] = handle.offset().y;
-                            }
-                        } else if let Some((index, (surface, handle))) = surfaces
-                            .iter()
-                            .flatten()
-                            .enumerate()
-                            .find(|(index, (_, handle))| {
-                                handle.offset().y != before[*index]
-                                    || (event.delta.precise()
-                                        && handle.bounds().contains(&event.position))
-                            })
+                            before = handle.offset().y;
+                        } else if handle.offset().y != before
+                            || (event.delta.precise() && handle.bounds().contains(&event.position))
                         {
                             let _ = view.update(cx, |s, cx| {
                                 s.formats.expanded = None;
                                 s.artwork.glass.lighting.scrolling();
                                 s.state.wheel_input(
-                                    *surface,
-                                    handle,
+                                    surface,
+                                    &handle,
                                     event.delta,
-                                    before[index],
+                                    before,
                                     Instant::now(),
                                     animations_enabled(cx),
                                 );

@@ -173,6 +173,24 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "nav/appearance",
+        glyph!(
+            r#"<path d="M12 2a10 10 0 1 0 0 20c2 0 2.6-1.7 1.5-3.2C12 16.7 13 15 15.4 15H18c2.5 0 4-1.6 4-4C22 6 17 2 12 2Z" fill="none" stroke="black" stroke-width="1.8"/><circle cx="6.9" cy="12.4" r="1.35"/><circle cx="9" cy="7.9" r="1.35"/><circle cx="14" cy="7" r="1.35"/><circle cx="17.6" cy="10.6" r="1.35"/>"#
+        ),
+    ),
+    (
+        "nav/updates",
+        glyph!(
+            r#"<path d="M3 10a9.2 9.2 0 0 1 15.5-4.5L21 8m0-5v5h-5m5 6a9.2 9.2 0 0 1-15.5 4.5L3 16m0 5v-5h5" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
+        "nav/services",
+        glyph!(
+            r#"<path d="m9 15 6-6m-4-2 3-3a4.24 4.24 0 0 1 6 6l-3 3m-4 4-3 3a4.24 4.24 0 0 1-6-6l3-3" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#
+        ),
+    ),
+    (
         "nav/home",
         glyph!(
             r#"<path d="m2 11 10-8 10 8M4.5 9v12h5v-6h5v6h5V9" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#

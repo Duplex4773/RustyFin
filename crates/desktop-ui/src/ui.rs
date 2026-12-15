@@ -1060,7 +1060,7 @@ impl Library {
         self.failed_action = None;
         self.rebind = None;
         self.server = None;
-        self.settings_overlay = None;
+        self.take_settings(window, cx);
         self.adding_connection = None;
         self.explore = Explore::new(window, cx);
         self.services = services::Services::new(window, cx);
@@ -1146,7 +1146,7 @@ impl Library {
     }
 
     fn navigate(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_overlay = None;
+        self.take_settings(window, cx);
         self.leave_view(window, cx);
         let profile = self
             .server
