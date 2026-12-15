@@ -99,7 +99,7 @@ pub fn downloaded_episode_group(
             playing.series_id.is_some()
                 && d.item.kind == "Episode"
                 && d.item.series_id == playing.series_id
-                && d.ready(profile)
+                && d.playable_on_disk(profile)
                 && seen.insert(d.item.id.clone())
         })
         .map(|d| {

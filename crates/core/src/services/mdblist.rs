@@ -29,29 +29,6 @@ impl Rating {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::Rating;
-
-    #[test]
-    fn imdb_score_requires_attribution_and_uses_the_ten_point_scale() {
-        let mut rating = Rating {
-            source: "tmdb".into(),
-            value: Some(8.4),
-            score: Some(84.),
-        };
-        assert_eq!(rating.imdb_score(), None);
-
-        rating.source = "IMDb".into();
-        rating.score = Some(83.);
-        assert_eq!(rating.imdb_score(), Some(8.4));
-        rating.value = None;
-        assert_eq!(rating.imdb_score(), Some(8.3));
-        rating.score = Some(101.);
-        assert_eq!(rating.imdb_score(), None);
-    }
-}
-
 impl Ratings {
     pub fn new(key: String) -> Result<Self> {
         ensure!(!key.trim().is_empty(), "Enter the MDBList API key.");
@@ -108,5 +85,28 @@ impl Ratings {
             .into_iter()
             .filter(|r| r.score.is_some() || r.value.is_some())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rating;
+
+    #[test]
+    fn imdb_score_requires_attribution_and_uses_the_ten_point_scale() {
+        let mut rating = Rating {
+            source: "tmdb".into(),
+            value: Some(8.4),
+            score: Some(84.),
+        };
+        assert_eq!(rating.imdb_score(), None);
+
+        rating.source = "IMDb".into();
+        rating.score = Some(83.);
+        assert_eq!(rating.imdb_score(), Some(8.4));
+        rating.value = None;
+        assert_eq!(rating.imdb_score(), Some(8.3));
+        rating.score = Some(101.);
+        assert_eq!(rating.imdb_score(), None);
     }
 }

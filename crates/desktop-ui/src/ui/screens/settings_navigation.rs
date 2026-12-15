@@ -184,25 +184,6 @@ fn distance(key: &str, from: Bounds<Pixels>, to: Bounds<Pixels>) -> Option<(Pixe
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::distance;
-    use gpui::{Bounds, point, px, size};
-
-    #[test]
-    fn directional_focus_prefers_a_same_column_control_in_the_next_row() {
-        let bounds = |x, y| Bounds::new(point(px(x), px(y)), size(px(40.), px(30.)));
-        let here = bounds(50., 0.);
-        let adjacent = bounds(100., 0.);
-        let below = bounds(50., 40.);
-        let diagonal = bounds(0., 40.);
-        assert!(distance("right", here, adjacent).is_some());
-        assert!(distance("down", here, adjacent).is_none());
-        assert!(distance("left", here, diagonal).is_none());
-        assert!(distance("down", here, below).unwrap() < distance("down", here, diagonal).unwrap());
-    }
-}
-
 impl Library {
     pub(in crate::ui) fn open_settings(
         &mut self,
@@ -509,5 +490,24 @@ impl Library {
         }
         cx.notify();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::distance;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn directional_focus_prefers_a_same_column_control_in_the_next_row() {
+        let bounds = |x, y| Bounds::new(point(px(x), px(y)), size(px(40.), px(30.)));
+        let here = bounds(50., 0.);
+        let adjacent = bounds(100., 0.);
+        let below = bounds(50., 40.);
+        let diagonal = bounds(0., 40.);
+        assert!(distance("right", here, adjacent).is_some());
+        assert!(distance("down", here, adjacent).is_none());
+        assert!(distance("left", here, diagonal).is_none());
+        assert!(distance("down", here, below).unwrap() < distance("down", here, diagonal).unwrap());
     }
 }

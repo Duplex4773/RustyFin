@@ -61,8 +61,7 @@ impl Library {
                     continue;
                 }
             }
-            if let Some(frame) = item.chapter_tile(i, &source.id, 320)
-            {
+            if let Some(frame) = item.chapter_tile(i, &source.id, 320) {
                 frames.push((i, frame));
             }
         }

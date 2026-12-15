@@ -12,12 +12,6 @@ pub(super) fn duration(ticks: u64) -> String {
     }
 }
 
-pub(super) fn year(item: &Item) -> Option<u32> {
-    item.production_year
-        .or_else(|| item.premiere_date.as_ref()?.get(..4)?.parse().ok())
-        .filter(|y| *y > 0)
-}
-
 pub(super) fn fraction(item: &Item) -> f32 {
     if watched(item) {
         return 1.;
@@ -46,7 +40,7 @@ pub(in crate::ui::screens) struct CollectionStats {
 
 impl CollectionStats {
     pub(in crate::ui::screens) fn new(items: &[Item]) -> Self {
-        let years = items.iter().filter_map(year);
+        let years = items.iter().filter_map(Item::collection_year);
         let years = years.clone().min().zip(years.max()).map(|(a, b)| {
             if a == b {
                 a.to_string()
@@ -173,6 +167,18 @@ mod tests {
             "UserData": {"PlaybackPositionTicks": pos * MINUTE, "Played": played}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn collection_dates_follow_release_order_and_ignore_placeholder_years() {
+        let mut earlier = film(1991, None, 0, false);
+        earlier.premiere_date = Some("1989-06-01T00:00:00Z".into());
+        let mut undated = film(1, None, 0, false);
+        undated.premiere_date = Some("0001-01-01T00:00:00Z".into());
+        let mut fallback = film(1990, None, 0, false);
+        fallback.premiere_date = undated.premiere_date.clone();
+        let stats = CollectionStats::new(&[earlier, fallback, undated]);
+        assert_eq!(stats.years.as_deref(), Some("1989–1990"));
     }
 
     #[test]

@@ -407,10 +407,9 @@ pub fn offline_group(
     let mut downloads: Vec<_> = records
         .iter()
         .filter(|d| {
-            d.ready(profile)
-                && !d.removed(profile)
-                && ((from.item.album_id.is_some() && from.item.album_id == d.item.album_id)
-                    || (from.item.series_id.is_some() && from.item.series_id == d.item.series_id))
+            ((from.item.album_id.is_some() && from.item.album_id == d.item.album_id)
+                || (from.item.series_id.is_some() && from.item.series_id == d.item.series_id))
+                && d.playable_on_disk(profile)
         })
         .cloned()
         .collect();
@@ -444,7 +443,7 @@ pub fn offline_episode_neighbors<'a>(
         d.item.kind == "Episode"
             && d.item.series_id.as_deref() == Some(series)
             && d.item.id != playing.id
-            && d.ready(profile)
+            && d.playable_on_disk(profile)
     }) {
         if let Some(key) = order(&download.item) {
             if key < at && previous.as_ref().is_none_or(|(then, _)| key > *then) {
@@ -488,7 +487,7 @@ mod tests {
             specials: false,
             cleanup_finished: true,
         };
-        preferences::save(&profile.join("sync-rules.json"), &[rule.clone()])?;
+        preferences::save(&profile.join("sync-rules.json"), &[&rule])?;
         let mut watched = old.item.clone();
         watched
             .user_data
@@ -531,6 +530,47 @@ mod tests {
     }
 
     #[test]
+    fn offline_playback_skips_incomplete_editions_and_removed_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let profile = root.path();
+        let copy = |id: &str, number: u32, source: &str, size: u64| -> Result<Download> {
+            let record: Download = from_value(json!({
+                "item": {"Id":id, "Name":id, "Type":"Episode", "SeriesId":"show",
+                    "ParentIndexNumber":1, "IndexNumber":number},
+                "source": {"Id":source, "Size":size}, "format":"mkv", "queued":0
+            }))?;
+            let dir = record.dir(profile);
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join("original"), b"data")?;
+            Ok(record)
+        };
+        let current = copy("one", 1, "one", 4)?;
+        let removed = copy("two", 2, "two", 4)?;
+        std::fs::write(removed.dir(profile).join("removed"), [])?;
+        let broken = copy("three", 3, "bad", 5)?;
+        let valid = copy("three", 3, "good", 4)?;
+        let records = [current, removed, broken, valid];
+        let playing = &records[0];
+        let queue = offline_group(&records, playing, profile);
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[1].source.id, "good");
+        let (_, next) = offline_episode_neighbors(&records, &playing.item, profile);
+        assert_eq!(next.unwrap().source.id, "good");
+        let group = crate::jellyfin::episodes::downloaded_episode_group(
+            profile,
+            &records,
+            &playing.item,
+            None,
+        );
+        assert_eq!(group.episodes.len(), 2);
+        assert_eq!(group.episodes[1].id, "three");
+        assert!(records[1].local(profile).is_err());
+        assert!(records[2].local(profile).is_err());
+        assert!(records[2].dir(profile).join("original").exists());
+        Ok(())
+    }
+
+    #[test]
     fn offline_neighbors_use_ready_numbered_episodes_and_keep_the_first_edition() -> Result<()> {
         let root = tempfile::tempdir()?;
         let make = |id: &str,
@@ -547,7 +587,7 @@ mod tests {
             if ready {
                 let dir = download.dir(root.path());
                 std::fs::create_dir_all(&dir)?;
-                std::fs::write(dir.join("original"), [])?;
+                std::fs::write(dir.join("original"), b"data")?;
             }
             Ok(download)
         };

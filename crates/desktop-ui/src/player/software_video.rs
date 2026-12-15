@@ -58,7 +58,7 @@ impl SoftwareVideo {
             frame.extend_from_slice(&row[..row_bytes]);
         }
         // GPUI's sprite atlas accepts BGRA. libmpv leaves the padding byte undefined.
-        for pixel in frame.chunks_exact_mut(4) {
+        for pixel in frame.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         Ok(image::RgbaImage::from_raw(width, height, frame))

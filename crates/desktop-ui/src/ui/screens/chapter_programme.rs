@@ -14,7 +14,6 @@ fn visible_chapters(
     start..(start + count).min(len)
 }
 
-
 impl Library {
     pub(in crate::ui) fn chapter_window(&self, item: &Item, w: &Window) -> Range<usize> {
         let chapters = item.chapters.as_deref().unwrap_or_default();

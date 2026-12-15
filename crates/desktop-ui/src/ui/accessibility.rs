@@ -651,7 +651,15 @@ pub(super) fn keyboard_focus(control: Stateful<Div>, cx: &App) -> Stateful<Div> 
 pub(super) fn menu_item(name: impl Into<SharedString>) -> gpui_component::menu::PopupMenuItem {
     let name = name.into();
     gpui_component::menu::PopupMenuItem::element(move |_, _| {
-        let mut row = div().relative().w_full().truncate().child(name.clone());
+        // Leave room for the menu's icon, checkmark and scroll thumb. Keep the
+        // original name on the accessibility node even when the text elides.
+        let mut row = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .pr_2()
+            .truncate()
+            .child(name.clone());
         if active() {
             let mut node = Node::new(Role::MenuItem);
             node.set_label(name.as_str());

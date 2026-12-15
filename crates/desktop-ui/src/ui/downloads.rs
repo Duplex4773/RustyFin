@@ -650,10 +650,11 @@ impl Library {
         let result = d.local(profile);
         let lyrics = preferences::load(&d.dir(profile).join("lyrics.json")).unwrap_or_default();
         let result = result.and_then(|(item, original, vtt)| {
-            let adjustments = resume
-                .is_some()
-                .then_some(self.controls.adjustments)
-                .unwrap_or_default();
+            let adjustments = if resume.is_some() {
+                self.controls.adjustments
+            } else {
+                Default::default()
+            };
             let mut request = PlayRequest::try_from(original)?;
             if let Some((position, checkpoint)) = resume {
                 request.restore_position(position);

@@ -1411,6 +1411,7 @@ impl PopupMenu {
                     h_flex()
                         .flex_row_dir(cx)
                         .flex_1()
+                        .min_w_0()
                         .min_h(item_height)
                         .items_center()
                         .gap_x_1()
@@ -1455,19 +1456,23 @@ impl PopupMenu {
                     h_flex()
                         .flex_row_dir(cx)
                         .w_full()
+                        .min_w_0()
                         .gap_3()
                         .items_center()
                         .justify_between()
-                        .when(!show_link_icon, |this| this.child(label.clone()))
+                        .when(!show_link_icon, |this| {
+                            this.child(div().min_w_0().truncate().child(label.clone()))
+                        })
                         .children(right_check_icon)
                         .when(show_link_icon, |this| {
                             this.child(
                                 h_flex()
                                     .flex_row_dir(cx)
                                     .w_full()
+                                    .min_w_0()
                                     .justify_between()
                                     .gap_1p5()
-                                    .child(label.clone())
+                                    .child(div().min_w_0().truncate().child(label.clone()))
                                     .child(
                                         Icon::new(IconName::ExternalLink)
                                             .xsmall()
@@ -1510,10 +1515,11 @@ impl PopupMenu {
                             h_flex()
                                 .flex_row_dir(cx)
                                 .flex_1()
+                                .min_w_0()
                                 .gap_2()
                                 .items_center()
                                 .justify_between()
-                                .child(label.clone())
+                                .child(div().min_w_0().truncate().child(label.clone()))
                                 .child(
                                     Icon::new(if LayoutDirection::global(cx).is_rtl() {
                                         IconName::ChevronLeft

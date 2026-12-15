@@ -287,11 +287,11 @@ mod tests {
             let mut orange = false;
             let mut white = false;
             let mut edge = false;
-            for (i, p) in bytes.chunks_exact(4).enumerate() {
+            for (i, p) in bytes.as_chunks::<4>().0.iter().enumerate() {
                 if i % width < width / 4 {
                     orange |= p[2] > 200 && p[0] < 90 && p[3] == 255;
                 } else {
-                    white |= p == [255; 4];
+                    white |= *p == [255; 4];
                     edge |= (1..255).contains(&p[3]);
                 }
             }
@@ -315,7 +315,14 @@ mod tests {
                 let mut min = (width, width);
                 let mut max = (0, 0);
                 let mut has_edge = false;
-                for (i, p) in image.as_bytes(0).unwrap().chunks_exact(4).enumerate() {
+                for (i, p) in image
+                    .as_bytes(0)
+                    .unwrap()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
                     has_edge |= (1..255).contains(&p[3]);
                     if p[3] >= 128 {
                         min = (min.0.min(i % width), min.1.min(i / width));
@@ -350,7 +357,14 @@ mod tests {
             let mut top = height;
             let mut right = 0;
             let mut bottom = 0;
-            for (index, pixel) in image.as_bytes(0).unwrap().chunks_exact(4).enumerate() {
+            for (index, pixel) in image
+                .as_bytes(0)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+            {
                 if pixel[3] >= 128 {
                     let (x, y) = (index % width, index / width);
                     left = left.min(x);

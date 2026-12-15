@@ -809,7 +809,7 @@ impl Library {
                     self.downloads.records.iter().find(|d| {
                         d.reference(account)
                             .is_some_and(|edition| edition.item == target)
-                            && d.ready(profile)
+                            && d.playable_on_disk(profile)
                     })
                 });
             if let Some(download) = ready.cloned() {

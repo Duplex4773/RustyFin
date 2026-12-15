@@ -346,12 +346,22 @@ impl FormatCatalog {
 }
 
 impl Formats {
+    /// Summarise the copies that answered. A failed account cannot supply
+    /// badges or erase the results of another account that is still online.
     pub fn for_copies(copies: impl IntoIterator<Item = (Server, Item)>) -> Result<Self> {
-        let mut summary = Self::default();
+        let mut summary = None;
+        let mut failure = None;
         for (server, item) in copies {
-            summary.merge(server.card_formats(&item)?);
+            match server.card_formats(&item) {
+                Ok(file) => summary.get_or_insert_with(Self::default).merge(file),
+                Err(error) => failure = Some(error),
+            }
         }
-        Ok(summary)
+        match (summary, failure) {
+            (Some(formats), _) => Ok(formats),
+            (None, Some(error)) => Err(error),
+            (None, None) => Ok(Self::default()),
+        }
     }
 }
 

@@ -107,6 +107,20 @@ mod tests {
     }
 
     #[test]
+    fn zero_reported_size_means_unknown_but_an_empty_file_is_never_complete() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let mut record = download();
+        record.source.size = Some(0);
+        let dir = record.dir(profile);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("original"), []).unwrap();
+        assert_eq!(record.file_status(profile), Some(FileStatus::Incomplete));
+        fs::write(dir.join("original"), b"data").unwrap();
+        assert_eq!(record.file_status(profile), Some(FileStatus::Complete(4)));
+    }
+
+    #[test]
     fn clearing_completed_is_bound_to_one_transfer_and_keeps_the_file() {
         let data = tempfile::tempdir().unwrap();
         let profile = data.path();

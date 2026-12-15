@@ -66,8 +66,8 @@ impl CardPreview {
                     let row = (2 * (y + (index / 2) * 4) + 1) * height / 16;
                     let col = (2 * (x + (index % 2) * 4) + 1) * width / 16;
                     let i = (row * width + col) * 4;
-                    for c in 0..3 {
-                        sums[c] += u32::from(*pixels.get(i + c)?);
+                    for (channel, sum) in sums.iter_mut().enumerate() {
+                        *sum += u32::from(*pixels.get(i + channel)?);
                     }
                 }
             }

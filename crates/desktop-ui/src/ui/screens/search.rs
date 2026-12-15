@@ -564,8 +564,16 @@ impl Library {
             .flex_col()
             .items_start()
             .gap_1()
-            .child(metadata_label(info.join("  ·  "), 12., MUTED))
-            .child(title(item.name.clone(), if height < 140. { 23. } else { 29. }).line_clamp(1));
+            .child(
+                metadata_label(info.join("  ·  "), 12., MUTED)
+                    .w_full()
+                    .truncate(),
+            )
+            .child(
+                title(item.name.clone(), if height < 140. { 23. } else { 29. })
+                    .w_full()
+                    .truncate(),
+            );
         let result = item.clone();
         let details_button = named_pill(
             "best-details",
@@ -597,7 +605,7 @@ impl Library {
                 context.push(timing);
             }
             if !context.is_empty() {
-                copy = copy.child(label(context.join("  ·  "), 14., TEXT).line_clamp(1));
+                copy = copy.child(label(context.join("  ·  "), 14., TEXT).w_full().truncate());
             }
             let label = if target.kind == "Episode" {
                 episode_play_label(target)
@@ -730,11 +738,16 @@ impl Library {
                 .child(
                     title(item.name.clone(), 14.)
                         .mt_1()
-                        .line_clamp(1)
+                        .w_full()
+                        .truncate()
                         .when(person, |d| d.text_center()),
                 )
                 .when(item.kind == "Episode", |d| {
-                    d.child(metadata_label(item.caption(), 12., MUTED).line_clamp(1))
+                    d.child(
+                        metadata_label(item.caption(), 12., MUTED)
+                            .w_full()
+                            .truncate(),
+                    )
                 })
         } else {
             let face = self.catalog_face(item, width, layout.poster, selected, play);

@@ -92,20 +92,21 @@ impl Library {
         };
         let mut requests = Vec::new();
         for item in items {
-            // A failed summary is cached until refresh. Don't request one
-            // from a known offline owner while browsing the saved catalogue.
-            if self.is_offline(Some(item)) {
+            // A merged card may have a reachable copy even when its first
+            // owner is offline. Don't cache a failure if all owners are down.
+            let copies = std::iter::once(item).chain(&item.copies);
+            if copies.clone().all(|copy| self.is_offline(Some(copy))) {
                 continue;
             }
             let Some(request) = self.formats.cache.begin(item) else {
                 continue;
             };
-            let mut copies = Vec::new();
-            for copy in std::iter::once(item).chain(&item.copies) {
-                if let Some(server) = self.source_server(copy.origin.as_deref()) {
-                    copies.push((server, copy.clone()));
-                }
-            }
+            let copies: Vec<_> = copies
+                .filter(|copy| !self.is_offline(Some(copy)))
+                .filter_map(|copy| {
+                    Some((self.source_server(copy.origin.as_deref())?, copy.clone()))
+                })
+                .collect();
             requests.push((request, copies));
             if !self.formats.cache.has_capacity() {
                 break;

@@ -2679,7 +2679,7 @@ impl Library {
             }
         }
         let update = |item: &mut Item| apply(item, active.as_deref());
-        self.home.update_items(&update);
+        self.home.update_items(update);
         self.featured.iter_mut().for_each(&update);
         for shelf in &mut self.shelves {
             shelf.items.iter_mut().for_each(&update);

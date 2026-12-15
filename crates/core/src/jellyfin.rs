@@ -1010,6 +1010,19 @@ fn read_response<T: DeserializeOwned>(response: Response) -> Result<T> {
 }
 
 #[cfg(test)]
+fn test_config() -> ClientConfig {
+    ClientConfig {
+        device_name: "Fixture".into(),
+        installation_id: "test-device".into(),
+        app_version: "1".into(),
+        storage: crate::preferences::StorageRoots {
+            data: std::env::temp_dir(),
+            cache: std::env::temp_dir(),
+        },
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
@@ -1249,18 +1262,5 @@ mod tests {
             request.source.media_streams.unwrap()[0].dv_profile,
             Some(if mel { 7 } else { 5 })
         );
-    }
-}
-
-#[cfg(test)]
-fn test_config() -> ClientConfig {
-    ClientConfig {
-        device_name: "Fixture".into(),
-        installation_id: "test-device".into(),
-        app_version: "1".into(),
-        storage: crate::preferences::StorageRoots {
-            data: std::env::temp_dir(),
-            cache: std::env::temp_dir(),
-        },
     }
 }

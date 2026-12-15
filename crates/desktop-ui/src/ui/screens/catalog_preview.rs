@@ -500,45 +500,6 @@ fn artwork_entry_offset(source: Bounds<Pixels>, viewport: Size<Pixels>) -> Point
     point(x, y)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Bounds, CoverFrame, POSTER_OUT, artwork_entry_offset, point, px, size};
-
-    #[test]
-    fn fullscreen_shelf_distance_does_not_turn_into_banner_travel() {
-        let viewport = size(px(3072.), px(1680.));
-        let left = Bounds::new(point(px(24.), px(992.)), size(px(144.), px(216.)));
-        let right = Bounds::new(point(px(2875.), px(1320.)), left.size);
-        let left = artwork_entry_offset(left, viewport);
-        let right = artwork_entry_offset(right, viewport);
-        assert_eq!(left.x, px(-16.));
-        assert_eq!(right.x, px(16.));
-        assert!(left.y > px(0.) && left.y <= px(7.));
-        assert_eq!(right.y, px(7.));
-    }
-
-    #[test]
-    fn poster_matches_its_card_and_fades_before_the_full_page_is_visible() {
-        let source = Bounds::new(point(px(24.), px(992.)), size(px(144.), px(216.)));
-        let mut frame = CoverFrame {
-            source,
-            offset: point(px(-16.), px(6.)),
-            progress: 0.,
-        };
-        assert_eq!(frame.poster(), Some((source, 1.)));
-        assert_eq!(frame.page_opacity(), 0.);
-        frame.progress = POSTER_OUT * 0.8;
-        let (bounds, opacity) = frame.poster().unwrap();
-        assert!(bounds.size.width <= source.size.width * 1.28);
-        assert!(bounds.size.height <= source.size.height * 1.28);
-        assert!(opacity < 0.15);
-        frame.progress = POSTER_OUT;
-        assert!(frame.poster().is_none() && frame.page_opacity() < 1.);
-        frame.progress = 1.;
-        assert_eq!(frame.page_opacity(), 1.);
-    }
-}
-
 impl Library {
     pub(in crate::ui) fn catalog_cover_for(
         &self,
@@ -710,5 +671,44 @@ impl Library {
                         .object_fit(ObjectFit::Cover),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bounds, CoverFrame, POSTER_OUT, artwork_entry_offset, point, px, size};
+
+    #[test]
+    fn fullscreen_shelf_distance_does_not_turn_into_banner_travel() {
+        let viewport = size(px(3072.), px(1680.));
+        let left = Bounds::new(point(px(24.), px(992.)), size(px(144.), px(216.)));
+        let right = Bounds::new(point(px(2875.), px(1320.)), left.size);
+        let left = artwork_entry_offset(left, viewport);
+        let right = artwork_entry_offset(right, viewport);
+        assert_eq!(left.x, px(-16.));
+        assert_eq!(right.x, px(16.));
+        assert!(left.y > px(0.) && left.y <= px(7.));
+        assert_eq!(right.y, px(7.));
+    }
+
+    #[test]
+    fn poster_matches_its_card_and_fades_before_the_full_page_is_visible() {
+        let source = Bounds::new(point(px(24.), px(992.)), size(px(144.), px(216.)));
+        let mut frame = CoverFrame {
+            source,
+            offset: point(px(-16.), px(6.)),
+            progress: 0.,
+        };
+        assert_eq!(frame.poster(), Some((source, 1.)));
+        assert_eq!(frame.page_opacity(), 0.);
+        frame.progress = POSTER_OUT * 0.8;
+        let (bounds, opacity) = frame.poster().unwrap();
+        assert!(bounds.size.width <= source.size.width * 1.28);
+        assert!(bounds.size.height <= source.size.height * 1.28);
+        assert!(opacity < 0.15);
+        frame.progress = POSTER_OUT;
+        assert!(frame.poster().is_none() && frame.page_opacity() < 1.);
+        frame.progress = 1.;
+        assert_eq!(frame.page_opacity(), 1.);
     }
 }

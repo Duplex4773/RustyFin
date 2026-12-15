@@ -605,7 +605,7 @@ fn embedded_renderer_stays_responsive_and_finishes_without_an_audio_device() -> 
             // come from the white text of the embedded SRT cue.
             let has_cue = image
                 .iter()
-                .flat_map(|block| block.0.chunks_exact(4))
+                .flat_map(|block| block.0.as_chunks::<4>().0.iter())
                 .any(|pixel| pixel[..3].iter().all(|channel| *channel >= 190));
             if rendered && ready(&status, has_cue) {
                 return Ok(());

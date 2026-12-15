@@ -153,11 +153,17 @@ impl Node {
     }
 
     fn flag(&self) -> Option<bool> {
-        (self.format == FORMAT_FLAG).then(|| unsafe { self.value.flag != 0 })
+        if self.format != FORMAT_FLAG {
+            return None;
+        }
+        Some(unsafe { self.value.flag != 0 })
     }
 
     fn integer(&self) -> Option<i64> {
-        (self.format == FORMAT_INT64).then(|| unsafe { self.value.integer })
+        if self.format != FORMAT_INT64 {
+            return None;
+        }
+        Some(unsafe { self.value.integer })
     }
 
     fn number(&self) -> Option<f64> {
@@ -248,7 +254,8 @@ fn minimum_scale(shader: &Shader) -> Option<f64> {
         | Shader::ArtCnn32
         | Shader::ArtCnn16Ds => 1.3,
         Shader::Anime4k => 1.2,
-        Shader::RavuLite | Shader::Nnedi3 => 1. / 0.707106,
+        // Match the literal HOOKED / OUTPUT threshold in both bundled hooks.
+        Shader::RavuLite | Shader::Nnedi3 => 1_000_000. / 707_106.,
         Shader::RavuZoom | Shader::SsimSuperRes => 1.,
         _ => return None,
     })

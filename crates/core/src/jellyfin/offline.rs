@@ -145,13 +145,13 @@ fn source_compressed_bitrate(
     // above its boundary. With no frame-rate limit, Jellyfin uses its 30 fps table.
     let h264_boundary: u64 = match width {
         ..=416 => 0,
-        ..=640 => 365_000,
-        ..=768 => 730_000,
-        ..=960 => 1_100_000,
-        ..=1280 => 3_000_000,
-        ..=1920 => 6_000_000,
-        ..=2560 => 13_500_000,
-        ..=3840 => 28_000_000,
+        417..=640 => 365_000,
+        641..=768 => 730_000,
+        769..=960 => 1_100_000,
+        961..=1280 => 3_000_000,
+        1281..=1920 => 6_000_000,
+        1921..=2560 => 13_500_000,
+        2561..=3840 => 28_000_000,
         _ => 50_000_000,
     };
     let (target_at_4k, boundary) = match codec {
@@ -239,15 +239,21 @@ pub enum SavedEdition<'a> {
 }
 
 impl Download {
+    /// Check the local copy before offering playback. Unlike `ready`, this
+    /// rejects empty and truncated files. Opening the copy checks it again.
     pub fn playable_on_disk(&self, profile: &Path) -> bool {
-        !self.removed(profile) && matches!(self.integrity(profile), Ok(LocalIntegrity::Ready { .. }))
+        !self.removed(profile)
+            && matches!(self.integrity(profile), Ok(LocalIntegrity::Ready { .. }))
     }
 
     /// Match a title or its downloaded descendants. An owner restored by
     /// `Download::list` refers to the active verified account address.
     pub fn belongs_to(&self, title: &Item) -> bool {
         let item = &self.item;
-        title.origin.as_ref().is_none_or(|owner| item.origin.as_ref() == Some(owner))
+        title
+            .origin
+            .as_ref()
+            .is_none_or(|owner| item.origin.as_ref() == Some(owner))
             && (item.id == title.id
                 || (title.kind == "Series" && item.series_id.as_ref() == Some(&title.id))
                 || (title.kind == "Season" && item.season_id.as_ref() == Some(&title.id))
@@ -262,27 +268,36 @@ impl Download {
         item: &Item,
         edition: SavedEdition<'_>,
     ) -> Option<&'a Self> {
-        records.iter().filter(|record| {
-            record.belongs_to(item)
-                && !matches!(edition, SavedEdition::Require(id) if record.source.id != id)
-                && record.playable_on_disk(profile)
-        }).min_by_key(|record| {
-            let progress = (record.item.id != item.id).then(|| {
-                record.item_with_progress(profile).unwrap_or_else(|_| record.item.clone())
-            });
-            let priority = match progress.as_ref() {
-                Some(entry) if entry.user_data.as_ref().and_then(|data| data.played) == Some(true) => 2,
-                Some(entry) if entry.position() == 0 => 1,
-                _ => 0,
-            };
-            (
-                matches!(edition, SavedEdition::Prefer(id) if record.source.id != id),
-                priority,
-                record.item.parent_index_number,
-                record.item.index_number,
-                record.transcode_codec().is_some(),
-            )
-        })
+        records
+            .iter()
+            .filter(|record| {
+                record.belongs_to(item)
+                    && !matches!(edition, SavedEdition::Require(id) if record.source.id != id)
+                    && record.playable_on_disk(profile)
+            })
+            .min_by_key(|record| {
+                let progress = (record.item.id != item.id).then(|| {
+                    record
+                        .item_with_progress(profile)
+                        .unwrap_or_else(|_| record.item.clone())
+                });
+                let priority = match progress.as_ref() {
+                    Some(entry)
+                        if entry.user_data.as_ref().and_then(|data| data.played) == Some(true) =>
+                    {
+                        2
+                    }
+                    Some(entry) if entry.position() == 0 => 1,
+                    _ => 0,
+                };
+                (
+                    matches!(edition, SavedEdition::Prefer(id) if record.source.id != id),
+                    priority,
+                    record.item.parent_index_number,
+                    record.item.index_number,
+                    record.transcode_codec().is_some(),
+                )
+            })
     }
 }
 
@@ -410,6 +425,7 @@ impl Download {
         self.progress_dir(profile).join("pending.json").is_file()
     }
 
+    /// Presence check for the transfer scheduler. Use `playable_on_disk` for playback.
     pub fn ready(&self, profile: &Path) -> bool {
         self.media_dir(profile)
             .is_ok_and(|dir| dir.join("original").is_file())
@@ -435,9 +451,12 @@ impl Download {
     }
 
     fn expected_size(&self) -> Option<u64> {
+        // Jellyfin can report 0 when the length isn't known. Still verify the
+        // response length during transfer and reject an empty file on disk.
         (self.quality == DownloadQuality::Original)
             .then_some(self.source.size)
             .flatten()
+            .filter(|&size| size != 0)
     }
 
     fn subtitle_track(&self) -> Option<&Stream> {
@@ -532,7 +551,12 @@ impl Download {
         let lock = transfer_lock(&dir)?;
         lock.try_lock()
             .context("Stop playback or pause the transfer before removing this download.")?;
+        let _metadata = metadata_lock(&dir)?;
         let record: Self = serde_json::from_reader(File::open(dir.join("metadata.json"))?)?;
+        ensure!(
+            record.queued == self.queued,
+            "The download has been replaced. Refresh Downloads and try again."
+        );
         record.remove_files(self.storage_profile(profile))
     }
 
@@ -682,7 +706,11 @@ impl Download {
             .try_lock_shared()
             .context("This download is being updated.")?;
         let file = self.media_dir(profile)?.join("original");
-        ensure!(file.is_file(), "This download is incomplete.");
+        ensure!(
+            !self.removed(profile)
+                && matches!(self.integrity(profile)?, LocalIntegrity::Ready { .. }),
+            "This download is incomplete or no longer available."
+        );
         let item = self.item_with_progress(profile)?;
         let sub = dir.join("subtitles.vtt");
         let vtt = if sub.is_file() {
@@ -958,39 +986,29 @@ impl Server {
         fs::create_dir_all(&folder)?;
         let _metadata = metadata_lock(&folder)?;
         let path = folder.join("metadata.json");
-        let queued_at = || -> Result<u64> {
-            Ok(std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_millis() as u64)
-        };
-        if path.is_file() {
+        let mut queued = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis() as u64;
+        let requeue_lock = if path.is_file() {
             let mut record: Download = serde_json::from_reader(File::open(&path)?)?;
             record.storage_profile = Some(physical.to_owned());
             record.restore_owner(&profile);
-            let removed = !automatic && record.removed(&profile);
-            // Keep the transfer and playback lock held while assigning a new location.
-            let _transfer = if removed {
-                let lock = transfer_lock(&folder)?;
-                lock.try_lock().context("This download is still in use.")?;
-                record.destination = current_download_destination(&profile)?;
-                if let Some(destination) = &record.destination {
-                    prepare_download_destination(physical, destination)?;
+            if automatic || !record.removed(&profile) {
+                if !automatic && record.automatic {
+                    record.automatic = false;
+                    preferences::save(&path, &record)?;
                 }
-                record.queued = queued_at()?.max(record.queued.saturating_add(1));
-                Some(lock)
-            } else {
-                None
-            };
-            if !automatic && (record.automatic || removed) {
-                record.automatic = false;
-                preferences::save(&path, &record)?;
+                return Ok(record);
             }
-            if removed {
-                fs::remove_file(folder.join("removed"))?;
-                record.set_paused(&profile, false)?;
-            }
-            return Ok(record);
-        }
+            // A removed copy has no bytes to resume. Keep its progress journal,
+            // but rebuild the metadata from the new source and track selection.
+            let lock = transfer_lock(&folder)?;
+            lock.try_lock().context("This download is still in use.")?;
+            queued = queued.max(record.queued.saturating_add(1));
+            Some(lock)
+        } else {
+            None
+        };
         source.path = None;
         self.apply_series_defaults(&item, &mut source)?;
         let audio = source.selected_audio(choice.audio)?;
@@ -1019,7 +1037,7 @@ impl Server {
             _ => format!("MP4 · {}", codec.label()),
         };
         let destination = current_download_destination(&profile)?;
-        if physical != profile
+        if (physical != profile || requeue_lock.is_some())
             && let Some(destination) = &destination
         {
             prepare_download_destination(physical, destination)?;
@@ -1037,9 +1055,13 @@ impl Server {
             subtitle,
             audio,
             format,
-            queued: queued_at()?,
+            queued,
         };
         preferences::save(&path, &download)?;
+        if requeue_lock.is_some() {
+            download.set_paused(&profile, false)?;
+            fs::remove_file(folder.join("removed"))?;
+        }
         Ok(download)
     }
 
@@ -1439,11 +1461,19 @@ mod download_tests {
         let records = [saved];
         assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Any).is_none());
         fs::write(dir.join("original"), [0; 4]).unwrap();
-        assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Require("cut")).is_some());
-        assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Require("other")).is_none());
-        assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Prefer("other")).is_some());
+        assert!(
+            Download::saved_copy(&records, &profile, &title, SavedEdition::Require("cut"))
+                .is_some()
+        );
+        assert!(
+            Download::saved_copy(&records, &profile, &title, SavedEdition::Require("other"))
+                .is_none()
+        );
+        assert!(
+            Download::saved_copy(&records, &profile, &title, SavedEdition::Prefer("other"))
+                .is_some()
+        );
         title.origin = Some("west".into());
         assert!(Download::saved_copy(&records, &profile, &title, SavedEdition::Any).is_none());
     }
-
 }

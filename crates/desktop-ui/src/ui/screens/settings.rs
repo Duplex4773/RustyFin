@@ -1255,7 +1255,8 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Div {
         use SettingsPage::*;
-        let groups: &[(&str, &[(SettingsPage, &str, &str)])] = &[
+        type SidebarEntry = (SettingsPage, &'static str, &'static str);
+        let groups: &[(&str, &[SidebarEntry])] = &[
             (
                 "Interface",
                 &[

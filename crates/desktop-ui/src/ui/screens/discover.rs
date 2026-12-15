@@ -148,13 +148,12 @@ impl Library {
             return true;
         }
         let pending = |art: crate::jellyfin::Art| !self.artwork.settled(&art);
-        if let Some(item) = featured {
-            if marquee_art(item, w).is_some_and(pending)
+        if let Some(item) = featured
+            && (marquee_art(item, w).is_some_and(pending)
                 || (self.prefs.appearance.show_title_logos
-                    && item.art(ArtKind::Logo).is_some_and(pending))
-            {
-                return true;
-            }
+                    && item.art(ArtKind::Logo).is_some_and(pending)))
+        {
+            return true;
         }
         self.shelves.first().is_some_and(|shelf| {
             let width = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;

@@ -263,6 +263,31 @@ fn new_download_destinations_keep_existing_media_and_account_ownership() -> Resu
 }
 
 #[test]
+fn requeuing_a_removed_edition_uses_current_tracks_and_rejects_stale_removal() -> Result<()> {
+    let fixture = Fixture::start()?;
+    let temp = tempfile::tempdir()?;
+    let server = fixture_login(&fixture, temp.path(), "west")?;
+    let profile = server.profile_path()?;
+    let item = server.item("episode-1")?;
+    let first = server.add_download(&item, &MediaChoice::default())?;
+    let choice = MediaChoice {
+        audio: Some(3),
+        subtitle: Some(0),
+        ..Default::default()
+    };
+    let unchanged = server.add_download(&item, &choice)?;
+    assert_eq!(unchanged.queued, first.queued);
+    assert_eq!(unchanged.audio, first.audio);
+    first.remove_local(&profile)?;
+    let fresh = server.add_download(&item, &choice)?;
+    assert_eq!((fresh.audio, fresh.subtitle), (Some(3), Some(0)));
+    assert!(fresh.queued > first.queued);
+    assert!(first.remove_local(&profile).is_err());
+    assert!(!fresh.removed(&profile) && !fresh.paused(&profile));
+    Ok(())
+}
+
+#[test]
 fn server_sdr_negotiation_keeps_the_selected_edition_and_account() -> Result<()> {
     let fixture = Fixture::start()?;
     let temp = tempfile::tempdir()?;
@@ -546,7 +571,9 @@ fn lan_session_recovers_after_an_unreachable_remote_and_a_rejected_saved_login()
     assert_eq!(renewed.device, paired.device);
     let restored = Server::restore(renewed, config)?;
     assert_eq!(restored.profile_path()?, profile);
-    assert!(matches!(restored.probe_libraries(timeout), LibraryProbe::Online(libraries) if !libraries.is_empty()));
+    assert!(
+        matches!(restored.probe_libraries(timeout), LibraryProbe::Online(libraries) if !libraries.is_empty())
+    );
     let home = restored.home_items(
         HomeFeed::RecentTv,
         &Default::default(),
@@ -576,6 +603,31 @@ fn fixture_login(fixture: &Fixture, root: &std::path::Path, prefix: &str) -> Res
         server.authenticate_by_name(prefix, "fixture-password")?,
         config,
     )
+}
+
+#[test]
+fn technical_badges_keep_the_reachable_series_when_another_account_drops() -> Result<()> {
+    use rustyfin_core::jellyfin::formats::Formats;
+
+    let root = tempfile::tempdir()?;
+    let fixture = Fixture::start()?;
+    let west = fixture_login(&fixture, root.path(), "west")?;
+    let east = fixture_login(&fixture, root.path(), "east")?;
+    let expired = Account::decode_from_vault(&serde_json::to_vec(&json!({
+        "server": fixture.url("east"), "device": "fixture", "user": "same-user", "token":"revoked",
+    }))?)?;
+    let reachable = (west.clone(), west.item("series")?);
+    let lost = (
+        Server::restore(expired, fixture_config(root.path()))?,
+        east.item("series")?,
+    );
+    let expected = west.card_formats(&reachable.1)?;
+    assert!(expected.labels().next().is_some());
+
+    assert!(Formats::for_copies([lost.clone()]).is_err());
+    assert!(Formats::for_copies([lost.clone(), reachable.clone()])? == expected);
+    assert!(Formats::for_copies([reachable, lost])? == expected);
+    Ok(())
 }
 
 #[test]

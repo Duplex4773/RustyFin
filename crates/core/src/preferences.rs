@@ -777,12 +777,14 @@ mod backup_tests {
 
     #[test]
     fn legacy_and_new_backups_preserve_the_receiving_devices_settings() {
-        let mut source = Preferences::default();
-        source.autoplay = false;
-        source.subtitle_size = 48;
-        source.audio_endpoint = Some("old audio".into());
-        source.fullscreen_display = Some("old display".into());
-        source.download_destination = Some("old downloads".into());
+        let mut source = Preferences {
+            autoplay: false,
+            subtitle_size: 48,
+            audio_endpoint: Some("old audio".into()),
+            fullscreen_display: Some("old display".into()),
+            download_destination: Some("old downloads".into()),
+            ..Default::default()
+        };
         source.mpv.shader = Shader::Custom("old shader".into());
         source.mpv.custom_shaders.push("old shader".into());
 
@@ -793,10 +795,12 @@ mod backup_tests {
         .unwrap();
         let fresh = source.encode_backup().unwrap();
         assert!(!String::from_utf8_lossy(&fresh).contains("old "));
-        let mut current = Preferences::default();
-        current.audio_endpoint = Some("current audio".into());
-        current.fullscreen_display = Some("current display".into());
-        current.download_destination = Some("current downloads".into());
+        let mut current = Preferences {
+            audio_endpoint: Some("current audio".into()),
+            fullscreen_display: Some("current display".into()),
+            download_destination: Some("current downloads".into()),
+            ..Default::default()
+        };
         current.mpv.custom_shaders.push("current shader".into());
         for bytes in [&old, &fresh] {
             let mut settings = Preferences::decode_backup(bytes).unwrap();

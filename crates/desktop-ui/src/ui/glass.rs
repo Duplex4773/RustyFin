@@ -830,12 +830,12 @@ mod tests {
         let [b, _, r, a] = warm[(42, 32)].0;
         assert!(r > b && (60..=74).contains(&a));
         assert!(neutral[(42, 32)][3] < a / 2);
-        assert!(warm.rows().all(|row| row.last().unwrap()[3] == 0));
+        assert!(warm.rows().all(|mut row| row.next_back().unwrap()[3] == 0));
         assert!(
             warm.rows()
                 .next()
                 .unwrap()
-                .chain(warm.rows().last().unwrap())
+                .chain(warm.rows().next_back().unwrap())
                 .all(|p| p[3] == 0)
         );
     }

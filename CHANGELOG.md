@@ -2,6 +2,14 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.140 - 2026-12-15
+
+- Keep newly browsed titles and library changes visible offline, including in filtered views.
+- Keep technical badges for available copies when another Jellyfin account stops responding.
+- Match collection years to the release timeline and ignore placeholder dates.
+- Skip damaged or removed copies during offline playback and episode navigation. Re-downloading a removed title now uses the newly selected tracks and destination. Accept downloads when the server reports an unknown file size.
+- Shorten long titles in Search and library names in More without clipping letters. Page Up and Page Down now scroll movie and series details when there is only one page of results.
+
 ## 0.1.139 - 2026-12-15
 
 - Introduce the Play Fin wordmark and matching Windows and Android icons. The desktop app renders the lettering at each display's scale to keep small logos sharp.

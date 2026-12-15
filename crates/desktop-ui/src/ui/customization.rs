@@ -18,7 +18,7 @@ pub(super) const SHORTCUTS: &[(&str, &str, &str)] = &[
 
 enum SettingsFileResult {
     Exported,
-    Imported(DesktopSettings),
+    Imported(Box<DesktopSettings>),
 }
 
 trait ValidateShortcuts {
@@ -127,7 +127,7 @@ impl Library {
                     .spawn(async move { DesktopSettings::import(&path) })
                     .await?;
                 settings.validate()?;
-                Ok(Some(SettingsFileResult::Imported(settings)))
+                Ok(Some(SettingsFileResult::Imported(Box::new(settings))))
             }
             .await;
             let _ = view.update_in(cx, |s, w, cx| {
@@ -146,7 +146,7 @@ impl Library {
                     }
                     Ok(Some(SettingsFileResult::Imported(mut settings))) => {
                         settings.restore_device_settings(&s.prefs);
-                        match s.commit_settings(settings) {
+                        match s.commit_settings(*settings) {
                             Ok(()) => {
                                 s.reset_home_cache();
                                 s.dwell.reset();

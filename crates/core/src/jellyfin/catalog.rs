@@ -9,7 +9,7 @@ const FIELDS: &str = "Overview,Genres,MediaSources,MediaStreams,ProviderIds";
 const COLLECTION_FIELDS: &str = "Overview,Genres,MediaSources,MediaStreams,ProviderIds,People";
 const MOVING_PICTURES: &str = "Movie,Series,Episode,Video,Audio,MusicAlbum,MusicArtist,MusicVideo";
 
-fn release_key(item: &Item) -> (u32, &str, &str, &str) {
+fn collection_release(item: &Item) -> (Option<u32>, Option<&str>) {
     let date = item
         .premiere_date
         .as_deref()
@@ -22,15 +22,19 @@ fn release_key(item: &Item) -> (u32, &str, &str, &str) {
                     .iter()
                     .enumerate()
                     .all(|(i, byte)| i == 4 || i == 7 || byte.is_ascii_digit())
-                && !date.starts_with("0001-")
+                && !matches!(&date[..4], "0000" | "0001")
         });
     let year = date
         .and_then(|date| date[..4].parse().ok())
         .or(item.production_year)
-        .filter(|year| *year > 1)
-        .unwrap_or(u32::MAX);
+        .filter(|year| *year > 1);
+    (year, date)
+}
+
+fn release_key(item: &Item) -> (u32, &str, &str, &str) {
+    let (year, date) = collection_release(item);
     (
-        year,
+        year.unwrap_or(u32::MAX),
         date.unwrap_or("~"),
         item.sort_name.as_deref().unwrap_or(&item.name),
         &item.id,
@@ -93,6 +97,11 @@ pub enum ArtKind {
 }
 
 impl Item {
+    /// Match the timeline to the order returned by `Server::collection_lineup`.
+    pub fn collection_year(&self) -> Option<u32> {
+        collection_release(self).0
+    }
+
     /// Backdrop for a selected title, falling back to its landscape thumbnail.
     pub fn background_art(&self) -> Option<Art> {
         self.art(ArtKind::Backdrop)

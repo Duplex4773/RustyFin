@@ -253,7 +253,7 @@ fn plays_favourites_episodes_and_feedback_are_scoped_and_coalesced() {
         ("e2", "2025-01-04T00:00:00Z"),
     ] {
         snapshot.episode(item(json!({"Id":id,"Name":id,"Type":"Episode","SeriesId":"s",
-            "RunTimeTicks":2_400_5000000u64,"UserData":{"Played":true,"PlayCount":3,"LastPlayedDate":date}})));
+            "RunTimeTicks":24_005_000_000_u64,"UserData":{"Played":true,"PlayCount":3,"LastPlayedDate":date}})));
     }
     let mut p = HomePreferences::default();
     let h = snapshot.history(&p, "a");
@@ -271,7 +271,7 @@ fn plays_favourites_episodes_and_feedback_are_scoped_and_coalesced() {
             json!({"Id":"f","Type":"Movie","Name":"Favourite","UserData":{"IsFavorite":true,"Played":false}}),
         ),
         item(
-            json!({"Id":"w","Type":"Movie","Name":"Finished","RunTimeTicks":5_401_0000000u64,
+            json!({"Id":"w","Type":"Movie","Name":"Finished","RunTimeTicks":54_010_000_000_u64,
             "UserData":{"Played":true,"PlayCount":1,"PlaybackPositionTicks":0}}),
         ),
         item(json!({"Id":"s","Type":"Movie","Name":"Feedback"})),

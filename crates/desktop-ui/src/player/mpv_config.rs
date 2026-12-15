@@ -66,33 +66,33 @@ impl MpvConfig {
             }
             // Keep media URLs, file access, scripts, input, and playback policy under
             // the host's control. mpv checks values supported by the installed build.
-            let supported = match name {
+            let supported = matches!(
+                name,
                 "video-sync"
-                | "video-sync-max-video-change"
-                | "video-sync-max-audio-change"
-                | "video-timing-offset"
-                | "interpolation"
-                | "interpolation-threshold"
-                | "framedrop"
-                | "dither-depth"
-                | "dither"
-                | "temporal-dither"
-                | "deband"
-                | "scale"
-                | "scale-antiring"
-                | "cscale"
-                | "cscale-antiring"
-                | "dscale"
-                | "dscale-antiring"
-                | "tscale"
-                | "linear-downscaling"
-                | "sigmoid-upscaling"
-                | "correct-downscaling"
-                | "hdr-compute-peak"
-                | "tone-mapping"
-                | "video-output-levels" => true,
-                _ => false,
-            };
+                    | "video-sync-max-video-change"
+                    | "video-sync-max-audio-change"
+                    | "video-timing-offset"
+                    | "interpolation"
+                    | "interpolation-threshold"
+                    | "framedrop"
+                    | "dither-depth"
+                    | "dither"
+                    | "temporal-dither"
+                    | "deband"
+                    | "scale"
+                    | "scale-antiring"
+                    | "cscale"
+                    | "cscale-antiring"
+                    | "dscale"
+                    | "dscale-antiring"
+                    | "tscale"
+                    | "linear-downscaling"
+                    | "sigmoid-upscaling"
+                    | "correct-downscaling"
+                    | "hdr-compute-peak"
+                    | "tone-mapping"
+                    | "video-output-levels"
+            );
             ensure!(
                 supported,
                 "Line {number}: this option or value is unavailable in RustyFin."

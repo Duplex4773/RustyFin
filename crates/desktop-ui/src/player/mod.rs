@@ -284,7 +284,7 @@ pub fn prepare_route(
 pub use rustyfin_mpv::Status;
 
 enum Engine {
-    Mpv(mpv::Mpv),
+    Mpv(Box<mpv::Mpv>),
     #[cfg(target_os = "windows")]
     Native(native::Native),
 }
@@ -419,14 +419,14 @@ impl Player {
             | Route::MelHdr10
             | Route::ServerSdr
             | Route::Sdr { .. } => (
-                Engine::Mpv(mpv::Mpv::open(
+                Engine::Mpv(Box::new(mpv::Mpv::open(
                     surface.0,
                     request,
                     &prefs.video.mpv,
                     custom_mpv,
                     endpoint,
                     buffer_seconds,
-                )?),
+                )?)),
                 match request.route {
                     Route::Mpv => "mpv",
                     Route::MpvDolby => "mpv · Dolby Vision rendering",
@@ -468,7 +468,7 @@ impl Player {
             )?;
             let label = mpv.renderer_label();
             let route_notice = mpv.route_notice(request);
-            (Engine::Mpv(mpv), label, None, route_notice)
+            (Engine::Mpv(Box::new(mpv)), label, None, route_notice)
         };
         let mut performance = performance::Performance::default();
         performance.set_enabled(prefs.playback.performance_overlay);

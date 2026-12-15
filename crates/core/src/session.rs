@@ -308,7 +308,7 @@ impl PendingReport {
 }
 
 enum Delivery {
-    Report(PendingReport),
+    Report(Box<PendingReport>),
     Barrier(Box<dyn FnOnce() + Send>),
 }
 
@@ -340,7 +340,7 @@ impl ReportQueue {
     }
 
     pub fn submit(&self, report: PendingReport) -> bool {
-        self.sender.send(Delivery::Report(report)).is_ok()
+        self.sender.send(Delivery::Report(Box::new(report))).is_ok()
     }
 
     /// Run a completion callback on the delivery worker after all earlier reports.

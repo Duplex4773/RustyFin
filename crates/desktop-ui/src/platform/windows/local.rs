@@ -133,7 +133,7 @@ impl LocalSource {
                 text.push('\n');
             }
             if bytes.starts_with(&[0xfe, 0xff]) || bytes.starts_with(&[0xff, 0xfe]) {
-                let utf16 = bytes[2..].chunks_exact(2).map(|pair| {
+                let utf16 = bytes[2..].as_chunks::<2>().0.iter().map(|pair| {
                     let word = [pair[0], pair[1]];
                     if bytes[0] == 0xfe {
                         u16::from_be_bytes(word)

@@ -3,7 +3,7 @@ mod progress;
 mod spotlight;
 use crate::jellyfin::Art;
 pub(super) use progress::{CollectionStats, progress_track};
-use progress::{duration, fraction, year};
+use progress::{duration, fraction};
 use std::{collections::VecDeque, ops::Range};
 
 const SECTION_HEADING_HEIGHT: f32 = 56.;
@@ -779,17 +779,18 @@ impl Library {
                         .flex_col()
                         .gap_1()
                         .when(!cast.is_empty(), |d| {
-                            d.child(label(cast, 13., BODY).line_clamp(1))
+                            d.child(label(cast, 13., BODY).truncate())
                         })
                         .children(director.map(|person| {
-                            label(format!("Directed by {}", person.name), 13., BODY).line_clamp(1)
+                            label(format!("Directed by {}", person.name), 13., BODY).truncate()
                         })),
                 )
             })
     }
 
     fn collection_date(&self, item: &Item, horizontal: bool, selected: bool) -> Div {
-        let year = year(item)
+        let year = item
+            .collection_year()
             .map(|y| y.to_string())
             .unwrap_or_else(|| "Undated".into());
         div()

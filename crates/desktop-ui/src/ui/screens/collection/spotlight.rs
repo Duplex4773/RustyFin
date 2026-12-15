@@ -42,7 +42,7 @@ impl Library {
         let id: ElementId = ("spotlight-film", index).into();
         let progress = fraction(item);
         let mut meta = Vec::new();
-        if let Some(y) = year(item) {
+        if let Some(y) = item.collection_year() {
             meta.push(y.to_string());
         }
         if let Some(t) = item.run_time_ticks.filter(|t| *t > 0) {
@@ -177,7 +177,9 @@ impl Library {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when_some(year(film), |d, y| d.child(label(y.to_string(), 14., BODY)))
+                    .when_some(film.collection_year(), |d, y| {
+                        d.child(label(y.to_string(), 14., BODY))
+                    })
                     .when_some(film.run_time_ticks.filter(|t| *t > 0), |d, t| {
                         d.child(label(duration(t), 14., BODY))
                     })

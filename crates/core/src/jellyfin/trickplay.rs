@@ -142,8 +142,12 @@ impl Server {
         {
             return Ok(Some(bytes));
         }
-        let Some(source) = item.detail_source(selected_source) else { return Ok(None) };
-        let Some(frame) = item.chapter_tile(index, &source.id, target_width) else { return Ok(None) };
+        let Some(source) = item.detail_source(selected_source) else {
+            return Ok(None);
+        };
+        let Some(frame) = item.chapter_tile(index, &source.id, target_width) else {
+            return Ok(None);
+        };
         let sheet = self.trickplay_sheet(&item.id, &source.id, frame.sheet)?;
         let crop = frame.cropped(&sheet)?.to_image();
         let mut bytes = Vec::new();
@@ -194,7 +198,13 @@ impl Frame {
                     <= image.height(),
             "Missing cell in Trickplay sheet."
         );
-        Ok(image::imageops::crop_imm(image, self.x, self.y, self.width, self.height))
+        Ok(image::imageops::crop_imm(
+            image,
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+        ))
     }
 
     pub fn crop(&self, image: &RgbImage) -> Result<image::Frame> {

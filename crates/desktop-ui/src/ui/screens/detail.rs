@@ -730,6 +730,28 @@ impl Library {
         if !matches!(item.kind.as_str(), "Movie" | "Series") || self.state.editor.is_some() {
             return false;
         }
+        // Keep server pagination for long seasons. A single page of episodes
+        // (or a film without a result page) can still span several screens.
+        if matches!(key, "pageup" | "pagedown")
+            && !self.state.info_open
+            && self.state.detail_panel.is_none()
+            && self.state.organizer.is_none()
+            && self
+                .state
+                .page
+                .as_ref()
+                .is_none_or(|page| page.total_record_count <= self.state.screen.page_size())
+        {
+            let scroll = &self.state.scroll;
+            let nav = NavSize::for_width(w.viewport_size().width);
+            let step = (scroll.bounds().size.height - px(nav.clearance() + 24.)).max(px(0.));
+            let offset = scroll.offset();
+            let delta = if key == "pagedown" { -step } else { step };
+            let y = (offset.y + delta).clamp(-scroll.max_offset().y, px(0.));
+            self.state.wheel_motion = None;
+            scroll.set_offset(point(offset.x, y));
+            return true;
+        }
         if let Some(panel) = self.state.detail_panel {
             if matches!(key, "left" | "right" | "up" | "down") {
                 if matches!(key, "left" | "up") {
