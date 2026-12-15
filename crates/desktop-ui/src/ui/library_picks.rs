@@ -140,7 +140,7 @@ impl Screen {
 
 impl CatalogWall {
     pub(super) fn preview_item(&self, screen: &Screen, selection: usize) -> Option<&Item> {
-        if screen.library_pick_kind().is_some() {
+        if self.gallery_width == 0. && screen.library_pick_kind().is_some() {
             self.picks
                 .entries
                 .get(self.picks.index)
@@ -190,7 +190,8 @@ impl Library {
         if self.state.screen.library_pick_kind().is_none() {
             return;
         }
-        let running = self.catalog_preview_visible()
+        let running = self.state.wall.gallery_width == 0.
+            && self.catalog_preview_visible()
             && !self.busy
             && self.player.is_none()
             && self.settings_overlay.is_none()

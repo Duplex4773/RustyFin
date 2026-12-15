@@ -4,8 +4,14 @@ use std::ops::Range;
 const INDEX_WIDTH: f32 = 24.;
 
 impl CatalogGrid {
-    pub(in crate::ui) fn for_wall(w: &Window, screen: &Screen, size: PosterSize) -> Self {
+    pub(in crate::ui) fn for_wall(
+        w: &Window,
+        screen: &Screen,
+        size: PosterSize,
+        side: f32,
+    ) -> Self {
         let available = f32::from(w.viewport_size().width)
+            - side
             - 2. * CONTENT_GUTTER
             - if screen.alphabetical() {
                 INDEX_WIDTH
@@ -83,7 +89,12 @@ impl UniformListDecoration for VisibleRows {
 impl Library {
     pub(super) fn catalog_wall(&self, q: &CatalogQuery, w: &Window, cx: &mut Context<Self>) -> Div {
         let alphabet = self.state.screen.alphabetical();
-        let layout = CatalogGrid::for_wall(w, &self.state.screen, self.prefs.poster_size);
+        let layout = CatalogGrid::for_wall(
+            w,
+            &self.state.screen,
+            self.prefs.poster_size,
+            self.state.wall.gallery_width,
+        );
         let wall = &self.state.wall;
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         if let Some(error) = wall.page_error.as_ref().or(wall.index_error.as_ref()) {
@@ -144,7 +155,10 @@ impl Library {
         } else {
             image_height + CARD_CAPTION_HEIGHT + 2. + POSTER_HEADROOM
         };
-        if self.catalog_preview_visible() && !self.state.screen.spotlight() {
+        if wall.gallery_width == 0.
+            && self.catalog_preview_visible()
+            && !self.state.screen.spotlight()
+        {
             // A short gallery's tray sits immediately below its last row.
             // Longer libraries keep the tray visible as the wall scrolls.
             body = body.max_h(px(total.div_ceil(layout.columns) as f32 * row_height));
@@ -208,8 +222,46 @@ impl Library {
                 .min_h_0()
                 .flex()
                 .child(list)
+                .when(wall.gallery_width > 0., |d| {
+                    d.child(self.poster_inspector(w, cx))
+                })
                 .when(alphabet, |d| d.child(self.alphabet_rail(q.descending, cx))),
         )
+    }
+
+    // Give the pointer time to cross intervening posters on its way to Play.
+    // Keyboard focus and clicks remain immediate.
+    fn preview_poster(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.state.selection == index
+            || self
+                .state
+                .wall
+                .preview_pending
+                .as_ref()
+                .is_some_and(|(i, _)| *i == index)
+        {
+            return;
+        }
+        let task = cx.spawn_in(w, async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(110))
+                .await;
+            let _ = view.update(cx, |s, cx| {
+                let wall = &mut s.state.wall;
+                wall.preview_pending = None;
+                if wall.gallery_width > 0.
+                    && wall.visible.contains(&index)
+                    && wall.item(index).is_some()
+                {
+                    s.state.selection = index;
+                    wall.needs_prefetch = true;
+                    wall.rail_focus = None;
+                    s.keyboard = false;
+                    cx.notify();
+                }
+            });
+        });
+        self.state.wall.preview_pending = Some((index, task));
     }
 
     fn catalog_row(
@@ -230,7 +282,8 @@ impl Library {
             }
             _ => false,
         };
-        let click_selects_preview = preview && !opens_details;
+        let side = self.state.wall.gallery_width > 0.;
+        let click_selects_preview = preview && !opens_details && !side;
         let mut line = div()
             .size_full()
             .flex()
@@ -240,6 +293,7 @@ impl Library {
             line = if let Some(item) = self.state.wall.item(i) {
                 let id = ("poster", i).into();
                 let selected = (focused
+                    || side
                     || (preview && self.state.screen.library_pick_kind().is_none()))
                     && self.state.selection == i;
                 let card = if self.state.screen.collection_gallery() {
@@ -286,6 +340,20 @@ impl Library {
                             card.tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
                         },
                     )
+                    .when(side, |card| {
+                        card.on_hover(cx.listener(move |s, inside, _, _| {
+                            if !inside
+                                && s.state
+                                    .wall
+                                    .preview_pending
+                                    .as_ref()
+                                    .is_some_and(|(index, _)| *index == i)
+                            {
+                                s.state.wall.preview_pending = None;
+                            }
+                        }))
+                        .on_mouse_move(cx.listener(move |s, _, w, cx| s.preview_poster(i, w, cx)))
+                    })
                     .when(!matches!(self.state.screen, Screen::Downloads), |card| {
                         card.on_mouse_down(
                             MouseButton::Right,

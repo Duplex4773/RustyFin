@@ -16,7 +16,7 @@ pub(in crate::ui) fn preview_art(item: &Item, screen: &Screen, w: &Window) -> Op
     }
 }
 
-fn metadata(item: &Item) -> String {
+pub(super) fn metadata(item: &Item) -> String {
     let kind = match item.kind.as_str() {
         "Series" => "TV series",
         "BoxSet" => "Collection",
@@ -104,14 +104,15 @@ fn entering(layer: Div, key: &str, stage: &'static str, delay: f32, cx: &App) ->
 impl Library {
     pub(in crate::ui) fn catalog_preview_visible(&self) -> bool {
         self.state.screen.catalog_preview()
-            && (self.state.screen.library_pick_kind().is_none()
+            && (self.state.wall.gallery_width > 0.
+                || self.state.screen.library_pick_kind().is_none()
                 || !self.state.wall.picks.entries.is_empty())
             && !self.filters_open
             && self.state.wall.pages.total.unwrap_or(0) > 0
     }
 
     pub(super) fn catalog_preview_panel(&self, w: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.catalog_preview_visible() {
+        if self.state.wall.gallery_width > 0. || !self.catalog_preview_visible() {
             return None;
         }
         let screen = &self.state.screen;
@@ -511,7 +512,13 @@ impl Library {
         let (origin, kind) = match &self.state.screen {
             Screen::Library(..) if cinematic || self.catalog_preview_visible() => (
                 CoverOrigin::Browse(self.state.wall.index_of(&item.id)?),
-                CatalogGrid::for_wall(w, &self.state.screen, self.prefs.poster_size).poster,
+                CatalogGrid::for_wall(
+                    w,
+                    &self.state.screen,
+                    self.prefs.poster_size,
+                    self.state.wall.gallery_width,
+                )
+                .poster,
             ),
             Screen::Discover if cinematic => {
                 let row = self.state.shelf?;

@@ -24,29 +24,17 @@ impl Library {
         for (i, source) in sources.iter().enumerate() {
             let id = source.id.clone();
             let active = selected.is_some_and(|s| s.id == id);
-            versions = versions.child(
-                choice(("version", i), source.name(), active)
-                    .when(
-                        self.state.detail_panel == Some(DetailPanel::Editions)
-                            && (active || (selected.is_none() && i == 0)),
-                        |b| b.track_focus(&self.detail_current_focus),
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.choose(
-                            MediaChoice {
-                                source: Some(id.clone()),
-                                ..Default::default()
-                            },
-                            cx,
-                        );
-                        if s.state.detail_panel == Some(DetailPanel::Editions)
-                            && s.state.choice.source.as_ref() == Some(&id)
-                        {
-                            s.state.detail_panel = None;
-                            s.edition_focus.focus(w, cx);
-                        }
-                    })),
-            );
+            versions = versions.child(choice(("version", i), source.name(), active).on_click(
+                cx.listener(move |s, _, _, cx| {
+                    s.choose(
+                        MediaChoice {
+                            source: Some(id.clone()),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                }),
+            ));
         }
         versions
     }
@@ -249,11 +237,34 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Div {
         let mut panel = div()
-            .flex_1()
+            .id("copy-options")
+            .max_w(px(620.))
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .max_h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
             .p_5()
-            .child(title(item.name.clone(), 26.))
-            .child(label("Choose a copy", 16., MUTED))
-            .child(glyph_button("Back", BACK).on_click(cx.listener(|s, _, w, cx| s.back(w, cx))));
+            .rounded_xl()
+            .border_1()
+            .border_color(rgba(0xffffff26))
+            .bg(rgba(0x10171efa))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        glyph_button("Back", BACK)
+                            .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
+                    )
+                    .child(self.eyebrow(item.name.clone()).min_w_0()),
+            )
+            .child(section_heading("Choose a copy", 25.))
+            .children(self.version_display_label());
         for (i, copy) in std::iter::once(item).chain(&item.copies).enumerate() {
             let mut target = copy.clone();
             target.copies.clear();
@@ -267,24 +278,86 @@ impl Library {
                 .and_then(|address| url::Url::parse(address).ok())
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_default();
+            let source = copy.detail_source(None);
+            let mut parts = vec![host.clone()];
+            if let Some(rate) = source.and_then(|s| s.estimated_bitrate()) {
+                parts.push(crate::jellyfin::formats::bitrate_label(rate));
+            }
+            let badges = self
+                .card_formats(copy)
+                .and_then(|f| format_strip::strip(&f, true));
+            let row = div()
+                .id(("library-copy", i))
+                .flex_none()
+                .p_3()
+                .rounded_lg()
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .border_1()
+                .border_color(rgba(0xffffff21))
+                .bg(rgba(0xffffff08))
+                .hover(|d| d.bg(rgba(0xffffff18)))
+                .focus_visible(|d| d.border_color(rgb(FOCUS)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(title(copy.name.clone(), 16.).flex_1().min_w_0().truncate())
+                        .children(badges),
+                )
+                .child(metadata_label(parts.join(" · "), 13., BODY))
+                .children(source.map(|src| label(self.version_route(src), 13., BODY)))
+                .children(self.downloaded_badge(copy));
             panel = panel.child(
-                div().py_2().child(
-                    choice(
-                        ("library-copy", i),
-                        format!("{host} · {} · {}", copy.name, copy.badges().join(" · ")),
-                        false,
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| match action {
-                        CopyAction::Details => s.open_item(target.clone(), w, cx),
-                        CopyAction::Play { position } => {
-                            s.play_item_at(target.clone(), position, w, cx)
-                        }
-                    })),
-                ),
+                named_button(
+                    row,
+                    format!("{} · {host} · {}", copy.name, copy.badges().join(" · ")),
+                )
+                .on_click(cx.listener(move |s, _, w, cx| match action {
+                    CopyAction::Details => s.open_item(target.clone(), w, cx),
+                    CopyAction::Play { position } => {
+                        s.play_item_at(target.clone(), position, w, cx)
+                    }
+                })),
             );
         }
-        panel
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_5()
+            .p_5()
+            .children(self.artwork.get(background(item)).map(|art| {
+                img(art)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba(0x020407ba))
+                    .backdrop_blur(px(8.)),
+            )
+            .children(self.artwork.get(item.art(ArtKind::LargePoster)).map(|p| {
+                img(p)
+                    .w(relative(0.27))
+                    .max_w(px(248.))
+                    .h(relative(0.70))
+                    .object_fit(ObjectFit::Contain)
+            }))
+            .child(panel)
     }
+
     pub(super) fn settings_choice(
         &self,
         cx: &App,

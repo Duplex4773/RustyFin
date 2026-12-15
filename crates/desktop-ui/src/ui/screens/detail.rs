@@ -471,38 +471,33 @@ impl Library {
                         b.border_2().border_color(rgb(MUTED))
                     }),
             );
-            let sources = item.media_sources.as_deref().unwrap_or_default();
-            let selected = item.detail_source(self.state.choice.source.as_deref());
-            if sources.len() > 1 {
-                let name = selected
-                    .map(|s| s.name())
-                    .unwrap_or_else(|| "Choose edition".into());
-                let button = div()
-                    .id("edition-picker")
-                    .track_focus(&self.edition_focus)
-                    .tab_stop(true)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(34.))
-                    .px_3()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgb(ACTIVE)))
-                    .focus(|d| d.border_2().border_color(rgb(TEXT)))
-                    .max_w(px((width * 0.23).clamp(130., 280.)))
-                    .min_w_0()
-                    .child(label(name.clone(), 13., TEXT).min_w_0().truncate())
-                    .bg(rgb(SURFACE))
-                    .child(icon("\u{e70d}", 11.).text_color(rgb(MUTED)));
-                actions = actions.child(tip(button, format!("Choose edition · {name}")).on_click(
-                    cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::Editions, w, cx)),
-                ));
-            }
             episode_context = format_strip::strip(
                 &item.file_formats(self.state.choice.source.as_deref()),
                 false,
             );
+        }
+        if let Some(target) = self.version_target(item) {
+            let name = if target.kind == "Episode" || self.downloads_for(target) > 0 {
+                "Versions".to_owned()
+            } else {
+                target
+                    .detail_source(self.state.choice.source.as_deref())
+                    .map(|s| s.name())
+                    .unwrap_or_else(|| "Versions".into())
+            };
+            let button = named_pill(
+                "edition-picker",
+                name,
+                Some("\u{e70d}"),
+                PillStyle::Glass,
+                "Choose a version",
+            )
+            .max_w(px((width * 0.23).clamp(150., 280.)))
+            .track_focus(&self.edition_focus)
+            .tab_stop(true);
+            actions = actions.child(button.on_click(
+                cx.listener(|s, _, w, cx| s.toggle_detail_panel(DetailPanel::Editions, w, cx)),
+            ));
         }
         if !self.is_offline(Some(item)) {
             actions = actions.child(self.detail_feedback(item, cx));
@@ -650,27 +645,12 @@ impl Library {
                         .child(copy),
                 )
         };
-        let mut head = div().child(
+        div().child(
             div()
                 .id("detail-hero-bounds")
                 .track_scroll(&self.state.detail_hero)
                 .child(hero),
-        );
-        match self.state.detail_panel {
-            Some(DetailPanel::Editions) => {
-                head = head.child(reveal_panel(
-                    div()
-                        .track_focus(&self.detail_panel_focus)
-                        .tab_stop(false)
-                        .child(self.edition_choices(item, cx).px(px(inset)).py_3()),
-                    "detail-editions-reveal",
-                    point(px(0.), px(-4.)),
-                    cx,
-                ))
-            }
-            Some(DetailPanel::More) | None => {}
-        }
-        head
+        )
     }
 
     fn toggle_detail_panel(&mut self, panel: DetailPanel, w: &mut Window, cx: &mut Context<Self>) {
@@ -696,6 +676,7 @@ impl Library {
             }
             self.more_focus.focus(w, cx);
         } else if self.state.detail_panel.is_some() {
+            self.prepare_versions();
             let view = cx.weak_entity();
             w.on_next_frame(move |w, cx| {
                 let _ = view.update(cx, |s, cx| {
@@ -785,8 +766,7 @@ impl Library {
         {
             return false;
         }
-        let editions =
-            item.kind == "Movie" && item.media_sources.as_ref().is_some_and(|v| v.len() > 1);
+        let editions = self.version_target(item).is_some();
         let order: Vec<_> = std::iter::once(&self.focus)
             .chain(std::iter::once(&self.more_focus))
             .chain(editions.then_some(&self.edition_focus))

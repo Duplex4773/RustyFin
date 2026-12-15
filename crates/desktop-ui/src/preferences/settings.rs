@@ -349,6 +349,7 @@ mod tests {
         assert!(legacy.artwork_accent_colours);
         assert!(!legacy.artwork_glass_navigation);
         assert!(!legacy.collection_spotlight);
+        assert!(!legacy.poster_gallery);
         let settings = DesktopSettings {
             appearance: AppearancePreferences {
                 adaptive_light: preferences::ArtworkEffect::Vivid,
@@ -356,6 +357,7 @@ mod tests {
                 oled_surfaces: true,
                 show_technical_badges: false,
                 collection_spotlight: true,
+                poster_gallery: true,
                 show_rating_badges: false,
                 ambient_shelf_lighting: false,
                 show_title_logos: false,

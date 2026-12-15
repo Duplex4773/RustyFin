@@ -402,14 +402,26 @@ impl Library {
                             if picture.intersects(&w.content_mask().bounds) {
                                 w.with_content_mask(Some(ContentMask { bounds: picture }), |w| {
                                     if let Some(image) = art {
-                                        let fit = ObjectFit::Cover.get_bounds(
-                                            if animate {
-                                                picture.dilate(px(1.5 * t))
-                                            } else {
-                                                picture
-                                            },
-                                            image.size(0),
-                                        );
+                                        // Keep embedded titles intact on unusually wide or tall posters.
+                                        let source = image.size(0);
+                                        let relative_aspect = (source.width.0 as f32
+                                            / source.height.0.max(1) as f32)
+                                            / (picture.size.width / picture.size.height);
+                                        let fit = if !(0.87..=1.15).contains(&relative_aspect) {
+                                            w.paint_quad(
+                                                fill(picture, rgb(SURFACE)).corner_radii(px(8.)),
+                                            );
+                                            ObjectFit::Contain.get_bounds(picture, source)
+                                        } else {
+                                            ObjectFit::Cover.get_bounds(
+                                                if animate {
+                                                    picture.dilate(px(1.5 * t))
+                                                } else {
+                                                    picture
+                                                },
+                                                source,
+                                            )
+                                        };
                                         let _ = w.paint_image(
                                             picture,
                                             fit,

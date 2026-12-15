@@ -297,6 +297,21 @@ impl Library {
                 cx,
             ));
         }
+        if self.poster_gallery_available(w) {
+            let enabled = self.prefs.appearance.poster_gallery;
+            row = row.child(
+                tool("poster-gallery", "Poster gallery", None, enabled).on_click(cx.listener(
+                    |s, _, _, cx| {
+                        s.state.wall.preview_pending = None;
+                        s.prefs.appearance.poster_gallery = !s.prefs.appearance.poster_gallery;
+                        s.state.wheel_motion = None;
+                        s.state.wall.needs_prefetch = true;
+                        s.save_preferences(cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
         row = row.child(self.browse_choice(
             "size",
             tool("poster-size", "Poster size", None, false),

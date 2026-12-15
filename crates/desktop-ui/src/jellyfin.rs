@@ -131,7 +131,7 @@ impl Route {
 }
 
 #[cfg(any(windows, test))]
-fn windows_video_route(streams: &[Stream]) -> Result<Route> {
+pub(crate) fn windows_video_route(streams: &[Stream]) -> Result<Route> {
     windows_video_route_for_input(streams, false)
 }
 

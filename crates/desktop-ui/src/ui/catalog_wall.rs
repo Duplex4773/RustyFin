@@ -3,6 +3,8 @@ use crate::jellyfin::{LIBRARY_PAGE_SIZE, catalog_initial, catalog_pages::Catalog
 use std::ops::Range;
 
 pub(super) struct CatalogWall {
+    pub gallery_width: f32,
+    pub preview_pending: Option<(usize, Task<()>)>,
     pub sets: screens::BoxSets,
     pub picks: super::library_picks::LibraryPicks,
     pub pages: CatalogPages,
@@ -27,6 +29,8 @@ pub(super) struct CatalogWall {
 impl Default for CatalogWall {
     fn default() -> Self {
         Self {
+            gallery_width: 0.,
+            preview_pending: None,
             sets: Default::default(),
             picks: Default::default(),
             pages: Default::default(),
@@ -67,6 +71,7 @@ impl CatalogWall {
     }
 
     pub fn suspend(&mut self) {
+        self.preview_pending = None;
         self.sets = Default::default();
         self.needs_prefetch = true;
         if self.page_job.is_some() {
@@ -439,6 +444,7 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.state.wall.preview_pending = None;
         let alphabetical = self.state.screen.alphabetical();
         let preview = self.catalog_preview_visible();
         let top_preview = self.state.screen.spotlight();

@@ -27,7 +27,30 @@ pub(super) struct Artwork {
 pub(super) struct CardPreview {
     corners: [Hsla; 4],
     pub tint: Rgba,
+    pub focal: Point<f32>,
     loaded: Instant,
+}
+
+// Sample local contrast once per decoded image, never on the frame path.
+// A weak centre prior keeps quiet backgrounds stable. Ignore letterbox edges.
+fn focal_point(pixels: &[u8], width: usize, height: usize) -> Point<f32> {
+    let mut sum = point(0., 0.);
+    let mut weight = 0.;
+    let luma = |x: usize, y: usize| {
+        let i = ((y * height / 48) * width + x * width / 80) * 4;
+        (pixels[i] as f32 + 6. * pixels[i + 1] as f32 + 3. * pixels[i + 2] as f32) * 0.1
+    };
+    for y in (5..44).step_by(2) {
+        for x in (3..78).step_by(2) {
+            let contrast =
+                (luma(x - 1, y) - luma(x + 1, y)).abs() + (luma(x, y - 1) - luma(x, y + 1)).abs();
+            let score = 3. + contrast.min(110.);
+            sum.x += score * x as f32 / 80.;
+            sum.y += score * y as f32 / 48.;
+            weight += score;
+        }
+    }
+    point(sum.x / weight, sum.y / weight)
 }
 
 fn preview_shader() -> &'static Shader {
@@ -49,6 +72,13 @@ fn preview_shader() -> &'static Shader {
 }
 
 impl CardPreview {
+    pub fn copy_on_right(&self) -> bool {
+        // A busy left edge is sufficient. For near-centred scenes also require a darker
+        // right side so the normal layout stays stable on balanced and quiet frames.
+        let [tl, tr, bl, br] = self.corners;
+        self.focal.x < 0.405 || (self.focal.x < 0.475 && tl.l + bl.l > tr.l + br.l + 0.14)
+    }
+
     fn sample(image: &RenderImage) -> Option<Self> {
         let pixels = image.as_bytes(0)?;
         let width = image.size(0).width.0 as usize;
@@ -78,6 +108,7 @@ impl CardPreview {
         let tint = hsla(tone.h, tone.s.min(0.68), 0.73, 1.).into();
         Some(Self {
             corners,
+            focal: focal_point(pixels, width, height),
             tint,
             loaded: Instant::now(),
         })
@@ -174,8 +205,53 @@ impl Artwork {
         }
     }
 
+    // Reuse the same tagged asset across sizes while its preferred texture is loading.
+    // Keep the original request in the plan so a smaller copy can never prevent an upgrade.
+    fn resident_size(&self, mut art: Art) -> Option<Art> {
+        if self.cache.resident(&art) {
+            return Some(art);
+        }
+        use ArtKind::*;
+        let sizes: &[(ArtKind, u16)] = match (art.kind, art.max_width) {
+            (Poster, 320) => &[(LargePoster, 640)],
+            (LargePoster, 640) => &[(Poster, 320)],
+            (Backdrop | SmallBackdrop, _) => &[
+                (Backdrop, 1440),
+                (Backdrop, 2560),
+                (Backdrop, 3840),
+                (SmallBackdrop, 480),
+            ],
+            (Thumb, _) => &[
+                (Thumb, 480),
+                (Thumb, 1280),
+                (Thumb, 1440),
+                (Thumb, 2560),
+                (Thumb, 3840),
+            ],
+            _ => return None,
+        };
+        for &(kind, width) in sizes {
+            art.kind = kind;
+            art.max_width = width;
+            if self.cache.resident(&art) {
+                return Some(art);
+            }
+        }
+        None
+    }
+
     pub fn get(&self, key: Option<Art>) -> Option<Arc<RenderImage>> {
-        self.cache.get(&key?)
+        self.cache.get(&self.resident_size(key?)?)
+    }
+
+    pub fn focal(&self, image: &RenderImage) -> Point<f32> {
+        self.marquee
+            .current
+            .iter()
+            .chain(self.marquee.outgoing.iter())
+            .find(|key| self.cache.get(key).is_some_and(|i| i.id == image.id))
+            .and_then(|key| self.preview(Some(key)))
+            .map_or(point(0.5, 0.5), |p| p.focal)
     }
 
     pub fn settled(&self, key: &Art) -> bool {
@@ -247,7 +323,7 @@ impl Artwork {
     ) -> Option<Arc<RenderImage>> {
         let mut candidates = candidates.into_iter().flatten();
         let pending = candidates.clone().any(|art| !self.cache.contains(&art));
-        let next = candidates.find(|art| self.cache.resident(art));
+        let next = candidates.find_map(|art| self.resident_size(art));
         let waiting = next.is_none() && pending;
         let marquee = &mut self.marquee;
         if marquee.surface != surface {
@@ -256,7 +332,8 @@ impl Artwork {
                 ..Default::default()
             };
         }
-        if !animate || marquee.progress() >= 1. {
+        // A quick selection change interrupts a dissolve immediately.
+        if !animate || marquee.progress() >= 1. || (!waiting && marquee.current != next) {
             marquee.outgoing = None;
             marquee.started = None;
             // Keep the current artwork on screen while the next title's image is loading.
@@ -376,6 +453,11 @@ impl Library {
         {
             plan.extend(next.landscape());
         }
+        if let Some(range) = self.filmstrip_range(w)
+            && let Some(item) = &self.playing
+        {
+            plan.extend(range.filter_map(|i| item.art(ArtKind::Chapter(i))));
+        }
         if let Some((i, _, _)) = self.preview_chapter(w)
             && let Some(item) = &self.playing
         {
@@ -424,7 +506,14 @@ impl Library {
                     if self.prefs.appearance.show_title_logos {
                         plan.extend(next.art(ArtKind::Logo));
                     }
+                    if super::screens::illustrated_pager(w, self.featured.len()) {
+                        plan.extend(self.featured.iter().filter_map(Item::landscape));
+                    }
                 }
+            }
+            Screen::Copies { item, .. } => {
+                plan.extend(item.art(ArtKind::LargePoster));
+                plan.extend(background(item));
             }
             Screen::Detail(item, _) if item.kind == "BoxSet" => {
                 plan.extend(self.collection_artwork(item, w));
@@ -438,6 +527,9 @@ impl Library {
                 );
             }
             Screen::Detail(item, _) => {
+                if self.state.detail_panel == Some(super::DetailPanel::Editions) {
+                    plan.extend(item.art(ArtKind::LargePoster));
+                }
                 if item.kind == "Movie" {
                     plan.extend(
                         self.chapter_window(item, w)
@@ -510,6 +602,7 @@ impl Library {
                     w,
                     &self.state.screen,
                     self.prefs.poster_size,
+                    self.state.wall.gallery_width,
                 )
                 .poster;
                 if self.state.screen.catalog_preview()
@@ -518,7 +611,13 @@ impl Library {
                         .wall
                         .preview_item(&self.state.screen, self.state.selection)
                 {
-                    plan.extend(super::screens::preview_art(item, &self.state.screen, w));
+                    let preview = super::screens::preview_art(item, &self.state.screen, w);
+                    if self.state.wall.gallery_width > 0.
+                        && preview.as_ref().is_none_or(|key| self.artwork.failed(key))
+                    {
+                        plan.extend(item.art(ArtKind::LargePoster));
+                    }
+                    plan.extend(preview);
                     plan.extend(self.artwork.marquee.current.iter().cloned());
                     plan.extend(self.artwork.marquee.outgoing.iter().cloned());
                     if self.state.screen.spotlight() && self.prefs.appearance.show_title_logos {
@@ -527,21 +626,45 @@ impl Library {
                     plan.extend(item.art(poster));
                 }
                 plan.extend(self.state.wall.near_items().filter_map(|i| i.art(poster)));
+                if self.state.wall.gallery_width > 0. {
+                    let index = self.state.selection;
+                    for next in [index.checked_sub(1), index.checked_add(1)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        plan.extend(self.state.wall.item(next).and_then(Item::landscape));
+                    }
+                }
             }
             Screen::Search(_) => {
                 use crate::jellyfin::federation::SearchGroup;
+                if let Some(item) = self.state.search.visual_item(w) {
+                    let preview = super::screens::preview_art(item, &self.state.screen, w);
+                    if preview.as_ref().is_none_or(|key| self.artwork.failed(key)) {
+                        plan.extend(item.art(ArtKind::LargePoster));
+                    }
+                    plan.extend(preview);
+                }
                 plan.extend(self.state.search.best.as_ref().and_then(Item::landscape));
                 for group in &self.state.search.groups {
                     let layout = super::screens::search_grid(group.kind, w);
-                    plan.extend(
-                        group.page.items[group.visible(layout.columns)]
-                            .iter()
-                            .filter_map(|item| match group.kind {
-                                SearchGroup::People => item.art(ArtKind::Poster),
-                                SearchGroup::Episodes | SearchGroup::Videos => item.landscape(),
-                                _ => item.art(layout.poster),
-                            }),
-                    );
+                    let visible = &group.page.items[group.visible(layout.columns)];
+                    if super::screens::visual_search(w) {
+                        // Retain the failed request in the cache plan, too, to avoid a retry loop.
+                        for item in visible {
+                            let key = item.landscape();
+                            if key.as_ref().is_none_or(|key| self.artwork.failed(key)) {
+                                plan.extend(item.art(ArtKind::Poster));
+                            }
+                            plan.extend(key);
+                        }
+                        continue;
+                    }
+                    plan.extend(visible.iter().filter_map(|item| match group.kind {
+                        SearchGroup::People => item.art(ArtKind::Poster),
+                        SearchGroup::Episodes | SearchGroup::Videos => item.landscape(),
+                        _ => item.art(layout.poster),
+                    }));
                 }
             }
             _ => {
@@ -614,6 +737,72 @@ impl Library {
 #[cfg(test)]
 mod preview_tests {
     use super::{CardPreview, RenderImage, Rgba, preview_shader};
+    #[test]
+    fn focal_point_follows_detail_and_leaves_quiet_frames_centred() {
+        let image = image::RgbaImage::from_fn(80, 48, |x, y| {
+            let v = if x < 32 && y < 24 && x % 4 < 2 {
+                255
+            } else {
+                0
+            };
+            image::Rgba([v, v, v, 255])
+        });
+        let focal = super::focal_point(&image, 80, 48);
+        assert!(focal.x < 0.40 && focal.y < 0.4);
+        let flat = super::focal_point(&[0; 4], 1, 1);
+        assert!((flat.x - 0.5).abs() < 0.001 && (flat.y - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn balanced_frames_keep_the_default_copy_side() {
+        let mut image = image::RgbaImage::from_pixel(80, 48, image::Rgba([20, 20, 20, 255]));
+        let sample = |pixels| {
+            CardPreview::sample(&RenderImage::new(vec![image::Frame::new(pixels)])).unwrap()
+        };
+        assert!(!sample(image.clone()).copy_on_right());
+        for (x, y, p) in image.enumerate_pixels_mut() {
+            if x < 36 && y > 8 {
+                let v = if x % 4 < 2 { 230 } else { 92 };
+                *p = image::Rgba([v, v, v, 255]);
+            }
+        }
+        assert!(sample(image.clone()).copy_on_right());
+        assert!(!sample(image::imageops::flip_horizontal(&image)).copy_on_right());
+    }
+
+    #[test]
+    fn temporary_texture_matches_account_owner_and_tag_and_allows_upgrades() {
+        use super::{ArtKind, Artwork, Item};
+        let key = |origin: &str, id: &str, tag: &str, kind| {
+            let mut item:Item=serde_json::from_value(serde_json::json!({
+                "Id":id,"Name":"Movie","Type":"Movie","ImageTags":{"Primary":tag},"BackdropImageTags":[tag]
+            })).unwrap();
+            item.origin = Some(origin.into());
+            item.art(kind).unwrap()
+        };
+        let mut art = Artwork::default();
+        let image = || {
+            std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(
+                image::RgbaImage::new(1, 1),
+            )]))
+        };
+        for (small, big) in [
+            (ArtKind::Poster, ArtKind::LargePoster),
+            (ArtKind::SmallBackdrop, ArtKind::Backdrop),
+        ] {
+            let original = key("a", "1", "tag", small);
+            let preferred = key("a", "1", "tag", big);
+            art.cache.insert(original.clone(), Some((image(), 4)));
+            assert_eq!(art.resident_size(preferred.clone()), Some(original));
+            assert!(!art.settled(&preferred));
+            assert!(art.get(Some(key("b", "1", "tag", big))).is_none());
+            assert!(art.get(Some(key("a", "2", "tag", big))).is_none());
+            assert!(art.get(Some(key("a", "1", "updated", big))).is_none());
+            art.cache.insert(preferred.clone(), Some((image(), 4)));
+            assert_eq!(art.resident_size(preferred.clone()), Some(preferred));
+        }
+    }
+
     #[test]
     fn preview_preserves_quadrants_and_bgra_order() {
         let _ = preview_shader();

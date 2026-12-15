@@ -132,11 +132,18 @@ pub(super) const CARD_PROGRESS_BOTTOM: f32 = 7.;
 pub(super) const EPISODE_TITLE_SIZE: f32 = 15.;
 
 pub(super) fn artwork_hero_scrim() -> Div {
-    static SCRIM: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    let texture = SCRIM.get_or_init(|| {
-        Arc::new(RenderImage::new(vec![image::Frame::new(
-            hero_scrim_pixels(),
-        )]))
+    hero_scrim_for_copy(false)
+}
+
+pub(super) fn hero_scrim_for_copy(right: bool) -> Div {
+    static SCRIMS: [OnceLock<Arc<RenderImage>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let texture = SCRIMS[right as usize].get_or_init(|| {
+        let mut pixels = hero_scrim_pixels();
+        // Only reflect the mask. Artwork and any embedded lettering stay intact.
+        if right {
+            image::imageops::flip_horizontal_in_place(&mut pixels);
+        }
+        Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
     });
     div().absolute().inset_0().overflow_hidden().child(
         img(texture.clone())
@@ -172,7 +179,16 @@ fn hero_scrim_pixels() -> image::RgbaImage {
         let sides = smooth(x.min(1. - x) / 0.035);
         let top = smooth(y / 0.055);
         let alpha = 1. - (1. - left) * (1. - bottom) * sides * top;
-        image::Rgba([0, 0, 0, (alpha * 255.).round() as u8])
+        // Ordered sub-level rounding softens bands without lifting OLED black or
+        // adding temporal noise. Match the duplicated texels around the edges.
+        const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+        let threshold = BAYER[(iy.clamp(1, 144) % 4) as usize][(ix.clamp(1, 256) % 4) as usize];
+        image::Rgba([
+            0,
+            0,
+            0,
+            (alpha * 255. + (threshold as f32 + 0.5) / 16.) as u8,
+        ])
     })
 }
 

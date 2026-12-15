@@ -149,6 +149,7 @@ struct ViewState {
     choice: MediaChoice,
     info_open: bool,
     detail_panel: Option<DetailPanel>,
+    versions: screens::Versions,
     detail_actions_scroll: ScrollHandle,
     detail_extra_focus: Vec<(FocusHandle, Subscription)>,
     synopsis_expanded: bool,
@@ -221,6 +222,7 @@ impl ViewState {
             choice: Default::default(),
             info_open: false,
             detail_panel: None,
+            versions: Default::default(),
             detail_actions_scroll: ScrollHandle::new(),
             detail_extra_focus: Vec::new(),
             synopsis_expanded: false,
@@ -2788,6 +2790,10 @@ impl Library {
             cx.notify();
         }
         if self.player.as_ref().is_some_and(|p| p.panel_open) {
+            if self.filmstrip_key(key, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
             match key {
                 "space"
                     if self.menu_focus.scope.is_focused(window)
@@ -3098,7 +3104,11 @@ impl Library {
                                 && let Some(item) = shelf.items.get(selected).cloned()
                             {
                                 self.activate_home_item(shelf.kind, item, window, cx);
-                            } else if let Some(item) = self.featured.get(self.hero).cloned() {
+                            } else if let Some(item) = self
+                                .featured
+                                .get(self.hero)
+                                .map(|i| self.featured_target(i).clone())
+                            {
                                 if item.playable() {
                                     self.play_item(item, window, cx);
                                 } else {

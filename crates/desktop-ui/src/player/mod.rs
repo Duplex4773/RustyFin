@@ -24,11 +24,18 @@ pub(crate) const PLAYBACK_CAPS: PlaybackCapabilities = PlaybackCapabilities {
 pub(crate) fn playback_display_limit(
     prefs: &crate::preferences::DesktopSettings,
     window: &gpui::Window,
-    #[cfg_attr(windows, allow(unused_variables))] cx: &gpui::App,
+    cx: &gpui::App,
 ) -> Option<crate::jellyfin::VideoResolution> {
     if !prefs.video.transcoding.above_display {
         return None;
     }
+    display_resolution(window, cx)
+}
+
+pub(crate) fn display_resolution(
+    window: &gpui::Window,
+    #[cfg_attr(windows, allow(unused_variables))] cx: &gpui::App,
+) -> Option<crate::jellyfin::VideoResolution> {
     #[cfg(windows)]
     {
         refresh::display_resolution(parent(window).ok()?)

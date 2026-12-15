@@ -2,6 +2,7 @@ use super::*;
 use crate::jellyfin::Route;
 use crate::ui::playback::{EpisodeDirection, PlayerMenu};
 mod episode_transport;
+mod filmstrip;
 mod performance_overlay;
 pub(super) mod playback_badges;
 #[cfg(target_os = "linux")]
@@ -325,12 +326,28 @@ impl Library {
             self.controls.menu_page_motion = scrolling::animations_enabled(cx)
                 .then(|| (Instant::now(), if back { -1. } else { 1. }));
         }
+        if page == PlayerMenu::Chapters {
+            self.controls.chapter_cursor = self
+                .playing
+                .as_ref()
+                .and_then(|i| i.chapters.as_deref())
+                .and_then(|c| {
+                    rustyfin_core::timeline::chapter_navigation(
+                        c,
+                        self.player.as_ref()?.status.position,
+                    )
+                    .current
+                })
+                .unwrap_or(0);
+        }
         self.controls.menu = page;
         self.menu_focus.entering.set(true);
         cx.notify();
     }
 
     fn close_player_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // The strip has its own layout. Do not fade out the settings list in its place.
+        let strip = self.filmstrip_range(w).is_some();
         let keyboard = self.player.as_mut().is_some_and(|p| {
             p.panel_open = false;
             p.keyboard_controls()
@@ -342,7 +359,7 @@ impl Library {
             .take()
             .map_or(1., panel_reveal);
         self.controls.menu_closing =
-            scrolling::animations_enabled(cx).then(|| (Instant::now(), opacity));
+            (!strip && scrolling::animations_enabled(cx)).then(|| (Instant::now(), opacity));
         self.menu_focus.entering.set(false);
         if keyboard {
             self.menu_focus
@@ -823,8 +840,9 @@ impl Library {
     }
 
     fn playback_title(&self, p: &Player, width: f32, cx: &mut Context<Self>) -> Div {
-        let mut view = osd_glass(div(), p, PLAYER_TITLE_FILL)
-            .max_w(px(playback_title_width(width)))
+        let reserved = if self.has_chapter_strip(p) { 138. } else { 0. };
+        let mut view = div()
+            .max_w(px(playback_title_width(width - reserved)))
             .py(px(5.))
             .pl(px(5.))
             .pr(px(14.))
@@ -842,12 +860,11 @@ impl Library {
                 (Some(_), _, _) => item.name.clone(),
                 _ => String::new(),
             };
-            let mut info = div()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .items_start()
-                .child(title(name.clone(), 16.).line_height(px(21.)).truncate());
+            let mut info = div().min_w_0().flex().flex_col().items_start().child(
+                title(name.clone(), if width > 1250. { 22. } else { 18. })
+                    .line_height(px(26.))
+                    .truncate(),
+            );
             if !detail.is_empty() {
                 info = info.child(label(detail, 13., BODY).line_height(px(17.)).truncate());
             }
@@ -882,10 +899,14 @@ impl Library {
         let group = || {
             div()
                 .rounded_full()
-                .bg(rgba(player_glass_fill(
-                    PLAYER_TRANSPORT_FILL,
-                    p.native_dolby(),
-                )))
+                .when(p.audio_only, |d| d.bg(rgba(PLAYER_TRANSPORT_FILL)))
+                .when(
+                    !p.audio_only && self.prefs.appearance.blur_player_dock && dock_backdrop_blur(),
+                    |d| {
+                        d.backdrop_blur(px(6.))
+                            .bg(rgba(player_glass_fill(0x07080b35, p.native_dolby())))
+                    },
+                )
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1004,13 +1025,17 @@ impl Library {
         } else {
             row.child(playback).child(utility)
         };
-        let dock = video_overlay_surface(div().occlude(), p, PLAYER_DOCK_FILL)
-            .rounded(px(OSD_RADIUS))
-            .bg(player_dock_background(p.native_dolby()))
-            .when(
-                self.prefs.appearance.blur_player_dock && dock_backdrop_blur(),
-                |d| d.backdrop_blur(px(8.)),
-            );
+        let dock = if p.audio_only {
+            video_overlay_surface(div().occlude(), p, PLAYER_DOCK_FILL)
+                .rounded(px(OSD_RADIUS))
+                .bg(player_dock_background(p.native_dolby()))
+                .when(
+                    self.prefs.appearance.blur_player_dock && dock_backdrop_blur(),
+                    |d| d.backdrop_blur(px(8.)),
+                )
+        } else {
+            div().occlude()
+        };
         let timeline = p.seekable && p.status.duration > 0.;
         let reserved = if timeline {
             CONTROLS_HEIGHT
@@ -1204,7 +1229,38 @@ impl Library {
             root = root.bg(rgb(BG)).child(self.now_playing(p, cx));
         } else {
             // Keep the client area opaque until there is a picture beneath GPUI's overlay.
-            root = root.when(!p.status.video_presented, |d| d.bg(rgb(0)));
+            if !p.status.video_presented {
+                root = root.bg(rgb(0));
+                // Bridge into the first frame with cached title art only. Never delay the video
+                // for a fetch or reveal an unwatched episode still in spoiler-safe mode.
+                if let Some(item) = self.playing.as_ref()
+                    && let Some(image) =
+                        self.artwork.get(item.art(ArtKind::Backdrop)).or_else(|| {
+                            if item.kind == "Episode"
+                                && self.prefs.appearance.hide_unwatched_previews
+                            {
+                                None
+                            } else {
+                                self.artwork.get(item.landscape())
+                            }
+                        })
+                {
+                    let size = image.size(0);
+                    let fit = if size.width < size.height {
+                        ObjectFit::Contain
+                    } else {
+                        ObjectFit::Cover
+                    };
+                    root = root.child(
+                        img(image)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(fit)
+                            .opacity(0.38),
+                    );
+                }
+            }
             root = root.child(div().flex_1()).child(
                 div()
                     .id("video-surface")
@@ -1252,6 +1308,44 @@ impl Library {
                             ),
                     );
                 }
+            }
+        }
+        let strip = self.filmstrip_range(w);
+        if show_bar && !p.audio_only {
+            // Fade with the controls on the compositor's UI plane. Never darken
+            // the video surface when controls are hidden.
+            let ink = player_glass_fill(0x000000de, p.native_dolby());
+            let lower: f32 = if strip.is_some() { 400. } else { 212. };
+            root = root
+                .child(
+                    coat(180., ink, 0, 0., 1.)
+                        .bottom_auto()
+                        .h(px(166.))
+                        .opacity(chrome_opacity),
+                )
+                .child(
+                    coat(180., 0, ink, 0., 1.)
+                        .top_auto()
+                        .h(px(lower.min(height * 0.78)))
+                        .opacity(chrome_opacity),
+                );
+            if self.has_chapter_strip(p) && !p.panel_open {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .top(px(EDGE + 6.))
+                        .right(px(OSD_MARGIN_X))
+                        .opacity(chrome_opacity)
+                        .child(
+                            self.menu_button("Chapters", "\u{e8fd}", PlayerMenu::Chapters, cx)
+                                .w_auto()
+                                .px_3()
+                                .gap_2()
+                                .rounded_full()
+                                .bg(rgba(player_glass_fill(PLAYER_TITLE_FILL, p.native_dolby())))
+                                .child(label("Chapters", 13., TEXT)),
+                        ),
+                );
             }
         }
         let mut upper = div()
@@ -1373,7 +1467,14 @@ impl Library {
                 root = root.child(preview.opacity(chrome_opacity));
             }
         }
-        if let Some(opacity) = panel_opacity {
+        if let Some(range) = strip
+            && let Some(opacity) = panel_opacity
+        {
+            if opacity < 1. {
+                w.request_animation_frame();
+            }
+            root = root.child(self.chapter_strip(p, range, w, cx).opacity(opacity));
+        } else if let Some(opacity) = panel_opacity {
             if opacity < 1. {
                 w.request_animation_frame();
             }

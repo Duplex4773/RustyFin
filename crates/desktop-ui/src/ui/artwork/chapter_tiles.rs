@@ -35,14 +35,32 @@ impl ChapterTiles {
 
 impl Library {
     fn chapter_tile_page(&self, w: &Window) -> Option<Page> {
-        let Screen::Detail(item, _) = &self.state.screen else {
-            return None;
-        };
-        if item.kind != "Movie" || self.player.is_some() || self.gallery.session.is_some() {
+        if self.gallery.session.is_some() {
             return None;
         }
+        let (item, source, range) = if let Some(player) = &self.player {
+            if self.downloads.playing.is_some() {
+                return None;
+            }
+            (
+                self.playing.as_ref()?,
+                &player.opening_request.source,
+                self.filmstrip_range(w)?,
+            )
+        } else {
+            let Screen::Detail(item, _) = &self.state.screen else {
+                return None;
+            };
+            if item.kind != "Movie" {
+                return None;
+            }
+            (
+                item.as_ref(),
+                item.detail_source(self.state.choice.source.as_deref())?,
+                self.chapter_window(item, w),
+            )
+        };
         item.trickplay.as_ref()?;
-        let source = item.detail_source(self.state.choice.source.as_deref())?;
         let account = item
             .origin
             .as_deref()
@@ -51,7 +69,7 @@ impl Library {
             return None;
         }
         let mut frames = Vec::new();
-        for i in self.chapter_window(item, w) {
+        for i in range {
             if let Some(key) = item.art(ArtKind::Chapter(i)) {
                 // Resolve advertised stills first, so a late 404 doesn't restart this page's sheets.
                 if !self.artwork.settled(&key) {

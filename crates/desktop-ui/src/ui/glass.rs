@@ -1,5 +1,6 @@
 use super::theme::{
-    AMBIENT_BASE, AMBIENT_INDIGO, AMBIENT_MIDNIGHT, BG, SELECTED, SURFACE, TEXT, artwork_hero_scrim,
+    AMBIENT_BASE, AMBIENT_INDIGO, AMBIENT_MIDNIGHT, BG, SELECTED, SURFACE, TEXT,
+    hero_scrim_for_copy,
 };
 use crate::preferences::{ArtworkColourIntensity, FeaturedBackground};
 use gpui::{App, Div, Hsla, ImageId, RenderImage, Rgba, Window, hsla, rgb};
@@ -561,7 +562,10 @@ impl ArtworkGlass {
     }
 
     pub fn hero_finish(&self, mode: FeaturedBackground) -> Div {
-        let scrim = artwork_hero_scrim().children(self.edge_light(false));
+        self.hero_finish_for_copy(mode, false)
+    }
+    pub fn hero_finish_for_copy(&self, mode: FeaturedBackground, right: bool) -> Div {
+        let scrim = hero_scrim_for_copy(right).children(self.edge_light(false));
         if mode == FeaturedBackground::OledBlack {
             return scrim;
         }

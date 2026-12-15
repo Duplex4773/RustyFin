@@ -2,6 +2,12 @@
 
 Entries are grouped by development build, newest first. Builds tested locally and published together have separate entries. Earlier entries include their Git commit.
 
+## 0.1.142 - 2026-12-15
+
+- Adapt Discover to each backdrop and add illustrated featured controls.
+- Preview titles alongside the poster grid or over the previous page in Search.
+- Compare available versions before playing and seek from the chapter strip in the player.
+
 ## 0.1.141 - 2026-12-15
 
 - Restore the Waterline identity with an orange fin, turquoise wave and upright lettering across desktop and Android, the Windows installer and the README.

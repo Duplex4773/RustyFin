@@ -29,10 +29,14 @@ fn marquee_size(w: &Window) -> Size<Pixels> {
     size(width, height)
 }
 
+pub(in crate::ui) fn illustrated_pager(w: &Window, count: usize) -> bool {
+    count > 1 && w.viewport_size().width >= px(940.) && marquee_size(w).height >= px(398.)
+}
+
 pub(in crate::ui) fn marquee_art(item: &Item, w: &Window) -> Option<crate::jellyfin::Art> {
     let mut art = background(item)?;
     let banner = marquee_size(w);
-    let physical_width = f32::from(banner.width.min(banner.height * 2.5)) * w.scale_factor();
+    let physical_width = f32::from(banner.width.min(banner.height * 2.95)) * w.scale_factor();
     art.max_width = if physical_width > 2560. {
         3840
     } else if physical_width > 1440. {
@@ -245,7 +249,11 @@ impl Library {
         let Some(image) = self.marquee_image(item, w) else {
             return base;
         };
-        let layer = Self::marquee_layer(image, banner);
+        let focal = self
+            .artwork
+            .preview(marquee_art(item, w).as_ref())
+            .map_or(point(0.5, 0.5), |p| p.focal);
+        let layer = Self::framed_layer(image, banner, focal, false);
         if !scrolling::animations_enabled(cx) {
             return base.child(layer);
         }
@@ -261,6 +269,15 @@ impl Library {
     }
 
     pub(super) fn marquee_layer(image: std::sync::Arc<RenderImage>, banner: Size<Pixels>) -> Div {
+        Self::framed_layer(image, banner, point(0.5, 0.5), false)
+    }
+
+    fn framed_layer(
+        image: std::sync::Arc<RenderImage>,
+        banner: Size<Pixels>,
+        focal: Point<f32>,
+        copy_right: bool,
+    ) -> Div {
         let source = image.size(0);
         let aspect = source.width.0 as f32 / source.height.0.max(1) as f32;
         let transparent = ARTWORK_HERO_BG << 8;
@@ -277,22 +294,60 @@ impl Library {
                 .child(img(image).size_full().object_fit(ObjectFit::Contain))
                 .child(coat(90., opaque, transparent, 0., 0.18))
         } else {
-            // Keep the focal area on the right, away from the title. Cap vertical cropping on shallow or ultrawide windows.
             let width = banner.width.min(banner.height * (aspect * 1.65));
             let margin = banner.width - width;
+            let drawn = width.max(banner.height * aspect);
+            let height = drawn / aspect;
+            let x = (width * 0.5 - drawn * focal.x).clamp(width - drawn, px(0.));
+            let y = (banner.height * 0.46 - height * focal.y)
+                .clamp((banner.height - height).min(px(0.)), px(0.));
             div()
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .left(margin)
+                .left(if copy_right { px(0.) } else { margin })
                 .w(width)
                 .overflow_hidden()
-                .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                .child(
+                    img(image)
+                        .absolute()
+                        .left(x)
+                        .top(y)
+                        .w(drawn)
+                        .h(height)
+                        .object_fit(ObjectFit::Fill),
+                )
                 .when(margin > px(1.), |d| {
                     let feather = (margin / width).clamp(0.06, 0.32);
-                    d.child(coat(90., opaque, transparent, 0., feather))
+                    d.child(coat(
+                        if copy_right { 270. } else { 90. },
+                        opaque,
+                        transparent,
+                        0.,
+                        feather,
+                    ))
                 })
         }
+    }
+
+    pub(in crate::ui) fn featured_target<'a>(&'a self, item: &'a Item) -> &'a Item {
+        if item.kind == "Series"
+            && let Some(episode) = self
+                .shelves
+                .iter()
+                .filter(|s| s.kind == ShelfKind::Continue)
+                .flat_map(|s| &s.items)
+                .find(|e| {
+                    e.kind == "Episode"
+                        && e.origin == item.origin
+                        && e.series_id.as_ref() == Some(&item.id)
+                        && e.position() > 0
+                        && self.can_play_title(e)
+                })
+        {
+            return episode;
+        }
+        item
     }
 
     fn marquee_play(&self, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -338,10 +393,19 @@ impl Library {
                 })
                 .child(
                     label(
-                        duration.map_or_else(
-                            || action.to_owned(),
-                            |t| format!("Resume · {}m left", (t - position).div_ceil(600_000_000)),
-                        ),
+                        if item.kind == "Episode" {
+                            episode_play_label(item)
+                        } else {
+                            duration.map_or_else(
+                                || action.to_owned(),
+                                |t| {
+                                    format!(
+                                        "Resume · {}m left",
+                                        (t - position).div_ceil(600_000_000)
+                                    )
+                                },
+                            )
+                        },
                         14.,
                         BG,
                     )
@@ -352,7 +416,7 @@ impl Library {
         .on_click(cx.listener(move |s, _, w, cx| s.play_item(target.clone(), w, cx)))
     }
 
-    fn marquee_pagination(&self, cx: &mut Context<Self>) -> Div {
+    fn marquee_pagination(&self, illustrated: bool, cx: &mut Context<Self>) -> Div {
         let reduce_motion = self.prefs.appearance.reduce_motion;
         let accent = if self.prefs.appearance.artwork_accent_colours {
             self.artwork.glass.featured_accent()
@@ -384,6 +448,11 @@ impl Library {
                     })),
                 )
             });
+        // Keep every jump target, with a sliding pair of illustrated neighbours.
+        let start = self
+            .hero
+            .saturating_sub(1)
+            .min(self.featured.len().saturating_sub(2));
         for (i, feature) in self.featured.iter().enumerate() {
             let active = self.hero == i;
             let progress = if reduce_motion {
@@ -391,6 +460,48 @@ impl Library {
             } else {
                 self.dwell.fraction()
             };
+            if illustrated
+                && (start..start + 2).contains(&i)
+                && let Some(image) = self.artwork.get(feature.landscape())
+            {
+                let colour = accent.unwrap_or(rgb(0xffab72));
+                let card = div()
+                    .id(("featured-slide", i))
+                    .relative()
+                    .mx_1()
+                    .w(px(70.))
+                    .h(px(42.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .border_2()
+                    .border_color(if active { colour } else { rgba(0xffffff30) })
+                    .cursor_pointer()
+                    .hover(|d| d.border_color(rgb(TEXT)))
+                    .child(
+                        img(image)
+                            .size_full()
+                            .rounded(px(6.))
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(if active { 1. } else { 0.73 }),
+                    )
+                    .when(active && !reduce_motion, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(3.))
+                                .left(px(5.))
+                                .right(px(5.))
+                                .h(px(2.))
+                                .bg(rgba(0x00000080))
+                                .child(div().h_full().w(relative(progress)).bg(colour)),
+                        )
+                    });
+                controls = controls.child(
+                    tip(card, format!("Show {}", feature.name))
+                        .on_click(cx.listener(move |s, _, _, cx| s.set_hero(i, cx))),
+                );
+                continue;
+            }
             controls = controls.child(
                 tip(
                     div()
@@ -485,9 +596,14 @@ impl Library {
                     .line_clamp(2)
                     .text_ellipsis()
             });
-        let combine =
-            width >= 980. && width - text_width >= 280. + self.featured.len() as f32 * 16.;
-        let pager = (self.featured.len() > 1).then(|| self.marquee_pagination(cx));
+        let focus = self.artwork.preview(marquee_art(item, w).as_ref());
+        let right = width >= 940.
+            && focus.is_some_and(|p| p.copy_on_right())
+            && item.art(ArtKind::Backdrop).is_some();
+        let illustrated = illustrated_pager(w, self.featured.len());
+        let controls_width = self.featured.len() as f32 * 16. + if illustrated { 135. } else { 0. };
+        let combine = width >= 980. && width - text_width >= 300. + controls_width;
+        let pager = (self.featured.len() > 1).then(|| self.marquee_pagination(illustrated, cx));
         let tools = self.home_tools(cx);
         let mut toolbar = div().flex().items_center().gap_2().flex_none();
         let mut top = accessibility::heading(div().size(px(1.)), "Discover".into(), 1);
@@ -513,6 +629,7 @@ impl Library {
         let details = item.clone();
         let summary = hero_summary(item);
         let actions = "Featured title actions";
+        let resume_target = self.featured_target(item);
         let copy = div()
             .flex_none()
             .w(px(text_width))
@@ -603,12 +720,12 @@ impl Library {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(self.marquee_play(item, cx))
-                    .when(item.playable(), |row| {
+                    .child(self.marquee_play(resume_target, cx))
+                    .when(resume_target.playable(), |row| {
                         row.child(
                             pill(
                                 "marquee-info",
-                                "More info",
+                                "Details",
                                 Some("\u{e946}"),
                                 PillStyle::Glass,
                             )
@@ -680,14 +797,19 @@ impl Library {
                             .absolute()
                             .inset_0()
                             .bg(rgb(ARTWORK_HERO_BG))
-                            .child(Self::marquee_layer(image, banner))
+                            .child(Self::framed_layer(
+                                image.clone(),
+                                banner,
+                                self.artwork.focal(&image),
+                                right,
+                            ))
                             .opacity(alpha)
                     }),
                 ))
                 .child(
                     self.artwork
                         .glass
-                        .hero_finish(self.prefs.home.featured.background),
+                        .hero_finish_for_copy(self.prefs.home.featured.background, right),
                 )
                 .child(
                     div()
@@ -705,13 +827,24 @@ impl Library {
                         .flex_col()
                         .child(top)
                         .child(div().flex_1().min_h_0())
-                        .child(copy),
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .when(right, |d| d.justify_end())
+                                .child(copy),
+                        ),
                 )
-                .child(toolbar.absolute().right(px(inset)).bottom(px(if combine {
-                    (height * 0.065).clamp(15., 82.)
-                } else {
-                    2.
-                }))),
+                .child(
+                    toolbar
+                        .absolute()
+                        .when_else(right, |d| d.left(px(inset)), |d| d.right(px(inset)))
+                        .bottom(px(if combine || illustrated {
+                            (height * 0.065).clamp(15., 82.)
+                        } else {
+                            2.
+                        })),
+                ),
         )
     }
 

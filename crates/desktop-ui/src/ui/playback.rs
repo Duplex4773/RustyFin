@@ -43,7 +43,7 @@ pub(super) struct MenuFocus {
     pub scope: FocusHandle,
     pub current: FocusHandle,
     pub close: FocusHandle,
-    launchers: [FocusHandle; 5],
+    launchers: [FocusHandle; 6],
     pub volume: FocusHandle,
     pub timeline: FocusHandle,
     pub play_pause: FocusHandle,
@@ -89,6 +89,7 @@ impl MenuFocus {
             PlayerMenu::Audio => 2,
             PlayerMenu::Episodes => 3,
             PlayerMenu::PlaybackDetails => 4,
+            PlayerMenu::Chapters => 5,
             _ => 0,
         }]
     }
@@ -133,6 +134,7 @@ impl SeekRail {
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub chapter_cursor: usize,
     pub segments: Vec<Segment>,
     pub lyrics: Vec<crate::jellyfin::Lyric>,
     pub mini: bool,
@@ -220,7 +222,7 @@ enum StreamChange {
     Adaptive(NonZeroU32),
 }
 
-fn prefers_transcoding(
+pub(super) fn prefers_transcoding(
     source: &crate::jellyfin::Source,
     prefs: &preferences::DesktopSettings,
 ) -> bool {
@@ -638,6 +640,17 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begin_with_edition(item, position, None, w, cx);
+    }
+
+    pub(super) fn begin_with_edition(
+        &mut self,
+        item: Item,
+        position: Option<f64>,
+        edition: Option<MediaChoice>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let has_download = self.downloads_for(&item) > 0;
         if matches!(self.state.screen, Screen::Downloads)
             || self.is_offline(Some(&item))
@@ -672,8 +685,9 @@ impl Library {
                     item,
                     position,
                     prefs,
-                    choice
-                        .map(crate::jellyfin::PlaybackSelection::Saved)
+                    edition
+                        .map(crate::jellyfin::PlaybackSelection::Explicit)
+                        .or_else(|| choice.map(crate::jellyfin::PlaybackSelection::Saved))
                         .unwrap_or_default(),
                     output,
                     PLAYBACK_POLICY,

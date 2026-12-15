@@ -4,8 +4,11 @@ mod organize;
 pub(in crate::ui) use organize::Organizer;
 mod catalog;
 mod catalog_preview;
+mod versions;
+mod visual_preview;
 use catalog_preview::CoverOrigin;
 pub(super) use catalog_preview::{CatalogCover, CoverAnchors, CoverReturn, preview_art};
+pub(super) use versions::Versions;
 mod box_sets;
 mod catalog_poster;
 mod collection;
@@ -20,7 +23,7 @@ mod discover;
 mod download_activity;
 mod gallery;
 mod home_settings;
-pub(super) use discover::marquee_art;
+pub(super) use discover::{illustrated_pager, marquee_art};
 #[cfg(any(windows, target_os = "linux"))]
 mod controller_guide;
 mod controller_search;
@@ -42,7 +45,7 @@ mod settings;
 mod settings_navigation;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod updates;
-pub(super) use search::{SearchState, search_grid};
+pub(super) use search::{SearchState, search_grid, visual_search};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) use updates::UpdateState;
 mod similar;
@@ -2082,6 +2085,12 @@ impl Render for Library {
         if matches!(self.state.screen, Screen::Discover) && self.adding_connection.is_none() {
             self.advance_shelf(motion, w);
         }
+        let side = self.gallery_width(w);
+        if self.state.wall.gallery_width != side {
+            self.state.wall.gallery_width = side;
+            self.state.wall.needs_prefetch = true;
+        }
+        self.update_version_display(w, cx);
         self.sync_library_picks();
         if !self.state.screen.poster_library()
             || self.player.is_some()
@@ -2159,7 +2168,13 @@ impl Render for Library {
                 }
             }
             screen if screen.catalog_preview() => {
-                let poster = CatalogGrid::for_wall(w, screen, self.prefs.poster_size).poster;
+                let poster = CatalogGrid::for_wall(
+                    w,
+                    screen,
+                    self.prefs.poster_size,
+                    self.state.wall.gallery_width,
+                )
+                .poster;
                 self.state
                     .wall
                     .preview_item(screen, self.state.selection)
@@ -2331,6 +2346,10 @@ impl Render for Library {
             let notice: Option<Div> = None;
             notice
         })
+        .when(
+            !connecting && self.state.detail_panel == Some(DetailPanel::Editions),
+            |d| d.child(self.version_overlay(w, cx)),
+        )
         .children(if connecting || self.settings_overlay.is_some() {
             None
         } else {

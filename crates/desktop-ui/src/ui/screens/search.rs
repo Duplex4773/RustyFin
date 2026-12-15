@@ -68,6 +68,7 @@ pub(in crate::ui) struct SearchState {
     pub groups: Vec<ResultGroup>,
     pub best: Option<Item>,
     pub target: Option<Item>,
+    hover: Option<FocusHandle>,
     hero: Vec<FocusHandle>,
     pub needs_target: bool,
     return_focus: Option<FocusHandle>,
@@ -79,6 +80,37 @@ pub(in crate::ui) struct SearchState {
 }
 
 impl SearchState {
+    fn highlighted(&self, w: &Window) -> Option<(&Item, &FocusHandle)> {
+        let mut best = None;
+        let mut first = None;
+        for group in &self.groups {
+            for i in group.visible(search_grid(group.kind, w).columns) {
+                let row = (&group.page.items[i], &group.handles[i]);
+                if self.hover.as_ref() == Some(row.1)
+                    || (self.hover.is_none() && row.1.is_focused(w))
+                {
+                    return Some(row);
+                }
+                first.get_or_insert(row);
+                if self
+                    .best
+                    .as_ref()
+                    .is_some_and(|it| it.origin == row.0.origin && it.id == row.0.id)
+                {
+                    best = Some(row);
+                }
+            }
+        }
+        best.or(first)
+    }
+
+    pub(in crate::ui) fn visual_item(&self, w: &Window) -> Option<&Item> {
+        if !visual_search(w) {
+            return None;
+        }
+        self.highlighted(w).map(|(item, _)| item)
+    }
+
     fn receive(
         &mut self,
         server: Server,
@@ -120,6 +152,19 @@ impl SearchState {
     }
 
     pub(in crate::ui) fn focused_group_row(&self, pending: bool, w: &Window) -> Option<usize> {
+        if visual_search(w) {
+            let mut row = usize::from(pending) + usize::from(!self.progress.failures().is_empty());
+            for group in &self.groups {
+                row += 1;
+                for i in group.visible(search_grid(group.kind, w).columns) {
+                    if group.handles[i].is_focused(w) {
+                        return Some(row);
+                    }
+                    row += 1;
+                }
+            }
+            return None;
+        }
         let before_groups = usize::from(pending)
             + usize::from(!self.progress.failures().is_empty())
             + usize::from(self.best.is_some());
@@ -154,14 +199,25 @@ impl SearchState {
     }
 }
 
+pub(in crate::ui) fn visual_search(w: &Window) -> bool {
+    w.viewport_size().width >= px(930.) && w.viewport_size().height >= px(590.)
+}
+
 pub(in crate::ui) fn search_grid(kind: SearchGroup, w: &Window) -> CatalogGrid {
-    let width = f32::from(w.viewport_size().width) - 2. * CONTENT_GUTTER;
+    if visual_search(w) {
+        return CatalogGrid {
+            columns: (f32::from(w.viewport_size().height) / 80.).clamp(5., 10.) as usize,
+            card_width: 98.,
+            poster: ArtKind::Poster,
+        };
+    }
+    let width = (f32::from(w.viewport_size().width) - 10.).min(1340.) - 2. - 2. * CONTENT_GUTTER;
     match kind {
         SearchGroup::Episodes | SearchGroup::Videos => {
             CatalogGrid::fit(width, w.scale_factor(), 235., 12)
         }
         SearchGroup::People => CatalogGrid::fit(width, w.scale_factor(), 132., 20),
-        _ => CatalogGrid::for_window(w),
+        _ => CatalogGrid::fit(width, w.scale_factor(), 192., 15),
     }
 }
 
@@ -316,6 +372,7 @@ impl Library {
         }));
     }
     fn search_page(&mut self, id: usize, start: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.state.search.hover = None;
         let Screen::Search(term) = self.state.screen.clone() else {
             return;
         };
@@ -403,9 +460,33 @@ impl Library {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let preview_play = self.preview_play_focus.is_focused(w);
+        let preview_details = self.preview_details_focus.is_focused(w);
+        if visual_search(w) && (preview_play || preview_details) {
+            let Some((item, handle)) = self.state.search.highlighted(w) else {
+                return false;
+            };
+            match key {
+                "right" if preview_play => self.preview_details_focus.focus(w, cx),
+                "left"
+                    if preview_details
+                        && (item.playable() || item.kind == "Series")
+                        && self.can_play_title(item) =>
+                {
+                    self.preview_play_focus.focus(w, cx)
+                }
+                "left" | "up" | "down" => handle.focus(w, cx),
+                _ => return false,
+            }
+            return true;
+        }
+        if key == "tab" {
+            self.state.search.hover = None;
+        }
         if !matches!(key, "left" | "right" | "up" | "down" | "enter") {
             return false;
         }
+        self.state.search.hover = None;
         let typing = self.search.read(cx).focus_handle(cx).is_focused(w);
         if typing && key != "down" {
             return false;
@@ -435,19 +516,39 @@ impl Library {
                 return true;
             }
         }
+        if key == "right"
+            && visual_search(w)
+            && self.search_keyboard.is_none()
+            && let Some((item, handle)) = self.state.search.highlighted(w)
+            && handle.is_focused(w)
+        {
+            let can_play = (item.playable() || item.kind == "Series") && self.can_play_title(item);
+            self.state.search.hover = Some(handle.clone());
+            if can_play {
+                self.preview_play_focus.focus(w, cx);
+            } else {
+                self.preview_details_focus.focus(w, cx);
+            }
+            return true;
+        }
         let state = &self.state.search;
         // Row numbers correspond to the direct children of the scroll container (including headers).
         let mut rows = Vec::new();
         let mut y =
             usize::from(self.search_pending()) + usize::from(!state.progress.failures().is_empty());
-        if !state.hero.is_empty() {
+        if !state.hero.is_empty() && !visual_search(w) {
             rows.push((y, &state.hero[..1 + usize::from(state.target.is_some())]));
             y += 1;
         }
         for group in &state.groups {
             y += 1;
             let range = group.visible(search_grid(group.kind, w).columns);
-            if !range.is_empty() {
+            if visual_search(w) {
+                for i in range {
+                    rows.push((y, &group.handles[i..i + 1]));
+                    y += 1;
+                }
+            } else if !range.is_empty() {
                 rows.push((y, &group.handles[range]));
                 y += 1;
             }
@@ -571,8 +672,13 @@ impl Library {
             )
             .child(
                 title(item.name.clone(), if height < 140. { 23. } else { 29. })
-                    .w_full()
-                    .truncate(),
+                    .max_w(px(((f32::from(w.viewport_size().width) - 10.).min(1340.)
+                        - 2. * CONTENT_GUTTER
+                        - width
+                        - 22.)
+                        .max(40.)))
+                    .line_clamp(2)
+                    .text_ellipsis(),
             );
         let result = item.clone();
         let details_button = named_pill(
@@ -642,9 +748,14 @@ impl Library {
             .flex_col()
             .gap_2()
             .pb_4()
+            .w_full()
+            .min_w_0()
             .child(section_heading("Best match", 18.))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_4()
@@ -767,7 +878,165 @@ impl Library {
         )
     }
 
+    // Use the previous view's cached art without mounting a second interactive
+    // page or letting the search query reset the previous scroll handles.
+    fn prior_artwork(&self, w: &Window) -> Option<std::sync::Arc<RenderImage>> {
+        let previous = self.history.back.last()?;
+        let item = match &previous.screen {
+            Screen::Detail(item, _) | Screen::DownloadedTitle(item) => Some(item.as_ref()),
+            Screen::Library(..) | Screen::Downloads => previous.wall.item(previous.selection),
+            Screen::Discover => self.featured.get(self.hero),
+            _ => None,
+        }?;
+        self.marquee_image(item, w)
+            .or_else(|| self.artwork.get(item.landscape()))
+            .or_else(|| self.artwork.get(item.art(ArtKind::LargePoster)))
+            .or_else(|| self.artwork.get(item.art(ArtKind::Poster)))
+    }
+
+    fn search_result_row(
+        &self,
+        group: &ResultGroup,
+        i: usize,
+        selected: bool,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let item = &group.page.items[i];
+        let handle = group.handles[i].clone();
+        let art = self
+            .artwork
+            .get(item.landscape())
+            .or_else(|| self.artwork.get(item.art(ArtKind::Poster)));
+        let picture = div()
+            .w(px(88.))
+            .h(px(51.))
+            .flex_none()
+            .rounded_md()
+            .bg(rgb(SURFACE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(art.is_none(), |pic| {
+                pic.child(
+                    icon(
+                        if item.kind == "Person" {
+                            ACCOUNT
+                        } else {
+                            VIDEO
+                        },
+                        17.,
+                    )
+                    .text_color(rgb(MUTED)),
+                )
+            })
+            .when_some(art, |pic, image| {
+                let size = image.size(0);
+                pic.child(
+                    img(image)
+                        .size_full()
+                        .object_fit(if size.width < size.height {
+                            ObjectFit::Contain
+                        } else {
+                            ObjectFit::Cover
+                        })
+                        .rounded_md(),
+                )
+            });
+        let info = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(title(item.name.clone(), 15.).truncate())
+            .child(metadata_label(catalog_preview::metadata(item), 12., BODY).truncate());
+        let row = div()
+            .id((SharedString::from(format!("search-result-{}", group.id)), i))
+            .h(px(68.))
+            .w_full()
+            .my(px(2.))
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pr_2()
+            .cursor_pointer()
+            .when(selected, |d| d.bg(rgba(0xffffff13)))
+            .hover(|d| d.bg(rgba(0xffffff19)))
+            .child(div().w(px(3.)).h(px(32.)).rounded_full().bg(if selected {
+                self.cinema_accent()
+            } else {
+                rgba(0)
+            }))
+            .child(picture)
+            .child(info);
+        let hover = handle.clone();
+        let result = item.clone();
+        accessibility::title_button(row, item, Some(handle.clone()), handle.is_focused(w))
+            .track_focus(&handle)
+            .tab_stop(true)
+            .on_mouse_move(cx.listener(move |s, _, _, cx| {
+                if s.state.search.hover.as_ref() != Some(&hover) {
+                    s.state.search.hover = Some(hover.clone());
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                s.search_action(result.clone(), false, &handle, w, cx)
+            }))
+    }
+
+    fn search_preview_actions(&self, item: &Item, handle: &FocusHandle, cx: &Context<Self>) -> Div {
+        let state = &self.state.search;
+        let best = state
+            .best
+            .as_ref()
+            .is_some_and(|i| i.origin == item.origin && i.id == item.id);
+        let target = if best { state.target.as_ref() } else { None }.unwrap_or(item);
+        let mut actions = div().flex().items_center().flex_wrap().gap_2();
+        if (target.playable() || target.kind == "Series") && self.can_play_title(target) {
+            let text = if target.kind == "Episode" {
+                episode_play_label(target)
+            } else if target.position() > 0 {
+                resume_at(target)
+            } else {
+                "Play".to_owned()
+            };
+            let play = named_pill(
+                "visual-search-play",
+                text.clone(),
+                Some(PLAY),
+                PillStyle::Primary,
+                format!("{text} {}", item.name),
+            );
+            let target = target.clone();
+            let origin = handle.clone();
+            actions = actions.child(
+                accessibility::focus(play, &self.preview_play_focus).on_click(cx.listener(
+                    move |s, _, w, cx| s.search_action(target.clone(), true, &origin, w, cx),
+                )),
+            );
+        }
+        let details = named_pill(
+            "visual-search-details",
+            "Details",
+            None,
+            PillStyle::Glass,
+            format!("Open details for {}", item.name),
+        );
+        let target = item.clone();
+        let origin = handle.clone();
+        actions.child(
+            accessibility::focus(details, &self.preview_details_focus).on_click(cx.listener(
+                move |s, _, w, cx| s.search_action(target.clone(), false, &origin, w, cx),
+            )),
+        )
+    }
+
     pub(super) fn search_view(&self, term: &str, w: &Window, cx: &mut Context<Self>) -> Div {
+        let split = visual_search(w);
+        let highlighted = split.then(|| self.state.search.highlighted(w)).flatten();
         let input = accessibility::field(
             Input::new(&self.search).prefix(icon(SEARCH, 16.)),
             &self.search,
@@ -784,6 +1053,7 @@ impl Library {
             .gap_4()
             .child(page_heading("Search", 24.).flex_none())
             .child(input)
+            .child(div().flex_1())
             .child(
                 glyph_button("On-screen keyboard", "\u{e765}").on_click(cx.listener(
                     |s, _, w, cx| {
@@ -795,13 +1065,20 @@ impl Library {
                     },
                 )),
             );
+        let header = header
+            .child(
+                glyph_button("Close Search", "\u{e711}")
+                    .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
+            )
+            .border_b_1()
+            .border_color(rgba(0xffffff20));
         let mut body = div()
             .id("search-results")
             .track_scroll(&self.state.scroll)
             .overflow_y_scroll()
             .min_h_0()
             .flex_1()
-            .px(px(CONTENT_GUTTER))
+            .px(px(if split { 12. } else { CONTENT_GUTTER }))
             .pb_4();
         if term.is_empty() {
             if !self.recent_searches.is_empty() {
@@ -839,6 +1116,12 @@ impl Library {
                     );
                 }
                 body = body.child(chips);
+            } else {
+                body = body.child(empty_scene(
+                    "Search your libraries",
+                    "Start typing a title, series or person’s name.",
+                    div(),
+                ));
             }
         } else {
             let state = &self.state.search;
@@ -892,7 +1175,9 @@ impl Library {
                         ),
                 );
             }
-            if let Some(best) = &self.state.search.best {
+            if !visual_search(w)
+                && let Some(best) = &self.state.search.best
+            {
                 body = body.child(self.best_match(best, w, cx));
             }
             for group in &state.groups {
@@ -960,6 +1245,14 @@ impl Library {
                     }
                 }
                 body = body.child(heading);
+                if visual_search(w) {
+                    for i in visible {
+                        let selected =
+                            highlighted.is_some_and(|(_, handle)| *handle == group.handles[i]);
+                        body = body.child(self.search_result_row(group, i, selected, w, cx));
+                    }
+                    continue;
+                }
                 let mut line = div().flex().gap(px(CATALOG_GAP)).pb_2();
                 for i in visible {
                     line = line.child(self.search_card(group, i, layout, w, cx));
@@ -967,12 +1260,39 @@ impl Library {
                 body = body.child(line);
             }
         }
-        div()
-            .flex_1()
+        let mut results = div().w_full().min_w_0().min_h_0().flex_1().flex();
+        if split
+            && self.search_keyboard.is_none()
+            && let Some((item, handle)) = highlighted
+        {
+            let actions = self.search_preview_actions(item, handle, cx);
+            results = results
+                .child(
+                    div()
+                        .h_full()
+                        .flex_none()
+                        .w(relative(0.44))
+                        .flex()
+                        .flex_col()
+                        .child(body),
+                )
+                .child(self.visual_preview(item, actions, true, w, cx));
+        } else {
+            results = results.child(body);
+        }
+        let surface = div()
+            .size_full()
+            .max_w(px(1340.))
+            .max_h(px(860.))
             .min_h_0()
             .min_w_0()
             .flex()
             .flex_col()
+            .overflow_hidden()
+            .rounded_xl()
+            .bg(rgba(0x10151df5))
+            .border_1()
+            .border_color(rgba(0xffffff23))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 if s.keypad_navigation(&event.keystroke.key, w, cx) {
                     w.prevent_default();
@@ -984,6 +1304,41 @@ impl Library {
                 self.search_keyboard
                     .map(|keys| self.search_keypad(keys, cx)),
             )
-            .child(body)
+            .child(results);
+        let mut overlay = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(if split { 26. } else { 5. }))
+            .overflow_hidden();
+        if let Some(art) = self.prior_artwork(w) {
+            overlay = overlay.child(
+                img(art)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
+        overlay
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .id("dismiss-search")
+                    .bg(rgba(0x02040998))
+                    .backdrop_blur(px(8.))
+                    .on_click(cx.listener(|s, _, w, cx| s.back(w, cx))),
+            )
+            .child(reveal_panel(
+                surface,
+                "visual-search-reveal",
+                point(px(0.), px(6.)),
+                cx,
+            ))
     }
 }
