@@ -120,19 +120,25 @@ pub fn cache_library(server: &Server, profile: &Path, query: &CatalogQuery) -> R
             break;
         }
     }
+    // Serialize only publication of the seed, never the network requests.
+    let _lock = lock_views(&cache_root(profile))?;
     preferences::save(&path, &items)
+}
+
+fn base_query(query: &CatalogQuery) -> CatalogQuery {
+    CatalogQuery {
+        library: query.library.clone(),
+        kind: query.kind,
+        favorites: query.favorites,
+        ..Default::default()
+    }
 }
 
 pub fn cached_catalog(profile: &Path, query: &CatalogQuery, owner: &str) -> Option<Page> {
     if query.filters.watch_later {
         return cached_page(profile, View::Catalog(query), owner);
     }
-    let base = CatalogQuery {
-        library: query.library.clone(),
-        kind: query.kind,
-        favorites: query.favorites,
-        ..Default::default()
-    };
+    let base = base_query(query);
     let path = catalog_file(profile, &base);
     let (mut items, mut updated) = fs::File::open(path)
         .ok()
@@ -249,9 +255,8 @@ pub fn remember_page(profile: &Path, view: View<'_>, offset: usize, page: &Page)
     let _ = write_page(profile, view, offset, page);
 }
 
-fn write_page(profile: &Path, view: View<'_>, offset: usize, page: &Page) -> Result<()> {
-    let root = cache_root(profile);
-    fs::create_dir_all(&root)?;
+fn lock_views(root: &Path) -> Result<fs::File> {
+    fs::create_dir_all(root)?;
     // Readers see a complete snapshot. Serialize concurrent read/merge/prune operations.
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -260,8 +265,37 @@ fn write_page(profile: &Path, view: View<'_>, offset: usize, page: &Page) -> Res
         .write(true)
         .open(root.join("views.lock"))?;
     lock.lock()?;
+    Ok(lock)
+}
+
+fn superseded(profile: &Path, view: View<'_>, path: &Path) -> bool {
+    let View::Catalog(query) = view else {
+        return false;
+    };
+    if query.filters.watch_later {
+        return false;
+    }
+    let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified()).ok();
+    let Some(visit) = modified(path) else {
+        return false;
+    };
+    let base = base_query(query);
+    // Match cached_catalog's precedence. Rewriting a partial page must not
+    // give the rest of an obsolete snapshot a fresh timestamp.
+    modified(&catalog_file(profile, &base)).is_some_and(|t| t > visit)
+        || (query != &base
+            && modified(&cache_file(profile, &View::Catalog(&base).key()))
+                .is_some_and(|t| t > visit))
+}
+
+fn write_page(profile: &Path, view: View<'_>, offset: usize, page: &Page) -> Result<()> {
+    let _lock = lock_views(&cache_root(profile))?;
     let path = cache_file(profile, &view.key());
-    let mut cache: Snapshot = preferences::load(&path).unwrap_or_default();
+    let mut cache: Snapshot = if superseded(profile, view, &path) {
+        Snapshot::default()
+    } else {
+        preferences::load(&path).unwrap_or_default()
+    };
     if cache.total != page.total_record_count
         || (offset == 0
             && page.items.iter().enumerate().any(|(index, item)| {
@@ -538,6 +572,56 @@ mod tests {
         let saved = cached_catalog(profile, &query, "west").unwrap();
         assert_eq!(saved.items.len(), MAX_TITLES);
         assert_eq!(saved.items[0].id, "0");
+    }
+
+    #[test]
+    fn partial_revisit_cannot_revive_titles_replaced_by_a_newer_catalog() {
+        for filtered in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let profile = temp.path();
+            let base = CatalogQuery::default();
+            let mut query = base.clone();
+            if filtered {
+                query.filters.year = Some(2026);
+            }
+            let view = View::Catalog(&query);
+            let film = |id: &str| {
+                let mut film = item(id, id);
+                film.production_year = Some(2026);
+                film
+            };
+            let page = |items| Page {
+                items,
+                total_record_count: 2,
+            };
+            write_page(profile, view, 0, &page(vec![film("a"), film("b")])).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(cache_file(profile, &view.key()))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+            let fresh = page(vec![film("a"), film("c")]);
+            if filtered {
+                write_page(profile, View::Catalog(&base), 0, &fresh).unwrap();
+            } else {
+                preferences::save(&catalog_file(profile, &base), &fresh.items).unwrap();
+            }
+            let check = || {
+                let saved = cached_catalog(profile, &query, "west").unwrap();
+                assert_eq!(
+                    saved
+                        .items
+                        .iter()
+                        .map(|i| i.id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["a", "c"]
+                );
+            };
+            check();
+            write_page(profile, view, 0, &page(vec![film("a")])).unwrap();
+            check();
+        }
     }
 
     #[test]
